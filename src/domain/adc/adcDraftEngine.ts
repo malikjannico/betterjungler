@@ -14,6 +14,7 @@ import {
 // helpers are pure. Neither module is modified, so Jungle scoring stays byte-identical.
 import { getChampionMeta } from '../../data/jungleKnowledgePack';
 import { computePersonalBaselineWinRate, shrinkWinRate } from '../champSelectEngine';
+import { isSamePatchMajorMinor } from '../patchKnowledgeEngine';
 import type { AdcKpiKey } from '../../types/coaching';
 import type {
   AdcBotMatchupInsight,
@@ -108,6 +109,16 @@ export function inferEnemyBotLane(
 // ---------------------------------------------------------------------------
 
 const PEEL_SUPPORT_IDS: ReadonlySet<number> = new Set([201, 412, 223]);
+const SELF_PEEL_MOBILE_ADC_IDS: ReadonlySet<number> = new Set([
+  81, // Ezreal
+  498, // Xayah
+  145, // Kai'Sa
+  18, // Tristana
+  51, // Caitlyn
+  221, // Zeri
+  236, // Lucian
+  15, // Sivir
+]);
 
 interface ChampTraits {
   ad: number;
@@ -228,11 +239,21 @@ function scoreTeamNeeds(
   if (needs.enemyFrontlineCount >= 2 && adc.coreItemIds.some((id) => ADC_TANK_SHRED_ITEM_IDS.has(id))) {
     points += 3;
     reasons.push('Core build shreds the tanky enemy frontline');
+  } else if (
+    needs.enemyFrontlineCount === 1 &&
+    adc.coreItemIds.some((id) => ADC_TANK_SHRED_ITEM_IDS.has(id))
+  ) {
+    points += 2;
+    reasons.push('Core build scales well into enemy frontline');
   }
 
   if (needs.enemyDiveCount >= 2 && needs.peelCount === 0 && adc.archetype === 'hypercarry') {
     points -= 3;
     warnings.push('Heavy enemy dive and no peel for a hypercarry');
+  }
+  if (needs.enemyDiveCount >= 2 && SELF_PEEL_MOBILE_ADC_IDS.has(adc.championId)) {
+    points += 3;
+    reasons.push('Self-peel & mobility hold up into heavy enemy dive');
   }
 
   return clamp(points, 0, 15);
@@ -421,6 +442,7 @@ export interface ScoreAdcContext {
   baselinePersonalWr: number;
   metaTierOverrides?: RecommendAdcInput['metaTierOverrides'];
   highEloMeta?: RecommendAdcInput['highEloMeta'];
+  patchVersion?: string;
   focusMetric?: AdcKpiKey | null;
 }
 
@@ -435,9 +457,14 @@ export function scoreAdcChampion(adc: AdcChampionProfile, ctx: ScoreAdcContext):
   if (override) {
     reasons.push(`Signed Patch Pack ${override.metaTier}-tier override (${override.metaScore.toFixed(1)})`);
   }
-  const highEloStat = ctx.highEloMeta?.champions.find(
-    (c) => c.championId === adc.championId && c.games >= 5
-  );
+  const patchMatches =
+    !ctx.patchVersion ||
+    !ctx.highEloMeta ||
+    isSamePatchMajorMinor(ctx.highEloMeta.patch, ctx.patchVersion);
+  const adcMetaList = ctx.highEloMeta?.bottomChampions;
+  const highEloStat = patchMatches
+    ? adcMetaList?.find((c) => c.championId === adc.championId && c.games >= 5)
+    : undefined;
   if (highEloStat) {
     const shrunkPct = shrinkWinRate(highEloStat.wins, highEloStat.games, 0.5, 10) * 100;
     metaPoints = clamp(metaPoints + clamp(Math.round((shrunkPct - 50) / 3), -5, 5), 0, 35);
@@ -532,6 +559,7 @@ export function recommendAdcPicks(input: RecommendAdcInput): AdcDraftRecommendat
     baselinePersonalWr: computePersonalBaselineWinRate(input.personalStats),
     metaTierOverrides: input.metaTierOverrides,
     highEloMeta: input.highEloMeta,
+    patchVersion: input.patchVersion,
     focusMetric: input.focusMetric,
   };
 

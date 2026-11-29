@@ -50,6 +50,7 @@ export interface RecommendAdcInput {
   personalStats?: Record<number, AdcPersonalChampRecord>;
   metaTierOverrides?: ChampionTierOverride[];
   highEloMeta?: HighEloMetaSnapshot | null;
+  patchVersion?: string;
   /** Active Climb focus goal metric (e.g. `deathsPre14`); nudges picks that make the goal easier. */
   focusMetric?: AdcKpiKey | null;
   /** Number of recommendations to return (default 5). */

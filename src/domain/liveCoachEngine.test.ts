@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { findJungleChampionByName } from '../data/jungleKnowledgePack';
+import { JUNGLE_CHAMPIONS, findJungleChampionByName } from '../data/jungleKnowledgePack';
+import { findConflictingPairs, hasExclusiveConflict } from './itemExclusivity';
 import { computePersonalLearningSnapshot } from './personalLearningEngine';
 import { DEMO_POST_GAME_MATCHES } from './postGameFixtures';
 import {
@@ -351,5 +352,416 @@ describe('liveCoachEngine', () => {
     expect(recommendedIds).not.toContain(3047);
     expect(recommendedIds).not.toContain(3111);
     expect(recommendedIds).not.toContain(3006);
+
+    // Role Quest slot 8 via inferredOwnedBoot suppresses re-recommending boots
+    const withoutVisibleBoots = {
+      ...DEMO_IN_GAME_MID,
+      inferredOwnedBoot: {
+        itemID: 3047,
+        displayName: 'Plated Steelcaps',
+        slot: 8,
+        source: 'latched' as const,
+      },
+      allPlayers: DEMO_IN_GAME_MID.allPlayers.map((p) =>
+        p.summonerName === selfName
+          ? {
+              ...p,
+              items: p.items.filter((i) => i.itemID !== 3111 && i.itemID !== 3047 && i.itemID !== 3006),
+            }
+          : p
+      ),
+    };
+    const buildWithInferred = computeAdaptiveBuild(withoutVisibleBoots, viego);
+    const inferredIds = [
+      ...(buildWithInferred.nextItem ? [buildWithInferred.nextItem.item.id] : []),
+      ...buildWithInferred.upcomingQueue.map((q) => q.item.id),
+    ];
+    expect(inferredIds).not.toContain(3047);
+    expect(inferredIds).not.toContain(3111);
+    expect(inferredIds).not.toContain(3006);
+  });
+
+  it('detects single hyper-fed carry, MR vs armor stacking, ally GW/Cleaver, component gold, and live-activity macro ranking', () => {
+    const viego = findJungleChampionByName('Viego')!;
+
+    // 1. Single 10/0 AP mid (3 completed AP items) on an otherwise AD team MUST trigger apThreat + MR pivot
+    const singleFedApScenario = {
+      ...DEMO_IN_GAME_EARLY,
+      gameData: { ...DEMO_IN_GAME_EARLY.gameData, gameTime: 1100 },
+      activePlayer: { ...DEMO_IN_GAME_EARLY.activePlayer, level: 12, currentGold: 500 },
+      allPlayers: [
+        {
+          ...DEMO_IN_GAME_EARLY.allPlayers[0]!,
+          championName: 'Viego',
+          position: 'JUNGLE',
+          level: 12,
+          items: [
+            { itemID: 6672, displayName: 'Kraken Slayer', count: 1, slot: 0, price: 3100 },
+            { itemID: 3155, displayName: 'Hexdrinker', count: 1, slot: 1, price: 1300 },
+          ],
+        },
+        {
+          summonerName: 'AllyTop',
+          championName: 'Garen',
+          team: 'ORDER' as const,
+          position: 'TOP',
+          level: 12,
+          isDead: false,
+          respawnTimer: 0,
+          items: [
+            { itemID: 3071, displayName: 'Black Cleaver', count: 1, slot: 0, price: 3000 },
+            { itemID: 3075, displayName: 'Thornmail', count: 1, slot: 1, price: 2700 },
+          ],
+          scores: { kills: 3, deaths: 2, assists: 4, creepScore: 140, wardScore: 10 },
+        },
+        {
+          summonerName: 'FedSyndra',
+          championName: 'Syndra',
+          team: 'CHAOS' as const,
+          position: 'MIDDLE',
+          level: 15,
+          isDead: false,
+          respawnTimer: 0,
+          items: [
+            { itemID: 6655, displayName: "Luden's Companion", count: 1, slot: 0, price: 2850 },
+            { itemID: 4645, displayName: 'Shadowflame', count: 1, slot: 1, price: 3200 },
+            { itemID: 3089, displayName: "Rabadon's Deathcap", count: 1, slot: 2, price: 3600 },
+          ],
+          scores: { kills: 10, deaths: 0, assists: 4, creepScore: 185, wardScore: 12 },
+        },
+        {
+          summonerName: 'ArmorTop',
+          championName: 'Garen',
+          team: 'CHAOS' as const,
+          position: 'TOP',
+          level: 12,
+          isDead: false,
+          respawnTimer: 0,
+          items: [
+            { itemID: 3075, displayName: 'Thornmail', count: 1, slot: 0, price: 2700 },
+            { itemID: 3110, displayName: 'Frozen Heart', count: 1, slot: 1, price: 2500 },
+          ],
+          scores: { kills: 1, deaths: 3, assists: 2, creepScore: 140, wardScore: 10 },
+        },
+        {
+          summonerName: 'EnemyJG',
+          championName: 'Nocturne',
+          team: 'CHAOS' as const,
+          position: 'JUNGLE',
+          level: 11,
+          isDead: true,
+          respawnTimer: 24,
+          items: [{ itemID: 3068, displayName: 'Sunfire Aegis', count: 1, slot: 0, price: 2700 }],
+          scores: { kills: 1, deaths: 4, assists: 2, creepScore: 110, wardScore: 8 },
+          summonerSpells: { summonerSpellOne: { displayName: 'Smite' } },
+        },
+      ],
+    };
+
+    const adBuild = computeAdaptiveBuild(singleFedApScenario, viego);
+    expect(adBuild.threats.apThreat).toBe(true);
+    expect(adBuild.threats.armorStackingThreat).toBe(true);
+    expect(adBuild.threats.allyShredCount).toBe(1);
+    const adRecs = [adBuild.nextItem, ...adBuild.upcomingQueue].filter(Boolean);
+    expect(adRecs.some((r) => r!.item.id === 3156)).toBe(true); // Maw vs fed Syndra
+    // Since Viego holds Hexdrinker (1300g) + 500g, Maw (3100g) only needs 1300g
+    const mawRec = adRecs.find((r) => r!.item.id === 3156)!;
+    expect(mawRec.ownedComponentGold).toBe(1300);
+    expect(mawRec.goldNeeded).toBe(1300);
+    // Ally already holds Black Cleaver -> Viego pivots to Serylda's Grudge (6694) instead of duplicate Cleaver
+    expect(adRecs.some((r) => r!.item.id === 6694)).toBe(true);
+    expect(adRecs.some((r) => r!.item.id === 3071)).toBe(false);
+
+    // 2. Enemy stacking MR prompts AP jungler Lillia toward reactive Void Staff (3135)
+    const lillia = findJungleChampionByName('Lillia')!;
+    const mrEnemyScenario = {
+      ...singleFedApScenario,
+      allPlayers: [
+        {
+          ...singleFedApScenario.allPlayers[0]!,
+          championName: 'Lillia',
+        },
+        {
+          summonerName: 'MrTop',
+          championName: 'Galio',
+          team: 'CHAOS' as const,
+          position: 'TOP',
+          level: 12,
+          isDead: false,
+          respawnTimer: 0,
+          items: [{ itemID: 2504, displayName: 'Kaenic Rookern', count: 1, slot: 0, price: 2900 }],
+          scores: { kills: 2, deaths: 1, assists: 4, creepScore: 130, wardScore: 10 },
+        },
+        {
+          summonerName: 'MrMid',
+          championName: 'Sylas',
+          team: 'CHAOS' as const,
+          position: 'MIDDLE',
+          level: 12,
+          isDead: false,
+          respawnTimer: 0,
+          items: [{ itemID: 3102, displayName: "Banshee's Veil", count: 1, slot: 0, price: 3000 }],
+          scores: { kills: 3, deaths: 2, assists: 3, creepScore: 140, wardScore: 10 },
+        },
+      ],
+    };
+    const apBuild = computeAdaptiveBuild(mrEnemyScenario, lillia);
+    expect(apBuild.threats.mrStackingThreat).toBe(true);
+    expect([apBuild.nextItem, ...apBuild.upcomingQueue].some((r) => r?.item.id === 3135)).toBe(true);
+
+    // 3. Dead enemy jungler while Dragon is live bubbles `enemy-jg-dead-obj` to index 0
+    const liveDragonObjs = computeObjectiveWindows(1100, []);
+    const liveDragonScenario = {
+      ...singleFedApScenario,
+      gameData: { ...singleFedApScenario.gameData, gameTime: 305 },
+    };
+    const dragonObjs = computeObjectiveWindows(305, []);
+    expect(liveDragonObjs.length).toBeGreaterThan(0);
+    const macroCues = computeMacroGuidance(liveDragonScenario, null, dragonObjs);
+    expect(macroCues[0]?.id).toBe('enemy-jg-dead-obj');
+
+    // 4. Dead self player (isDead: true, currentHealth: 0) must NOT emit low-hp-reset;
+    //    outnumbered-caution suppresses contradictory obj-setup
+    const deadSelfOutnumbered = {
+      ...liveDragonScenario,
+      activePlayer: {
+        ...liveDragonScenario.activePlayer,
+        championStats: {
+          ...liveDragonScenario.activePlayer.championStats,
+          currentHealth: 0,
+        },
+      },
+      allPlayers: liveDragonScenario.allPlayers.map((p) =>
+        p.summonerName === 'You'
+          ? { ...p, isDead: true, respawnTimer: 22 }
+          : p.team === 'CHAOS'
+            ? { ...p, isDead: false, respawnTimer: 0 }
+            : p
+      ),
+    };
+    const deadCues = computeMacroGuidance(deadSelfOutnumbered, null, dragonObjs);
+    expect(deadCues.some((c) => c.id === 'low-hp-reset')).toBe(false);
+    expect(deadCues.some((c) => c.id === 'outnumbered-caution')).toBe(true);
+    expect(deadCues.some((c) => c.id === 'obj-setup')).toBe(false);
+
+    // 5. Pure armor-stackers without MR items must NOT push Void Staff (3135) for AP Lillia
+    const pureArmorEnemies = {
+      ...singleFedApScenario,
+      allPlayers: [
+        { ...singleFedApScenario.allPlayers[0]!, championName: 'Lillia' },
+        {
+          summonerName: 'ArmorTop',
+          championName: 'Garen',
+          team: 'CHAOS' as const,
+          position: 'TOP',
+          level: 12,
+          isDead: false,
+          respawnTimer: 0,
+          items: [
+            { itemID: 3075, displayName: 'Thornmail', count: 1, slot: 0, price: 2700 },
+            { itemID: 3110, displayName: 'Frozen Heart', count: 1, slot: 1, price: 2500 },
+          ],
+          scores: { kills: 2, deaths: 1, assists: 2, creepScore: 140, wardScore: 10 },
+        },
+        {
+          summonerName: 'ArmorJg',
+          championName: 'Nocturne',
+          team: 'CHAOS' as const,
+          position: 'JUNGLE',
+          level: 11,
+          isDead: false,
+          respawnTimer: 0,
+          items: [{ itemID: 3068, displayName: 'Sunfire Aegis', count: 1, slot: 0, price: 2700 }],
+          scores: { kills: 2, deaths: 1, assists: 2, creepScore: 120, wardScore: 10 },
+          summonerSpells: { summonerSpellOne: { displayName: 'Smite' } },
+        },
+      ],
+    };
+    const lilliaVsArmor = computeAdaptiveBuild(pureArmorEnemies, lillia);
+    expect(lilliaVsArmor.threats.mrStackingThreat).toBe(false);
+    expect([lilliaVsArmor.nextItem, ...lilliaVsArmor.upcomingQueue].some((r) => r?.item.id === 3135)).toBe(false);
+  });
+
+  it('never recommends mutually exclusive item combinations across all jungle champions and owned items', () => {
+    const multiThreatScenario = {
+      ...DEMO_IN_GAME_MID,
+      gameData: { ...DEMO_IN_GAME_MID.gameData, gameTime: 1320 },
+      allPlayers: [
+        ...DEMO_IN_GAME_MID.allPlayers.slice(0, 5),
+        {
+          summonerName: 'FedSyndra',
+          championName: 'Syndra',
+          team: 'CHAOS' as const,
+          position: 'MIDDLE',
+          level: 15,
+          isDead: false,
+          respawnTimer: 0,
+          items: [
+            { itemID: 6655, displayName: "Luden's Companion", count: 1, slot: 0, price: 2850 },
+            { itemID: 4645, displayName: 'Shadowflame', count: 1, slot: 1, price: 3200 },
+            { itemID: 3089, displayName: "Rabadon's Deathcap", count: 1, slot: 2, price: 3600 },
+          ],
+          scores: { kills: 10, deaths: 1, assists: 3, creepScore: 185, wardScore: 12 },
+        },
+        {
+          summonerName: 'ArmorTop',
+          championName: 'Ornn',
+          team: 'CHAOS' as const,
+          position: 'TOP',
+          level: 13,
+          isDead: false,
+          respawnTimer: 0,
+          items: [
+            { itemID: 3075, displayName: 'Thornmail', count: 1, slot: 0, price: 2700 },
+            { itemID: 3110, displayName: 'Frozen Heart', count: 1, slot: 1, price: 2500 },
+            { itemID: 2504, displayName: 'Kaenic Rookern', count: 1, slot: 2, price: 2900 },
+          ],
+          scores: { kills: 2, deaths: 2, assists: 4, creepScore: 145, wardScore: 12 },
+        },
+        {
+          summonerName: 'HealJg',
+          championName: 'Warwick',
+          team: 'CHAOS' as const,
+          position: 'JUNGLE',
+          level: 12,
+          isDead: false,
+          respawnTimer: 0,
+          items: [{ itemID: 3068, displayName: 'Sunfire Aegis', count: 1, slot: 0, price: 2700 }],
+          scores: { kills: 4, deaths: 2, assists: 3, creepScore: 130, wardScore: 10 },
+        },
+        {
+          summonerName: 'FedCrit',
+          championName: 'Jinx',
+          team: 'CHAOS' as const,
+          position: 'BOTTOM',
+          level: 13,
+          isDead: false,
+          respawnTimer: 0,
+          items: [
+            { itemID: 3032, displayName: 'Yun Tal Wildarrows', count: 1, slot: 0, price: 3000 },
+            { itemID: 3031, displayName: 'Infinity Edge', count: 1, slot: 1, price: 3500 },
+          ],
+          scores: { kills: 7, deaths: 2, assists: 3, creepScore: 170, wardScore: 12 },
+        },
+        {
+          summonerName: 'HealSup',
+          championName: 'Soraka',
+          team: 'CHAOS' as const,
+          position: 'UTILITY',
+          level: 11,
+          isDead: false,
+          respawnTimer: 0,
+          items: [],
+          scores: { kills: 0, deaths: 3, assists: 11, creepScore: 15, wardScore: 25 },
+        },
+      ],
+    };
+
+    // Universal invariant across all jungle profiles
+    for (const champ of JUNGLE_CHAMPIONS) {
+      const scenario = {
+        ...multiThreatScenario,
+        allPlayers: multiThreatScenario.allPlayers.map((p) =>
+          p.summonerName === 'You' ? { ...p, championName: champ.name, items: [] } : p
+        ),
+      };
+      const build = computeAdaptiveBuild(scenario, champ);
+      const recIds = [build.nextItem, ...build.upcomingQueue]
+        .filter(Boolean)
+        .map((r) => r!.item.id);
+      expect(findConflictingPairs(recIds)).toEqual([]);
+    }
+
+    // Bruiser owning Sterak's Gage (3053) vs fed AP must NOT receive Maw (3156) — uses Kaenic (2504)
+    const viego = findJungleChampionByName('Viego')!;
+    const viegoWithSteraks = {
+      ...multiThreatScenario,
+      allPlayers: multiThreatScenario.allPlayers
+        .filter((p) => p.summonerName !== 'HealJg' && p.summonerName !== 'ArmorTop')
+        .map((p) =>
+          p.summonerName === 'You'
+            ? {
+                ...p,
+                items: [
+                  { itemID: 6672, displayName: 'Kraken Slayer', count: 1, slot: 0, price: 3100 },
+                  { itemID: 3053, displayName: "Sterak's Gage", count: 1, slot: 1, price: 3200 },
+                  { itemID: 3047, displayName: 'Plated Steelcaps', count: 1, slot: 2, price: 1100 },
+                ],
+              }
+            : p
+        ),
+    };
+    const steraksBuild = computeAdaptiveBuild(viegoWithSteraks, viego);
+    const steraksRecs = [steraksBuild.nextItem, ...steraksBuild.upcomingQueue]
+      .filter(Boolean)
+      .map((r) => r!.item.id);
+    expect(steraksRecs).not.toContain(3156);
+    expect(steraksRecs).toContain(2504);
+    expect(
+      steraksRecs.some((id) => hasExclusiveConflict(id, [6672, 3053, 3047], { allowComponentUpgrade: true }))
+    ).toBe(false);
+
+    // Bruiser NOT owning Sterak's vs fed AP picks Maw (3156) and skips Sterak's (3053)
+    const viegoNoSteraks = {
+      ...multiThreatScenario,
+      allPlayers: multiThreatScenario.allPlayers.map((p) =>
+        p.summonerName === 'You'
+          ? {
+              ...p,
+              items: [{ itemID: 6672, displayName: 'Kraken Slayer', count: 1, slot: 0, price: 3100 }],
+            }
+          : p
+      ),
+    };
+    const mawBuild = computeAdaptiveBuild(viegoNoSteraks, viego);
+    const mawRecs = [mawBuild.nextItem, ...mawBuild.upcomingQueue]
+      .filter(Boolean)
+      .map((r) => r!.item.id);
+    expect(mawRecs).toContain(3156);
+    expect(mawRecs).not.toContain(3053);
+
+    // Tank owning Sunfire Aegis (3068) must NOT receive Hollow Radiance (6664)
+    const sejuani = findJungleChampionByName('Sejuani')!;
+    const sejWithSunfire = {
+      ...multiThreatScenario,
+      allPlayers: multiThreatScenario.allPlayers.map((p) =>
+        p.summonerName === 'You'
+          ? {
+              ...p,
+              championName: 'Sejuani',
+              items: [{ itemID: 3068, displayName: 'Sunfire Aegis', count: 1, slot: 0, price: 2700 }],
+            }
+          : p
+      ),
+    };
+    const sejBuild = computeAdaptiveBuild(sejWithSunfire, sejuani);
+    const sejRecs = [sejBuild.nextItem, ...sejBuild.upcomingQueue]
+      .filter(Boolean)
+      .map((r) => r!.item.id);
+    expect(sejRecs).not.toContain(6664);
+
+    // Full-build Viego owning Sterak's (3053) + GA (3026) vs fed AP must NOT get Maw (3156) as GA replacement
+    const fullWithSteraks = {
+      ...DEMO_IN_GAME_FULL_BUILD,
+      allPlayers: multiThreatScenario.allPlayers.map((p) =>
+        p.summonerName === 'You'
+          ? {
+              ...p,
+              level: 18,
+              items: [
+                { itemID: 6672, displayName: 'Kraken Slayer', count: 1, slot: 0, price: 3100 },
+                { itemID: 6610, displayName: 'Sundered Sky', count: 1, slot: 1, price: 3100 },
+                { itemID: 3053, displayName: "Sterak's Gage", count: 1, slot: 2, price: 3200 },
+                { itemID: 6333, displayName: "Death's Dance", count: 1, slot: 3, price: 3300 },
+                { itemID: 3026, displayName: 'Guardian Angel', count: 1, slot: 4, price: 3200 },
+                { itemID: 3047, displayName: 'Plated Steelcaps', count: 1, slot: 5, price: 1100 },
+              ],
+            }
+          : p
+      ),
+    };
+    const fullAlts = computeAdaptiveBuild(fullWithSteraks, viego).fullBuildAlternatives;
+    expect(fullAlts.some((a) => a.recommendedItem.id === 3156)).toBe(false);
+    expect(fullAlts.some((a) => a.recommendedItem.id === 2504)).toBe(true);
   });
 });

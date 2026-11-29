@@ -1,4 +1,5 @@
 import { JUNGLE_CHAMPIONS, getChampionMeta } from '../data/jungleKnowledgePack';
+import { isSamePatchMajorMinor } from './patchKnowledgeEngine';
 import type {
   ChampSelectRecommendation,
   ChampionTierOverride,
@@ -127,6 +128,7 @@ export interface RecommendJungleInput {
   enemyJunglerId?: number;
   masteryChampionIds?: number[];
   highEloMeta?: HighEloMetaSnapshot | null;
+  patchVersion?: string;
   personalStats?: Record<number, PersonalChampRecord>;
   metaTierOverrides?: ChampionTierOverride[];
 }
@@ -149,6 +151,27 @@ export function computePersonalChampStats(
   return map;
 }
 
+/** Champions frequently flexed into top/mid/support as well as jungle. */
+const FLEX_JUNGLE_IDS: ReadonlySet<number> = new Set([
+  24, // Jax
+  25, // Morgana
+  57, // Maokai
+  63, // Brand
+  68, // Rumble
+  78, // Poppy
+  79, // Gragas
+  80, // Pantheon
+  82, // Mordekaiser
+  91, // Talon
+  122, // Darius
+  143, // Zyra
+  238, // Zed
+  245, // Ekko
+  517, // Sylas
+  887, // Gwen
+  950, // Naafiri
+]);
+
 export function inferEnemyJunglerId(
   slots: ChampSelectPlayerSlot[]
 ): number | undefined {
@@ -162,12 +185,14 @@ export function inferEnemyJunglerId(
   if (bySmite) return bySmite.championId;
 
   // In Ranked Solo/Duo, Riot hides enemy roles and spells during Champ Select.
-  // If a single picked enemy champion belongs to our primary jungle pool, infer them.
+  // Prefer a sole dedicated jungler over multi-role flex picks when multiple pool champs appear.
   const junglePoolIds = new Set(JUNGLE_CHAMPIONS.map((c) => c.championId));
   const candidates = slots.filter(
     (s) => s.championId > 0 && junglePoolIds.has(s.championId)
   );
-  return candidates.length === 1 ? candidates[0]?.championId : undefined;
+  if (candidates.length === 1) return candidates[0]?.championId;
+  const dedicated = candidates.filter((s) => !FLEX_JUNGLE_IDS.has(s.championId));
+  return dedicated.length === 1 ? dedicated[0]?.championId : undefined;
 }
 
 export interface ScoreChampionContext {
@@ -176,6 +201,7 @@ export interface ScoreChampionContext {
   enemyJunglerId?: number;
   masterySet: Set<number>;
   highEloMeta?: HighEloMetaSnapshot | null;
+  patchVersion?: string;
   personalStats?: Record<number, PersonalChampRecord>;
   baselinePersonalWr?: number;
   metaTierOverrides?: ChampionTierOverride[];
@@ -224,9 +250,15 @@ export function scoreChampion(
   if (metaOverride) {
     reasons.push(`Signed Patch Pack ${metaOverride.metaTier}-tier override (${metaOverride.metaScore.toFixed(1)})`);
   }
-  const highEloStat = ctx.highEloMeta?.champions.find(
-    (c) => c.championId === jungler.championId && c.games >= 5
-  );
+  const patchMatches =
+    !ctx.patchVersion ||
+    !ctx.highEloMeta ||
+    isSamePatchMajorMinor(ctx.highEloMeta.patch, ctx.patchVersion);
+  const highEloStat = patchMatches
+    ? ctx.highEloMeta?.champions.find(
+        (c) => c.championId === jungler.championId && c.games >= 5
+      )
+    : undefined;
   if (highEloStat) {
     const shrunkHighEloPct = shrinkWinRate(highEloStat.wins, highEloStat.games, 0.5, 10) * 100;
     const delta = Math.max(-5, Math.min(5, Math.round((shrunkHighEloPct - 50) / 3)));
@@ -265,6 +297,7 @@ export function scoreChampion(
     teamNeedPoints += 5;
     reasons.push('Covers missing hard CC for ganks & picks');
   }
+  const enemyCount = ctx.enemyIds.filter((id) => id > 0).length;
   if (
     enemyAnalysis.frontlineScore >= 7 &&
     (jungler.championId === 876 || jungler.championId === 203 || jungler.championId === 141)
@@ -272,16 +305,29 @@ export function scoreChampion(
     teamNeedPoints += 5;
     reasons.push('Shreds tanky enemy frontlines effectively');
   }
+  if (enemyCount >= 2) {
+    if (enemyAnalysis.adScore >= 4 && enemyAnalysis.apScore === 0 && jungler.frontlineScore >= 7) {
+      teamNeedPoints += 4;
+      reasons.push('Durable armor-scaling frontline vs AD-heavy enemies');
+    } else if (
+      enemyAnalysis.frontlineScore < 4 &&
+      (jungler.championClass === 'assassin' || jungler.engageScore >= 8)
+    ) {
+      teamNeedPoints += 4;
+      reasons.push('Punishes squishy low-frontline enemy comp');
+    }
+  }
 
   // 3. Enemy Jungle Matchup (0..18)
   let matchupPoints = 9;
   if (ctx.enemyJunglerId && ctx.enemyJunglerId > 0) {
+    const enemyName = getChampionMeta(ctx.enemyJunglerId).name;
     if (jungler.strongIntoIds.includes(ctx.enemyJunglerId)) {
       matchupPoints = 18;
-      reasons.push('Favorable jungle matchup & tempo edge');
+      reasons.push(`Favorable jungle matchup vs ${enemyName}`);
     } else if (jungler.weakIntoIds.includes(ctx.enemyJunglerId)) {
       matchupPoints = 2;
-      warnings.push('Unfavorable 1v1 jungle matchup early');
+      warnings.push(`Unfavorable 1v1 jungle matchup vs ${enemyName}`);
     }
   }
 
@@ -292,7 +338,11 @@ export function scoreChampion(
   );
   if (matchedSynergies.length > 0) {
     synergyPoints = Math.min(10, 4 + matchedSynergies.length * 3);
-    reasons.push(`Strong combo synergy with ${matchedSynergies.length} ally pick(s)`);
+    const allyNames = matchedSynergies.slice(0, 2).map((id) => getChampionMeta(id).name);
+    const extraCount = matchedSynergies.length - allyNames.length;
+    reasons.push(
+      `Strong combo synergy with ${allyNames.join(', ')}${extraCount > 0 ? ` +${extraCount}` : ''}`
+    );
   }
 
   // 5. Personal Mastery & Empirical-Bayes Shrunk Win Rate (-6..+16)
@@ -369,6 +419,7 @@ export function recommendJunglePicks(
     enemyJunglerId: input.enemyJunglerId,
     masterySet: new Set(input.masteryChampionIds ?? []),
     highEloMeta: input.highEloMeta,
+    patchVersion: input.patchVersion,
     personalStats: input.personalStats,
     baselinePersonalWr: computePersonalBaselineWinRate(input.personalStats),
     metaTierOverrides: input.metaTierOverrides,

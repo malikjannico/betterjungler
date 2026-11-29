@@ -76,6 +76,9 @@ interface RawDdragonItemJson {
     {
       name: string;
       gold?: { total?: number };
+      from?: string[];
+      tags?: string[];
+      stats?: Record<string, number>;
       inStore?: boolean;
       maps?: Record<string, boolean>;
     }
@@ -132,10 +135,16 @@ export async function syncFullDdragonCatalog(
       const id = Number(idStr);
       if (Number.isFinite(id) && id > 0) {
         const availableOnRift = item.maps?.['11'] !== false && item.inStore !== false;
+        const fromIds = Array.isArray(item.from)
+          ? item.from.map(Number).filter((fid) => Number.isFinite(fid) && fid > 0)
+          : undefined;
         itemsById[id] = {
           id,
           name: item.name,
           cost: item.gold?.total ?? 0,
+          from: fromIds && fromIds.length > 0 ? fromIds : undefined,
+          tags: Array.isArray(item.tags) && item.tags.length > 0 ? item.tags : undefined,
+          stats: item.stats && Object.keys(item.stats).length > 0 ? item.stats : undefined,
           availableOnRift,
         };
       }

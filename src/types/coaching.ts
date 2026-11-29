@@ -225,6 +225,19 @@ export interface ThreatAssessment {
   critThreat: boolean;
   tankThreat: boolean;
   ccThreat: boolean;
+  armorStackingThreat?: boolean;
+  mrStackingThreat?: boolean;
+  suppressionThreat?: boolean;
+  allyAntiHealCount?: number;
+  allyShredCount?: number;
+  topThreats?: Array<{
+    championName: string;
+    threatScore: number;
+    damageType: 'ad' | 'ap' | 'hybrid' | 'tank';
+    completedItems: number;
+    level: number;
+    kda: string;
+  }>;
   reasons: string[];
 }
 
@@ -233,6 +246,7 @@ export interface ItemRecommendation {
   reason: string;
   affordableNow: boolean;
   goldNeeded: number;
+  ownedComponentGold?: number;
   affordableComponents: ItemMetadata[];
 }
 
@@ -254,6 +268,8 @@ export interface AdaptiveBuildPlan {
     recommendedItem: ItemMetadata;
     reason: string;
   }[];
+  gameStateTone?: 'ahead' | 'even' | 'behind';
+  teamItemGoldDelta?: number;
 }
 
 export type MacroCategory = 'clear' | 'gank' | 'invade' | 'push' | 'objective' | 'vision';
@@ -265,6 +281,9 @@ export interface MacroCue {
   title: string;
   detail: string;
   source?: 'standard' | 'personal_guardrail';
+  score?: number;
+  expiresAtSec?: number;
+  tag?: string;
 }
 
 export interface ObjectiveTimingsConfig {
@@ -318,11 +337,31 @@ export interface AdcDivisionBenchmark {
 }
 
 export interface ChampionPackOverride {
+  role?: 'JUNGLE' | 'BOTTOM';
   coreItemIds?: number[];
   situationalItemIds?: number[];
   bootItemId?: number;
   skillMaxOrder?: [string, string, string];
+  runes?: RunePageSpec;
+  summonerSpells?: [number, number];
+  sampleSize?: number;
   notes?: string;
+}
+
+export interface MetaPackChampionSummary {
+  championId: number;
+  championName: string;
+  winRate: number;
+  pickRate: number;
+  tier: string;
+}
+
+export interface MetaPackPayload {
+  patch: string;
+  region: string;
+  sampleMatches: number;
+  updatedAt: string;
+  topJunglers: MetaPackChampionSummary[];
 }
 
 export interface KnowledgePackPayload {
@@ -346,6 +385,7 @@ export interface ActivePatchPackStatus {
   source: 'embedded' | 'hot_swapped' | 'embedded_fallback' | string;
   fallbackReason: string | null;
   payload: KnowledgePackPayload;
+  metaPayload?: MetaPackPayload | null;
 }
 
 export interface RemotePatchPackSyncResult {
@@ -568,6 +608,9 @@ export interface DdragonItemLite {
   id: number;
   name: string;
   cost: number;
+  from?: number[];
+  tags?: string[];
+  stats?: Record<string, number>;
   /** False when retired/disabled on Summoner's Rift (map 11) or removed from shop. */
   availableOnRift?: boolean;
 }
@@ -713,6 +756,10 @@ export interface HighEloChampStat {
   wins: number;
   winRate: number;
   topItemIds: number[];
+  topBootId?: number;
+  topKeystoneId?: number;
+  topSecondaryStyleId?: number;
+  topSpellIds?: number[];
 }
 
 export interface HighEloMetaSnapshot {
@@ -721,6 +768,7 @@ export interface HighEloMetaSnapshot {
   sampleMatches: number;
   updatedAt: string;
   champions: HighEloChampStat[];
+  bottomChampions?: HighEloChampStat[];
 }
 
 export interface ApiKeyHealthStatus {

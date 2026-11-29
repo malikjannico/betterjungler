@@ -11,6 +11,8 @@
     "allow-set-overlay-mode",
     "allow-set-hud-locked",
     "allow-save-hud-position",
+    "allow-save-hud-widgets",
+    "allow-reset-hud-widgets",
     "allow-get-active-patch-pack",
     "allow-get-cached-matches",
     "allow-get-personal-learning-snapshot"

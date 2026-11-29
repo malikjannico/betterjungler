@@ -426,16 +426,22 @@ export async function setFocusGoal(goalId: string): Promise<ClimbGoal[]> {
   return invokeTauri<ClimbGoal[]>('set_focus_goal', { goalId });
 }
 
-export async function getCachedMetaSnapshot(): Promise<HighEloMetaSnapshot | null> {
+export async function getCachedMetaSnapshot(
+  region?: string,
+  patch?: string
+): Promise<HighEloMetaSnapshot | null> {
   if (!isTauriEnvironment()) {
     return null;
   }
-  return invokeTauri<HighEloMetaSnapshot | null>('get_cached_meta_snapshot');
+  return invokeTauri<HighEloMetaSnapshot | null>('get_cached_meta_snapshot', {
+    region: region ?? null,
+    patch: patch ?? null,
+  });
 }
 
 export async function refreshHighEloMeta(
   region: string,
-  maxMatches = 10,
+  maxMatches = 20,
   patch?: string
 ): Promise<HighEloMetaSnapshot> {
   if (!isTauriEnvironment()) {

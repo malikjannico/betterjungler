@@ -28,9 +28,14 @@ import {
   findJungleChampionById,
   getChampionMeta,
   getLiveRuneIds,
+  getLiveRuneName,
   validateRunePage,
 } from '../data/jungleKnowledgePack';
-import { resolveChampionBuildForProfile } from '../domain/patchKnowledgeEngine';
+import {
+  resolveChampionBuildForProfile,
+  resolveChampionRunesForProfile,
+  resolveChampionSpellsForProfile,
+} from '../domain/patchKnowledgeEngine';
 import {
   inferAllySupportId,
   inferEnemyBotLane,
@@ -178,6 +183,16 @@ function SectionLabel({ children }: { children: ReactNode }) {
   return <div className={cx('m3-label-m mb-2 uppercase tracking-[0.6px]', MUTED)}>{children}</div>;
 }
 
+function pickPrimaryDraftReason(reasons: string[]): string {
+  return (
+    reasons.find(
+      (r) => !r.startsWith('Signed Patch Pack') && !r.startsWith('High-Elo Sample:')
+    ) ??
+    reasons[0] ??
+    ''
+  );
+}
+
 /** Ranked Solo/Duo hides enemy positions — the enemy bot duo is ALWAYS presented as `Likely`. */
 function likelyBotLabel(enemy: InferredEnemyBotLane | null | undefined): string {
   if (!enemy) return 'Likely enemy bot lane: not visible yet';
@@ -235,6 +250,10 @@ function DraftSlotRow({
       {isLikelyBot ? (
         <M3Chip tone="warning" size="sm" title="Inferred from visible picks — Riot hides enemy positions">
           Likely bot
+        </M3Chip>
+      ) : slot.championId > 0 && !slot.completed ? (
+        <M3Chip tone="plain" size="sm" className={MUTED} title="Hovered / not locked yet">
+          Hover
         </M3Chip>
       ) : (
         <span />
@@ -543,7 +562,7 @@ export function ChampSelectView({
   const sessionKey = sanitized
     ? `${sanitized.mapSide}:${localSlot?.cellId ?? -1}:${localSlot?.championId ?? 0}`
     : 'planner';
-  const selectedChampionId =
+  const rawSelectedChampionId =
     manualOverride && manualOverride.sessionKey === sessionKey && manualOverride.role === role
       ? manualOverride.championId
       : null;
@@ -564,6 +583,14 @@ export function ChampSelectView({
     () => [...(sanitized?.allyBans ?? []), ...(sanitized?.enemyBans ?? [])],
     [sanitized]
   );
+  const unavailableDraftIds = useMemo(
+    () => new Set([...allyIds, ...enemyIds, ...bannedIds].filter((id) => id > 0)),
+    [allyIds, enemyIds, bannedIds]
+  );
+  const selectedChampionId =
+    rawSelectedChampionId !== null && unavailableDraftIds.has(rawSelectedChampionId)
+      ? null
+      : rawSelectedChampionId;
   const enemyJunglerId = useMemo(
     () => (sanitized ? inferEnemyJunglerId(sanitized.theirTeam) : undefined),
     [sanitized]
@@ -580,6 +607,7 @@ export function ChampSelectView({
       enemyJunglerId,
       masteryChampionIds: summonerProfile?.topMasteryChampionIds,
       highEloMeta,
+      patchVersion,
       personalStats,
       metaTierOverrides,
     });
@@ -591,6 +619,7 @@ export function ChampSelectView({
     enemyJunglerId,
     summonerProfile,
     highEloMeta,
+    patchVersion,
     personalStats,
     metaTierOverrides,
   ]);
@@ -607,6 +636,7 @@ export function ChampSelectView({
       enemyJunglerId,
       masterySet: new Set(summonerProfile?.topMasteryChampionIds ?? []),
       highEloMeta,
+      patchVersion,
       personalStats,
       baselinePersonalWr: computePersonalBaselineWinRate(personalStats),
       metaTierOverrides,
@@ -620,6 +650,7 @@ export function ChampSelectView({
     enemyJunglerId,
     summonerProfile,
     highEloMeta,
+    patchVersion,
     personalStats,
     metaTierOverrides,
   ]);
@@ -637,6 +668,7 @@ export function ChampSelectView({
       enemyJunglerId,
       masterySet: new Set(summonerProfile?.topMasteryChampionIds ?? []),
       highEloMeta,
+      patchVersion,
       personalStats,
       baselinePersonalWr: computePersonalBaselineWinRate(personalStats),
       metaTierOverrides,
@@ -650,6 +682,7 @@ export function ChampSelectView({
     enemyJunglerId,
     summonerProfile,
     highEloMeta,
+    patchVersion,
     personalStats,
     metaTierOverrides,
   ]);
@@ -684,6 +717,7 @@ export function ChampSelectView({
       personalStats,
       metaTierOverrides,
       highEloMeta,
+      patchVersion,
       focusMetric: adcFocusMetric,
       limit: ADC_CHAMPIONS.length,
     });
@@ -698,6 +732,7 @@ export function ChampSelectView({
     personalStats,
     metaTierOverrides,
     highEloMeta,
+    patchVersion,
     adcFocusMetric,
   ]);
   const adcRecs = useMemo(() => allAdcRecs.slice(0, 5), [allAdcRecs]);
@@ -754,9 +789,26 @@ export function ChampSelectView({
     const selectedAdc = isAdcMode ? findAdcChampionById(selectedId) ?? ADC_CHAMPIONS[0] : undefined;
     const activePlannerChamp = isAdcMode ? selectedAdc : selectedJungle;
     const itemCatalog = isAdcMode ? ADC_ITEM_CATALOG : ITEM_CATALOG;
-    const skillSpec = activePlannerChamp ? resolveChampionSkillSpec(activePlannerChamp.name) : null;
+    const plannerRole = isAdcMode ? 'BOTTOM' : 'JUNGLE';
+    const skillSpec = activePlannerChamp
+      ? resolveChampionSkillSpec(activePlannerChamp.name, activePlannerChamp.championId, plannerRole)
+      : null;
     const resolvedBuild = activePlannerChamp
-      ? resolveChampionBuildForProfile(activePlannerChamp.championId, activePlannerChamp)
+      ? resolveChampionBuildForProfile(activePlannerChamp.championId, activePlannerChamp, plannerRole)
+      : null;
+    const plannerRunes = activePlannerChamp
+      ? resolveChampionRunesForProfile(
+          activePlannerChamp.championId,
+          activePlannerChamp.recommendedRunes,
+          plannerRole
+        )
+      : null;
+    const plannerSpells = activePlannerChamp
+      ? resolveChampionSpellsForProfile(
+          activePlannerChamp.championId,
+          activePlannerChamp.recommendedSpells,
+          plannerRole
+        )
       : null;
     const coreBuildIds = resolvedBuild
       ? Array.from(new Set([resolvedBuild.bootItemId, ...resolvedBuild.coreItemIds]))
@@ -1006,33 +1058,33 @@ export function ChampSelectView({
               </div>
             </div>
 
-            <RunePreview
-              runes={activePlannerChamp.recommendedRunes}
-              perkName={(id, idx) =>
-                isAdcMode
-                  ? (ADC_PERK_NAMES[id] ?? `Perk ${id}`)
-                  : (activePlannerChamp.recommendedRunes.summaryLabels[idx] ?? `Shard ${idx - 5}`)
-              }
-              patchVersion={patchVersion}
-              spells={activePlannerChamp.recommendedSpells.map((id) => ({
-                id,
-                name: (isAdcMode ? ADC_SUMMONER_SPELL_INFO[id] : SUMMONER_SPELL_INFO[id])?.name ?? `Spell ${id}`,
-                key: (isAdcMode ? ADC_SUMMONER_SPELL_INFO[id] : SUMMONER_SPELL_INFO[id])?.key,
-              }))}
-            />
-            <ApplyFooter
-              label={`Apply ${activePlannerChamp.name} Runes & Spells to LoL Client`}
-              disabled={false}
-              status={applyStatus}
-              error={applyError}
-              onApply={() =>
-                void applyPage(
-                  activePlannerChamp.recommendedRunes,
-                  activePlannerChamp.recommendedSpells[0],
-                  activePlannerChamp.recommendedSpells[1]
-                )
-              }
-            />
+            {plannerRunes && plannerSpells && (
+              <>
+                <RunePreview
+                  runes={plannerRunes}
+                  perkName={(id, idx) =>
+                    isAdcMode
+                      ? (getLiveRuneName(id) ?? ADC_PERK_NAMES[id] ?? plannerRunes.summaryLabels[idx] ?? `Perk ${id}`)
+                      : (getLiveRuneName(id) ?? plannerRunes.summaryLabels[idx] ?? `Shard ${idx - 5}`)
+                  }
+                  patchVersion={patchVersion}
+                  spells={plannerSpells.map((id) => ({
+                    id,
+                    name: (isAdcMode ? ADC_SUMMONER_SPELL_INFO[id] : SUMMONER_SPELL_INFO[id])?.name ?? `Spell ${id}`,
+                    key: (isAdcMode ? ADC_SUMMONER_SPELL_INFO[id] : SUMMONER_SPELL_INFO[id])?.key,
+                  }))}
+                />
+                <ApplyFooter
+                  label={`Apply ${activePlannerChamp.name} Runes & Spells to LoL Client`}
+                  disabled={false}
+                  status={applyStatus}
+                  error={applyError}
+                  onApply={() =>
+                    void applyPage(plannerRunes, plannerSpells[0], plannerSpells[1])
+                  }
+                />
+              </>
+            )}
           </M3Card>
         )}
       </div>
@@ -1159,6 +1211,14 @@ export function ChampSelectView({
     const activePick = manualJungleRec ?? hoveredRec ?? recommendations[0] ?? null;
     const isUnmappedHover = hasLocalHover && !hoveredRec;
     const hoveredMeta = isUnmappedHover && localSlot ? getChampionMeta(localSlot.championId) : null;
+    const topJungle = recommendations[0] ?? null;
+    const showHigherFitJungle =
+      selectedChampionId === null &&
+      hoveredRec !== undefined &&
+      topJungle !== null &&
+      topJungle.champion.championId !== hoveredRec.champion.championId &&
+      topJungle.totalScore - hoveredRec.totalScore >= 8;
+    const draftTrackedCount = allyIds.length + enemyIds.length;
 
     return (
       <div className="space-y-4 pt-2">
@@ -1257,10 +1317,36 @@ export function ChampSelectView({
           )}
 
           <M3Card variant="hero" as="section" aria-label="Top 5 jungle picks" className="!p-4">
-            <div className="mb-2 flex items-baseline justify-between">
-              <h3 className="m3-title-m">Top 5 jungle picks</h3>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="m3-title-m">Top 5 jungle picks</h3>
+                <M3Chip
+                  size="sm"
+                  tone={draftTrackedCount > 0 ? 'primary' : 'plain'}
+                  className={draftTrackedCount > 0 ? undefined : ON_SURFACE}
+                >
+                  {draftTrackedCount > 0
+                    ? `Draft-adjusted · ${allyIds.length} allies · ${enemyIds.length} enemies`
+                    : 'Live draft ready'}
+                </M3Chip>
+              </div>
               <span className={cx('m3-body-s', MUTED)}>Click to select</span>
             </div>
+            {showHigherFitJungle && topJungle && hoveredRec && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-[14px] bg-[var(--md-sys-color-primary-container)] px-3 py-2 text-[var(--md-sys-color-on-primary-container)]">
+                <span className="m3-body-s min-w-0 truncate font-medium">
+                  Higher draft fit: #1 {topJungle.champion.name} ({topJungle.totalScore} vs{' '}
+                  {hoveredRec.totalScore})
+                </span>
+                <M3Button
+                  size="sm"
+                  variant="tonal"
+                  onClick={() => selectPick(topJungle.champion.championId)}
+                >
+                  Inspect
+                </M3Button>
+              </div>
+            )}
             <div className="space-y-1">
               {recommendations.map((rec, idx) => {
                 const overrideTier = metaTierOverrides?.find(
@@ -1292,7 +1378,7 @@ export function ChampSelectView({
                         </span>
                       </>
                     }
-                    description={rec.reasons[0]}
+                    description={pickPrimaryDraftReason(rec.reasons)}
                     meta={<span className="text-[18px] font-extrabold">{rec.totalScore}</span>}
                   />
                 );
@@ -1301,46 +1387,54 @@ export function ChampSelectView({
           </M3Card>
         </div>
 
-        {activePick && (
-          <M3Card variant="module" as="section" aria-label="One-click LCU apply: runes and summoner spells" className="!rounded-[28px] !p-5">
-            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="m3-title-m">{activePick.champion.name} — Optimal Setup</h3>
-              <M3Chip size="sm" tone="success" icon={<BadgeCheck aria-hidden />}>
-                Patch {patchVersion} rune allowlist check
-              </M3Chip>
-            </div>
-            <RunePreview
-              runes={activePick.champion.recommendedRunes}
-              perkName={(_id, idx) =>
-                activePick.champion.recommendedRunes.summaryLabels[idx] ?? `Shard ${idx - 5}`
-              }
-              patchVersion={patchVersion}
-              spells={activePick.champion.recommendedSpells.map((id) => ({
-                id,
-                name: SUMMONER_SPELL_INFO[id]?.name ?? `Spell ${id}`,
-                key: SUMMONER_SPELL_INFO[id]?.key,
-              }))}
-            />
-            <ApplyFooter
-              label={`Apply ${activePick.champion.name} Runes & Spells to LoL Client`}
-              disabled={isUnmappedHover}
-              disabledNote={
-                isUnmappedHover
-                  ? `${hoveredMeta ? `${hoveredMeta.name} (Unscored): ` : ''}Your hovered champion is outside the 32-jungler playbook; click a pick to apply specific runes.`
-                  : null
-              }
-              status={applyStatus}
-              error={applyError}
-              onApply={() =>
-                void applyPage(
-                  activePick.champion.recommendedRunes,
-                  activePick.champion.recommendedSpells[0],
-                  activePick.champion.recommendedSpells[1]
-                )
-              }
-            />
-          </M3Card>
-        )}
+        {activePick && (() => {
+          const activePickRunes = resolveChampionRunesForProfile(
+            activePick.champion.championId,
+            activePick.champion.recommendedRunes,
+            'JUNGLE'
+          );
+          const activePickSpells = resolveChampionSpellsForProfile(
+            activePick.champion.championId,
+            activePick.champion.recommendedSpells,
+            'JUNGLE'
+          );
+          return (
+            <M3Card variant="module" as="section" aria-label="One-click LCU apply: runes and summoner spells" className="!rounded-[28px] !p-5">
+              <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="m3-title-m">{activePick.champion.name} — Optimal Setup</h3>
+                <M3Chip size="sm" tone="success" icon={<BadgeCheck aria-hidden />}>
+                  Patch {patchVersion} rune allowlist check
+                </M3Chip>
+              </div>
+              <RunePreview
+                runes={activePickRunes}
+                perkName={(id, idx) =>
+                  getLiveRuneName(id) ?? activePickRunes.summaryLabels[idx] ?? `Shard ${idx - 5}`
+                }
+                patchVersion={patchVersion}
+                spells={activePickSpells.map((id) => ({
+                  id,
+                  name: SUMMONER_SPELL_INFO[id]?.name ?? `Spell ${id}`,
+                  key: SUMMONER_SPELL_INFO[id]?.key,
+                }))}
+              />
+              <ApplyFooter
+                label={`Apply ${activePick.champion.name} Runes & Spells to LoL Client`}
+                disabled={isUnmappedHover}
+                disabledNote={
+                  isUnmappedHover
+                    ? `${hoveredMeta ? `${hoveredMeta.name} (Unscored): ` : ''}Your hovered champion is outside the 32-jungler playbook; click a pick to apply specific runes.`
+                    : null
+                }
+                status={applyStatus}
+                error={applyError}
+                onApply={() =>
+                  void applyPage(activePickRunes, activePickSpells[0], activePickSpells[1])
+                }
+              />
+            </M3Card>
+          );
+        })()}
       </div>
     );
   }
@@ -1352,6 +1446,14 @@ export function ChampSelectView({
     hoveredAdcRec ??
     adcRecs[0] ??
     null;
+  const topAdc = adcRecs[0] ?? null;
+  const showHigherFitAdc =
+    selectedChampionId === null &&
+    hoveredAdcRec !== undefined &&
+    topAdc !== null &&
+    topAdc.champion.championId !== hoveredAdcRec.champion.championId &&
+    topAdc.totalScore - hoveredAdcRec.totalScore >= 8;
+  const adcDraftTrackedCount = allyIds.length + enemyIds.length;
   const isUnmappedAdcHover =
     hasLocalHover && localSlot !== null && !findAdcChampionById(localSlot.championId);
   const hoveredAdcMeta =
@@ -1495,10 +1597,36 @@ export function ChampSelectView({
         )}
 
         <M3Card variant="hero" as="section" aria-label="Top 5 ADC picks" className="!p-4">
-          <div className="mb-2 flex items-baseline justify-between">
-            <h3 className="m3-title-m">Top 5 ADC picks</h3>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="m3-title-m">Top 5 ADC picks</h3>
+              <M3Chip
+                size="sm"
+                tone={adcDraftTrackedCount > 0 ? 'primary' : 'plain'}
+                className={adcDraftTrackedCount > 0 ? undefined : ON_SURFACE}
+              >
+                {adcDraftTrackedCount > 0
+                  ? `Draft-adjusted · ${allyIds.length} allies · ${enemyIds.length} enemies`
+                  : 'Live draft ready'}
+              </M3Chip>
+            </div>
             <span className={cx('m3-body-s', MUTED)}>Click to select</span>
           </div>
+          {showHigherFitAdc && topAdc && hoveredAdcRec && (
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-[14px] bg-[var(--md-sys-color-primary-container)] px-3 py-2 text-[var(--md-sys-color-on-primary-container)]">
+              <span className="m3-body-s min-w-0 truncate font-medium">
+                Higher draft fit: #1 {topAdc.champion.name} ({topAdc.totalScore} vs{' '}
+                {hoveredAdcRec.totalScore})
+              </span>
+              <M3Button
+                size="sm"
+                variant="tonal"
+                onClick={() => selectPick(topAdc.champion.championId)}
+              >
+                Inspect
+              </M3Button>
+            </div>
+          )}
           <div className="space-y-1">
             {adcRecs.map((rec, idx) => (
               <M3ListItem
@@ -1525,7 +1653,7 @@ export function ChampSelectView({
                     </span>
                   </>
                 }
-                description={rec.reasons[0]}
+                description={pickPrimaryDraftReason(rec.reasons)}
                 meta={<span className="text-[18px] font-extrabold">{rec.totalScore}</span>}
               />
             ))}
@@ -1536,44 +1664,52 @@ export function ChampSelectView({
         </M3Card>
       </div>
 
-      {activeAdc && (
-        <M3Card variant="module" as="section" aria-label="One-click LCU apply: runes and summoner spells" className="!rounded-[28px] !p-5">
-          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="m3-title-m">{activeAdc.champion.name} — Optimal Bot Lane Setup</h3>
-            <M3Chip size="sm" tone="success" icon={<BadgeCheck aria-hidden />}>
-              Patch {patchVersion} rune allowlist check
-            </M3Chip>
-          </div>
-          <RunePreview
-            runes={activeAdc.champion.recommendedRunes}
-            perkName={(id) => ADC_PERK_NAMES[id] ?? `Perk ${id}`}
-            patchVersion={patchVersion}
-            spells={activeAdc.champion.recommendedSpells.map((id) => ({
-              id,
-              name: ADC_SUMMONER_SPELL_INFO[id]?.name ?? `Spell ${id}`,
-              key: ADC_SUMMONER_SPELL_INFO[id]?.key,
-            }))}
-          />
-          <ApplyFooter
-            label={`Apply ${activeAdc.champion.name} Runes & Spells to LoL Client`}
-            disabled={isUnmappedAdcHover}
-            disabledNote={
-              isUnmappedAdcHover
-                ? `${hoveredAdcMeta ? `${hoveredAdcMeta.name} (Unscored): ` : ''}Your hovered champion is outside the ADC playbook; click a pick to apply specific runes.`
-                : null
-            }
-            status={applyStatus}
-            error={applyError}
-            onApply={() =>
-              void applyPage(
-                activeAdc.champion.recommendedRunes,
-                activeAdc.champion.recommendedSpells[0],
-                activeAdc.champion.recommendedSpells[1]
-              )
-            }
-          />
-        </M3Card>
-      )}
+      {activeAdc && (() => {
+        const activeAdcRunes = resolveChampionRunesForProfile(
+          activeAdc.champion.championId,
+          activeAdc.champion.recommendedRunes,
+          'BOTTOM'
+        );
+        const activeAdcSpells = resolveChampionSpellsForProfile(
+          activeAdc.champion.championId,
+          activeAdc.champion.recommendedSpells,
+          'BOTTOM'
+        );
+        return (
+          <M3Card variant="module" as="section" aria-label="One-click LCU apply: runes and summoner spells" className="!rounded-[28px] !p-5">
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="m3-title-m">{activeAdc.champion.name} — Optimal Bot Lane Setup</h3>
+              <M3Chip size="sm" tone="success" icon={<BadgeCheck aria-hidden />}>
+                Patch {patchVersion} rune allowlist check
+              </M3Chip>
+            </div>
+            <RunePreview
+              runes={activeAdcRunes}
+              perkName={(id) => getLiveRuneName(id) ?? ADC_PERK_NAMES[id] ?? `Perk ${id}`}
+              patchVersion={patchVersion}
+              spells={activeAdcSpells.map((id) => ({
+                id,
+                name: ADC_SUMMONER_SPELL_INFO[id]?.name ?? `Spell ${id}`,
+                key: ADC_SUMMONER_SPELL_INFO[id]?.key,
+              }))}
+            />
+            <ApplyFooter
+              label={`Apply ${activeAdc.champion.name} Runes & Spells to LoL Client`}
+              disabled={isUnmappedAdcHover}
+              disabledNote={
+                isUnmappedAdcHover
+                  ? `${hoveredAdcMeta ? `${hoveredAdcMeta.name} (Unscored): ` : ''}Your hovered champion is outside the ADC playbook; click a pick to apply specific runes.`
+                  : null
+              }
+              status={applyStatus}
+              error={applyError}
+              onApply={() =>
+                void applyPage(activeAdcRunes, activeAdcSpells[0], activeAdcSpells[1])
+              }
+            />
+          </M3Card>
+        );
+      })()}
     </div>
   );
 }

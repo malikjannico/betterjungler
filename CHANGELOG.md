@@ -2,6 +2,22 @@
 
 All notable changes to **BetterJungler** are documented in this file.
 
+## [2.4.0] - 2026-11-29
+
+### Added
+- **Live Coach Adaptive Build & Live-Activity Macro Engine (`liveMatchState.ts`)**: Real-time item-based enemy armor/MR/crit/fed-carry threat analysis, ally Grievous Wounds & Black Cleaver awareness, owned-component gold subtraction (`computeGoldToComplete`), dead-jungler / low-HP / outnumbered live macro cue prioritization, and HUD + Live Coach threat/game-state indicators (100% Riot Developer Policy compliant).
+- **Patch 16.23.1 Shop-Enforced Item Exclusivity (`itemExclusivity.ts` & `exclusiveItemGroups.json`)**: Enforces all League of Legends mutually exclusive item groups (`Fatality`, `Blight`, `Lifeline`, `Immolate`, `Hydra`, `Manaflow`, `Quicksilver`, `Annul`, `Boots`, `Jungle Pets`, `Support Quest`) with component-upgrade exemptions across Jungle, ADC, full-build swaps, patch-pack override merges, and the override generator.
+- **Role-Scoped Signed Patch Pack Overrides & Offline Generator (`scripts/generate-patch-overrides.mjs`)**: Extended signed patch packs to support role-scoped runes, summoner spells, and skill max orders, plus offline Riot API override aggregation for maintainer releases.
+
+### Changed
+- **Single App-Managed LCU Rune Page & Faster 500ms Champ Select Draft Sync**: Overwrites a single managed `"BetterJungler Auto"` rune page in the League Client instead of creating duplicates on every apply, polls Champ Select every 500ms, and dynamically updates Jungle & ADC draft recommendations as ally/enemy picks evolve.
+- **High-Elo Meta Snapshot Clarity & Left Nav Toggle Placement**: Clarified High-Elo Meta Snapshot scope vs signed patch packs in UI copy, and placed the left navigation rail collapse/expand toggle directly to the right of the app name.
+
+### Fixed
+- **In-Game HUD "Lock & Save" Persistence**: Added required Tauri v2 window ACL permissions (`core:window:allow-set-position`, `allow-outer-position`, `allow-inner-size`, `allow-set-ignore-cursor-events`) to `src-tauri/capabilities/default.json` and `hud.json` plus permanent regression test `tauriCapabilities.test.ts` so repositioned HUD widgets persist cleanly across lock/reload.
+- **ADC Season 2026 Bot Quest Slot-8 Boots Detection**: Added stateful `LiveBootTracker` (`src-tauri/src/live_client.rs`) plus move-speed fallback and Tier-1 boot upgrade handling so bought ADC boots moved into Riot's hidden Slot 8 are reliably recognized without re-recommending boots.
+- **Mutually Exclusive Build Fixes**: Resolved incompatible static core builds (Kayn Black Cleaver + Serylda's, Graves LDR + Black Cleaver) and prevented Terminus + LDR/Mortal Reminder, Sterak's + Maw, Sunfire + Hollow Radiance, and Muramana + Manamune conflicts.
+
 ## [2.3.0] - 2026-11-29
 
 ### Added

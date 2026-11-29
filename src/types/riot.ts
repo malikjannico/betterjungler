@@ -100,8 +100,20 @@ export interface LiveEvent {
   EventTime: number;
   KillerName?: string;
   VictimName?: string;
+  Assisters?: string[];
+  Acer?: string;
+  AcingTeam?: string;
   DragonType?: string;
   Stolen?: string;
+  TurretKilled?: string;
+  InhibKilled?: string;
+}
+
+export interface InferredOwnedBoot {
+  itemID: number;
+  displayName: string;
+  slot: number;
+  source: 'latched' | 'moveSpeed';
 }
 
 export interface LiveGameData {
@@ -116,6 +128,8 @@ export interface LiveGameData {
     mapName: string;
     mapNumber: number;
   };
+  /** Populated by Rust LiveBootTracker when Season 2026 Role Quest moves boots to Slot 8. */
+  inferredOwnedBoot?: InferredOwnedBoot;
 }
 
 export interface SummonerProfileSummary {

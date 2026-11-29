@@ -27,7 +27,7 @@ import { isAdcMatch } from './domain/adc/adcKpis';
 import { computePersonalChampStats } from './domain/champSelectEngine';
 import { parseChangelog } from './domain/changelogParser';
 import { setSingleFocusGoal } from './domain/climbLadderEngine';
-import { setActiveKnowledgePackPayload } from './domain/patchKnowledgeEngine';
+import { isSamePatchMajorMinor, setActiveKnowledgePackPayload } from './domain/patchKnowledgeEngine';
 import { computePersonalLearningSnapshot } from './domain/personalLearningEngine';
 import { formatCoachedRoleLabel } from './domain/roles/types';
 import type { CoachedRole } from './domain/roles/types';
@@ -63,6 +63,7 @@ import {
   setOverlayMode,
   stageAppUpdate,
   subscribeGameState,
+  subscribeHudPreferences,
   subscribePatchPackUpdated,
   syncDdragonPatch,
   syncRecentMatches,
@@ -183,6 +184,8 @@ export function App() {
   const [overlayMode, setMode] = useState<OverlayMode>('expanded');
   const [activeTab, setActiveTab] = useState<ActiveTab>('climb_goals');
   const [patchVersion, setPatchVersion] = useState<string>('16.23.1');
+  const [patchResolved, setPatchResolved] = useState(false);
+  const [metaCacheLoadedKey, setMetaCacheLoadedKey] = useState<string | null>(null);
   const [catalogCounts, setCatalogCounts] = useState<{ champions: number; items: number }>({
     champions: 0,
     items: 0,
@@ -263,6 +266,14 @@ export function App() {
   const endOfGameAtMsRef = useRef<number>(0);
   /** `true` while ADC is the active role or ADC games are synced (gates BOTTOM SQL loads). */
   const shouldLoadAdcLearningRef = useRef(false);
+  const autoMetaAttemptKeyRef = useRef<string | null>(null);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -303,17 +314,22 @@ export function App() {
     const resolvePatch = isTauri
       ? syncDdragonPatch().catch(() => fetchLatestPatchVersion())
       : fetchLatestPatchVersion();
-    void resolvePatch.then((patch) => {
-      if (!active) return;
-      setPatchVersion(patch);
-      void syncFullDdragonCatalog(patch).then((catalog) => {
+    void resolvePatch
+      .then((patch) => {
         if (!active) return;
-        setCatalogCounts({
-          champions: Object.keys(catalog.championsById).length,
-          items: Object.keys(catalog.itemsById).length,
+        setPatchVersion(patch);
+        void syncFullDdragonCatalog(patch).then((catalog) => {
+          if (!active) return;
+          setCatalogCounts({
+            champions: Object.keys(catalog.championsById).length,
+            items: Object.keys(catalog.itemsById).length,
+          });
         });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setPatchResolved(true);
       });
-    });
     void getAppState().then((state) => {
       if (!active || !state) return;
       lastPhaseRef.current = state.phase;
@@ -324,9 +340,6 @@ export function App() {
     });
     void loadClimbGoals().then((g) => {
       if (active) setClimbGoals(g);
-    });
-    void getCachedMetaSnapshot().then((snap) => {
-      if (active && snap) setHighEloMeta(snap);
     });
     void getCachedMatches().then((cached) => {
       if (active && !lastAccountPuuidRef.current && cached.length > 0) setMatches(cached);
@@ -393,10 +406,28 @@ export function App() {
       }
     );
 
+    const unsubHudPrefsPromise = subscribeHudPreferences((prefs) => {
+      if (!active) return;
+      setSettings((prev) => ({
+        ...prev,
+        hudCorner: prefs.hudCorner,
+        overlayHotkey: prefs.overlayHotkey,
+        hudOpacity: prefs.hudOpacity,
+        hudScale: prefs.hudScale,
+        hudMonitor: prefs.hudMonitor,
+        minimapSide: prefs.minimapSide,
+        hudX: prefs.hudX === undefined ? prev.hudX : prefs.hudX,
+        hudY: prefs.hudY === undefined ? prev.hudY : prefs.hudY,
+        hudLocked: typeof prefs.hudLocked === 'boolean' ? prefs.hudLocked : prev.hudLocked,
+        hudWidgets: prefs.hudWidgets ?? prev.hudWidgets,
+      }));
+    });
+
     return () => {
       active = false;
       void unsubPromise.then((fn) => fn());
       void unsubPackPromise.then((fn) => fn());
+      void unsubHudPrefsPromise.then((fn) => fn());
     };
   }, [isTauri]);
 
@@ -430,6 +461,63 @@ export function App() {
       active = false;
     };
   }, [isTauri, liveState?.lcuConnected, summonerProfile, settings.region]);
+
+  useEffect(() => {
+    if (!isTauri || !patchResolved) return;
+    let active = true;
+    const regionKey = settings.region.trim().toUpperCase();
+    const cacheKey = `${regionKey}:${patchVersion}`;
+    void getCachedMetaSnapshot(settings.region, patchVersion)
+      .then((snap) => {
+        if (!active) return;
+        setHighEloMeta(snap ?? null);
+        setMetaCacheLoadedKey(cacheKey);
+      })
+      .catch(() => {
+        if (active) setMetaCacheLoadedKey(cacheKey);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isTauri, patchResolved, settings.region, patchVersion]);
+
+  useEffect(() => {
+    if (!isTauri || !patchResolved) return;
+    const regionKey = settings.region.trim().toUpperCase();
+    const attemptKey = `${regionKey}:${patchVersion}`;
+    if (metaCacheLoadedKey !== attemptKey) return;
+    if (apiKeyHealth?.status !== 'valid') return;
+    if ((liveState?.phase ?? 'idle') !== 'idle') return;
+    if (autoMetaAttemptKeyRef.current === attemptKey) return;
+
+    const updatedMs = highEloMeta ? Date.parse(highEloMeta.updatedAt) : NaN;
+    const staleByAge = !Number.isFinite(updatedMs) || Date.now() - updatedMs > 24 * 60 * 60 * 1000;
+    const staleByPatchOrRegion =
+      !highEloMeta ||
+      highEloMeta.region.toUpperCase() !== regionKey ||
+      !isSamePatchMajorMinor(highEloMeta.patch, patchVersion);
+
+    autoMetaAttemptKeyRef.current = attemptKey;
+    if (!staleByAge && !staleByPatchOrRegion) {
+      return;
+    }
+
+    // Do not cancel state update if liveState.phase transitions mid-flight; only guard unmount.
+    void refreshHighEloMeta(settings.region, 15, patchVersion)
+      .then((snap) => {
+        if (isMountedRef.current) setHighEloMeta(snap);
+      })
+      .catch(() => {});
+  }, [
+    isTauri,
+    patchResolved,
+    metaCacheLoadedKey,
+    apiKeyHealth?.status,
+    liveState?.phase,
+    settings.region,
+    patchVersion,
+    highEloMeta,
+  ]);
 
   useEffect(() => {
     try {
@@ -902,7 +990,7 @@ export function App() {
   }
 
   async function handleRefreshHighElo() {
-    const snap = await refreshHighEloMeta(settings.region, 10, patchVersion);
+    const snap = await refreshHighEloMeta(settings.region, 20, patchVersion);
     setHighEloMeta(snap);
   }
 
@@ -1203,6 +1291,7 @@ export function App() {
                     patchVersion={patchVersion}
                     goals={climbGoals}
                     highEloMeta={sessionCtx.climb.highEloMeta}
+                    metaBaseline={patchPackStatus?.metaPayload ?? null}
                     canSyncLive={canSyncLive}
                     accountReady={sessionCtx.climb.accountReady}
                     emptyReason={sessionCtx.climb.emptyReason}

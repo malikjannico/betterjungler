@@ -162,6 +162,14 @@ export function M3NavRail<T extends string>({
       className={cx('m3-rail', className)}
     >
       <div className="m3-rail__head">
+        {expanded && (brand || brandText) && (
+          <div className="m3-rail__brand" data-tauri-drag-region>
+            {brand && <span className="pointer-events-none flex shrink-0">{brand}</span>}
+            {brandText && (
+              <span className="pointer-events-none min-w-0 truncate">{brandText}</span>
+            )}
+          </div>
+        )}
         <button
           type="button"
           aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
@@ -172,14 +180,6 @@ export function M3NavRail<T extends string>({
         >
           {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
         </button>
-        {expanded && (brand || brandText) && (
-          <div className="m3-rail__brand" data-tauri-drag-region>
-            {brand && <span className="pointer-events-none flex shrink-0">{brand}</span>}
-            {brandText && (
-              <span className="pointer-events-none min-w-0 truncate">{brandText}</span>
-            )}
-          </div>
-        )}
       </div>
 
       <div

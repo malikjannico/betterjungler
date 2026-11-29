@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { findAdcChampionById } from '../../data/adcKnowledgePack';
+import { ADC_CHAMPIONS, findAdcChampionById } from '../../data/adcKnowledgePack';
+import { findConflictingPairs, hasExclusiveConflict } from '../itemExclusivity';
 import { ADC_TIMINGS, buildAdcWardSpots, generateAdcGamePlan } from './adcGamePlanEngine';
 import {
   ADC_FORBIDDEN_ITEM_IDS,
@@ -285,6 +286,76 @@ describe('computeAdcAdaptiveBuild', () => {
       jinx
     );
     expect(allRecommendedIds(tier3Owned)).not.toContain(ADC_ITEM_IDS.berserkersGreaves);
+
+    // Patch 16.23.1 SR boots (Gluttonous Greaves 3008 & Immortal Path 3168)
+    for (const [id, name] of [
+      [3008, 'Gluttonous Greaves'],
+      [3168, 'Immortal Path'],
+    ] as const) {
+      const srBootOwned = computeAdcAdaptiveBuild(
+        liveGame({
+          selfItems: [...JINX_FIRST_ITEM, { itemID: id, displayName: name, count: 1, slot: 1, price: 1100 }],
+          enemies: [player('Garen', 'CHAOS')],
+        }),
+        jinx
+      );
+      expect(allRecommendedIds(srBootOwned)).not.toContain(ADC_ITEM_IDS.berserkersGreaves);
+    }
+
+    // Riot Live Client API omits Bot Quest Slot 8 from items[]: both latched inferredOwnedBoot
+    // and single-frame sustained MS (Kai'Sa 24:26 w/ Guinsoo + Kraken + Terminus @ 395 MS) must recognize boots.
+    const kaisa = findAdcChampionById(145)!;
+    const basePostQuest = liveGame({
+      selfChampion: "Kai'Sa",
+      gameTime: 1466,
+      selfItems: [
+        { itemID: 3124, displayName: "Guinsoo's Rageblade", count: 1, slot: 0, price: 3000 },
+        { itemID: 6672, displayName: 'Kraken Slayer', count: 1, slot: 1, price: 3000 },
+        { itemID: 3302, displayName: 'Terminus', count: 1, slot: 2, price: 3000 },
+      ],
+      enemies: [player('Garen', 'CHAOS')],
+    });
+    const withLatchedSlot8 = {
+      ...basePostQuest,
+      inferredOwnedBoot: {
+        itemID: 3006,
+        displayName: "Berserker's Greaves",
+        slot: 8,
+        source: 'latched' as const,
+      },
+    };
+    expect(allRecommendedIds(computeAdcAdaptiveBuild(withLatchedSlot8, kaisa))).not.toContain(
+      ADC_ITEM_IDS.berserkersGreaves
+    );
+
+    const withMsSlot8 = {
+      ...basePostQuest,
+      activePlayer: {
+        ...basePostQuest.activePlayer,
+        championStats: { ...basePostQuest.activePlayer.championStats, moveSpeed: 395 },
+      },
+    };
+    expect(allRecommendedIds(computeAdcAdaptiveBuild(withMsSlot8, kaisa))).not.toContain(
+      ADC_ITEM_IDS.berserkersGreaves
+    );
+
+    // 8:00 Kai'Sa at 335 MS (no boots) still recommends Berserker's Greaves
+    const earlyNoBoots = computeAdcAdaptiveBuild(
+      {
+        ...liveGame({
+          selfChampion: "Kai'Sa",
+          gameTime: 480,
+          selfItems: [item(6672, 0, 3000)],
+          enemies: [player('Garen', 'CHAOS')],
+        }),
+        activePlayer: {
+          ...basePostQuest.activePlayer,
+          championStats: { ...basePostQuest.activePlayer.championStats, moveSpeed: 335 },
+        },
+      },
+      kaisa
+    );
+    expect(allRecommendedIds(earlyNoBoots)).toContain(ADC_ITEM_IDS.berserkersGreaves);
   });
 });
 
@@ -392,5 +463,231 @@ describe('computeAdcMacroGuidance', () => {
     // @ts-expect-error enemy ward positions are hidden information
     const e: AdcLiveContext = { ...base, enemyWardPositions: [] };
     expect([a, b, c, d, e]).toHaveLength(5);
+  });
+
+  it('triggers QSS for Suppression (not pure knock-ups), catches single hyper-fed carry, subtracts owned components, and ranks live macro cues', () => {
+    const jinx = findAdcChampionById(222)!;
+
+    // Knock-up-only team (Malphite + Alistar + Yasuo) must NOT false-trigger QSS/Mercurial
+    const knockupOnlyBuild = computeAdcAdaptiveBuild(
+      liveGame({
+        selfItems: JINX_FIRST_ITEM,
+        enemies: [
+          player('Malphite', 'CHAOS'),
+          player('Alistar', 'CHAOS'),
+          player('Yasuo', 'CHAOS'),
+        ],
+      }),
+      jinx
+    );
+    expect(knockupOnlyBuild.threats.ccThreat).toBe(false);
+    expect(allRecommendedIds(knockupOnlyBuild)).not.toContain(ADC_ITEM_IDS.mercurialScimitar);
+
+    // Malzahar Suppression triggers QSS + single 10/0 AP syndra triggers burstThreat -> Shieldbow
+    const suppressionAndFedCarry = computeAdcAdaptiveBuild(
+      liveGame({
+        selfItems: [
+          ...JINX_FIRST_ITEM,
+          { itemID: 1038, displayName: 'B.F. Sword', count: 1, slot: 1, price: 1300 },
+        ],
+        gold: 900,
+        enemies: [
+          player('Malzahar', 'CHAOS', { kills: 2 }),
+          player('Syndra', 'CHAOS', {
+            kills: 10,
+            items: [
+              item(6655, 0, 2850),
+              item(4645, 1, 3200),
+              item(3089, 2, 3600),
+            ],
+          }),
+        ],
+      }),
+      jinx
+    );
+    expect(suppressionAndFedCarry.threats.suppressionThreat).toBe(true);
+    expect(suppressionAndFedCarry.threats.ccThreat).toBe(true);
+    expect(suppressionAndFedCarry.threats.burstThreat).toBe(true);
+    expect(suppressionAndFedCarry.reactivePivots.map((p) => p.item.id)).toEqual(
+      expect.arrayContaining([ADC_ITEM_IDS.mercurialScimitar, ADC_ITEM_IDS.immortalShieldbow])
+    );
+
+    // Owned B.F. Sword (1300g) subtracts from Infinity Edge (3500g)
+    const ieBuild = computeAdcAdaptiveBuild(
+      liveGame({
+        selfItems: [
+          ...JINX_FIRST_ITEM,
+          { itemID: 1038, displayName: 'B.F. Sword', count: 1, slot: 1, price: 1300 },
+        ],
+        gold: 900,
+        enemies: [player('Garen', 'CHAOS')],
+      }),
+      jinx
+    );
+    const ieRec = [ieBuild.nextItem, ...ieBuild.upcomingQueue].find((r) => r?.item.id === 3031)!;
+    expect(ieRec.ownedComponentGold).toBe(1300);
+    expect(ieRec.goldNeeded).toBe(1300); // 3500 - 1300 owned - 900 current gold
+
+    // Live-activity macro ranking: dead enemy jungler during live Dragon ranks #1 over plate/CS filler
+    const liveDragon: ObjectiveWindow = {
+      id: 'dragon',
+      name: 'Elemental Dragon',
+      status: 'live',
+      secondsRemaining: 0,
+      nextSpawnFormatted: '10:00',
+      priority: 'critical',
+      actionText: 'Dragon up',
+    };
+    const deadJgGame = liveGame({
+      gameTime: 620,
+      selfCs: 50,
+      enemies: [
+        {
+          ...player('Lee Sin', 'CHAOS'),
+          position: 'JUNGLE',
+          isDead: true,
+          respawnTimer: 25,
+          summonerSpells: { summonerSpellOne: { displayName: 'Smite' } },
+        },
+        player('Jinx', 'CHAOS'),
+      ],
+    });
+    const cues = computeAdcMacroGuidance(deadJgGame, null, [liveDragon]);
+    expect(cues[0]?.id).toBe('adc-enemy-jg-dead');
+
+    // Mordekaiser realm-banish must NOT trigger Suppression / QSS
+    const mordeBuild = computeAdcAdaptiveBuild(
+      liveGame({
+        selfItems: JINX_FIRST_ITEM,
+        enemies: [player('Mordekaiser', 'CHAOS', { kills: 3 })],
+      }),
+      jinx
+    );
+    expect(mordeBuild.threats.suppressionThreat).toBe(false);
+    expect(mordeBuild.threats.ccThreat).toBe(false);
+    expect(allRecommendedIds(mordeBuild)).not.toContain(ADC_ITEM_IDS.mercurialScimitar);
+
+    // Dead ADC with 0 currentHealth must NOT trigger adc-low-hp-reset
+    const deadAdcGame = {
+      ...deadJgGame,
+      activePlayer: {
+        ...deadJgGame.activePlayer,
+        championStats: { ...deadJgGame.activePlayer.championStats, currentHealth: 0 },
+      },
+      allPlayers: deadJgGame.allPlayers.map((p) =>
+        p.summonerName === 'Me' ? { ...p, isDead: true, respawnTimer: 18 } : p
+      ),
+    };
+    const deadAdcCues = computeAdcMacroGuidance(deadAdcGame, null, [liveDragon]);
+    expect(deadAdcCues.some((c) => c.id === 'adc-low-hp-reset')).toBe(false);
+  });
+
+  it('never recommends mutually exclusive item combinations across all ADC champions and owned items', () => {
+    const multiThreatEnemies = [
+      player('Aatrox', 'CHAOS', { kills: 4 }),
+      player('Soraka', 'CHAOS'),
+      player('Ornn', 'CHAOS', {
+        items: [item(3075, 0, 2700), item(3110, 1, 2500)],
+      }),
+      player('Malzahar', 'CHAOS', { kills: 6, items: [item(6655, 0, 2850), item(4645, 1, 3200)] }),
+      player('Zed', 'CHAOS', { kills: 6 }),
+    ];
+
+    // Universal invariant across all ADC profiles
+    for (const champ of ADC_CHAMPIONS) {
+      const build = computeAdcAdaptiveBuild(
+        liveGame({
+          selfChampion: champ.name,
+          enemies: multiThreatEnemies,
+          gameTime: 1200,
+        }),
+        champ
+      );
+      const ids = allRecommendedIds(build);
+      expect(findConflictingPairs(ids)).toEqual([]);
+      const pivotIds = build.reactivePivots.map((p) => p.item.id);
+      expect(findConflictingPairs(pivotIds)).toEqual([]);
+    }
+
+    // Kai'Sa owning Terminus (3302) vs healing + tanks never gets LDR (3036) or Mortal Reminder (3033)
+    const kaisa = findAdcChampionById(145)!;
+    const kaisaWithTerminus = computeAdcAdaptiveBuild(
+      liveGame({
+        selfChampion: "Kai'Sa",
+        selfItems: [item(6672, 0, 3000), item(3124, 1, 3000), item(3302, 2, 3000)],
+        enemies: multiThreatEnemies,
+        gameTime: 1500,
+      }),
+      kaisa
+    );
+    const kaisaOwnedIds = [6672, 3124, 3302];
+    const kaisaRecs = allRecommendedIds(kaisaWithTerminus);
+    expect(kaisaRecs).not.toContain(3036);
+    expect(kaisaRecs).not.toContain(3033);
+    expect(kaisaRecs).not.toContain(6694);
+    expect(kaisaRecs.some((id) => hasExclusiveConflict(id, kaisaOwnedIds, { allowComponentUpgrade: true }))).toBe(
+      false
+    );
+
+    // Kai'Sa owning Kraken (6672) vs healing never recommends both Mortal Reminder (3033) & Terminus (3302)
+    const kaisaVsHeal = computeAdcAdaptiveBuild(
+      liveGame({
+        selfChampion: "Kai'Sa",
+        selfItems: [item(6672, 0, 3000)],
+        enemies: [player('Aatrox', 'CHAOS'), player('Soraka', 'CHAOS'), player('Sylas', 'CHAOS')],
+      }),
+      kaisa
+    );
+    expect(findConflictingPairs(allRecommendedIds(kaisaVsHeal))).toEqual([]);
+
+    // Ezreal owning transformed Muramana (3042) must NOT get re-recommended Manamune (3004)
+    const ezreal = findAdcChampionById(81)!;
+    const ezBuild = computeAdcAdaptiveBuild(
+      liveGame({
+        selfChampion: 'Ezreal',
+        selfItems: [item(3042, 0, 2900), item(3078, 1, 3333)],
+        enemies: [player('Garen', 'CHAOS')],
+      }),
+      ezreal
+    );
+    expect(allRecommendedIds(ezBuild)).not.toContain(3004);
+
+    // ADC owning Hexdrinker (3155) or Maw (3156) vs assassins must NOT get Immortal Shieldbow (6673)
+    const jinx = findAdcChampionById(222)!;
+    for (const ownedLifelineId of [3155, 3156]) {
+      const jinxLifeline = computeAdcAdaptiveBuild(
+        liveGame({
+          selfItems: [...JINX_FIRST_ITEM, item(ownedLifelineId, 1, 1300)],
+          enemies: [player('Zed', 'CHAOS', { kills: 6 }), player('Pyke', 'CHAOS', { kills: 5 })],
+        }),
+        jinx
+      );
+      expect(allRecommendedIds(jinxLifeline)).not.toContain(ADC_ITEM_IDS.immortalShieldbow);
+    }
+
+    // Jhin vs Malzahar suppression: Mercurial Scimitar (3139) reactive pivot excludes standalone QSS (3140)
+    const jhin = findAdcChampionById(202)!;
+    const jhinVsCc = computeAdcAdaptiveBuild(
+      liveGame({
+        selfChampion: 'Jhin',
+        selfItems: [item(6676, 0, 3000), item(3094, 1, 2650), item(3031, 2, 3500)],
+        enemies: [player('Malzahar', 'CHAOS', { kills: 3 })],
+      }),
+      jhin
+    );
+    const jhinRecs = allRecommendedIds(jhinVsCc);
+    expect(jhinRecs).toContain(ADC_ITEM_IDS.mercurialScimitar);
+    expect(jhinRecs).not.toContain(ADC_ITEM_IDS.quicksilverSash);
+    expect(findConflictingPairs(jhinRecs)).toEqual([]);
+
+    // Plain Tier-1 Boots (1001) still recommends upgrading into Tier-2 Berserker's Greaves (3006)
+    const jinxWithTier1Boots = computeAdcAdaptiveBuild(
+      liveGame({
+        selfItems: [...JINX_FIRST_ITEM, { itemID: 1001, displayName: 'Boots', count: 1, slot: 1, price: 300 }],
+        enemies: [player('Garen', 'CHAOS')],
+      }),
+      jinx
+    );
+    expect(allRecommendedIds(jinxWithTier1Boots)).toContain(ADC_ITEM_IDS.berserkersGreaves);
   });
 });

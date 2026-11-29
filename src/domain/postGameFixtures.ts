@@ -152,16 +152,22 @@ export const DEMO_ROLLING_SUMMARIES: MatchSummaryRecord[] = [
 ];
 
 export const DEMO_HIGH_ELO_SNAPSHOT: HighEloMetaSnapshot = {
-  patch: '16.1',
+  patch: '16.23.1',
   region: 'EUW1',
-  sampleMatches: 18,
+  sampleMatches: 26,
   updatedAt: '2026-11-26T20:00:00Z',
   champions: [
-    { championId: 234, games: 7, wins: 4, winRate: 57.1, topItemIds: [6672, 6610, 3053] },
-    { championId: 59, games: 6, wins: 4, winRate: 66.7, topItemIds: [6692, 6610, 3071] },
-    { championId: 32, games: 4, wins: 3, winRate: 75.0, topItemIds: [6653, 3068, 8020] },
-    { championId: 64, games: 5, wins: 2, winRate: 40.0, topItemIds: [6692, 6610, 3071] },
-    { championId: 876, games: 4, wins: 2, winRate: 50.0, topItemIds: [6653, 3157, 3089] },
+    { championId: 234, games: 7, wins: 4, winRate: 57.1, topItemIds: [6672, 6610, 3053], topBootId: 3047, topKeystoneId: 8010, topSpellIds: [4, 11] },
+    { championId: 59, games: 6, wins: 4, winRate: 66.7, topItemIds: [6692, 6610, 3071], topBootId: 3047, topKeystoneId: 8010, topSpellIds: [4, 11] },
+    { championId: 32, games: 4, wins: 3, winRate: 75.0, topItemIds: [6653, 3068, 8020], topBootId: 3047, topKeystoneId: 8010, topSpellIds: [4, 11] },
+    { championId: 64, games: 5, wins: 2, winRate: 40.0, topItemIds: [6692, 6610, 3071], topBootId: 3111, topKeystoneId: 8010, topSpellIds: [4, 11] },
+    { championId: 876, games: 4, wins: 2, winRate: 50.0, topItemIds: [6653, 3157, 3089], topBootId: 3158, topKeystoneId: 8010, topSpellIds: [4, 11] },
+  ],
+  bottomChampions: [
+    { championId: 222, games: 8, wins: 5, winRate: 62.5, topItemIds: [3032, 3085, 3031], topBootId: 3006, topKeystoneId: 8008, topSpellIds: [4, 21] },
+    { championId: 145, games: 7, wins: 4, winRate: 57.1, topItemIds: [6672, 3124, 3115], topBootId: 3006, topKeystoneId: 8008, topSpellIds: [4, 21] },
+    { championId: 202, games: 6, wins: 4, winRate: 66.7, topItemIds: [3094, 3031, 3036], topBootId: 3009, topKeystoneId: 8021, topSpellIds: [4, 21] },
+    { championId: 81, games: 5, wins: 2, winRate: 40.0, topItemIds: [3078, 3042, 6694], topBootId: 3158, topKeystoneId: 8010, topSpellIds: [4, 21] },
   ],
 };
 

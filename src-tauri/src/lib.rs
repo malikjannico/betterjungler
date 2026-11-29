@@ -599,23 +599,40 @@ async fn refresh_high_elo_meta(
     patch: Option<String>,
 ) -> AppResult<Value> {
     let auth = resolve_riot_auth(&state)?;
+    let pack_patch = patch_pack::load_active_patch_pack(&state.pack_dir)
+        .ok()
+        .map(|p| p.patch);
+    let runtime_patch = state
+        .runtime
+        .lock()
+        .ok()
+        .map(|r| r.patch_version.clone())
+        .filter(|p| !p.trim().is_empty());
     let active_patch = patch
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| {
-            state
-                .runtime
-                .lock()
-                .map(|r| r.patch_version.clone())
-                .unwrap_or_else(|_| "16.23.1".to_string())
-        });
-    let snap = high_elo_sampler::sample_high_elo_jungle_meta(
+        .or(runtime_patch)
+        .or(pack_patch)
+        .ok_or_else(|| {
+            AppError::SecurityPolicy("Unable to determine active League patch version".to_string())
+        })?;
+
+    let existing_samples = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::load_high_elo_match_samples(&conn, &active_patch, &region)?
+    };
+
+    let (snap, new_samples) = high_elo_sampler::sample_high_elo_meta_incremental(
         &state.riot_web_client,
         &state.riot_limiter,
         &auth,
         &region,
         &active_patch,
         max_matches,
+        existing_samples,
     )
     .await?;
     let val = serde_json::to_value(&snap).map_err(|e| AppError::Storage(e.to_string()))?;
@@ -624,18 +641,25 @@ async fn refresh_high_elo_meta(
             .db
             .lock()
             .map_err(|e| AppError::Storage(e.to_string()))?;
+        if !new_samples.is_empty() {
+            storage::save_high_elo_match_samples(&conn, &region, &new_samples)?;
+        }
         storage::save_meta_snapshot(&conn, &active_patch, &region, &val)?;
     }
     Ok(val)
 }
 
 #[tauri::command]
-fn get_cached_meta_snapshot(state: State<'_, Arc<SharedState>>) -> AppResult<Option<Value>> {
+fn get_cached_meta_snapshot(
+    state: State<'_, Arc<SharedState>>,
+    region: Option<String>,
+    patch: Option<String>,
+) -> AppResult<Option<Value>> {
     let conn = state
         .db
         .lock()
         .map_err(|e| AppError::Storage(e.to_string()))?;
-    storage::load_meta_snapshot(&conn)
+    storage::load_meta_snapshot_for(&conn, patch.as_deref(), region.as_deref())
 }
 
 #[tauri::command]
@@ -1474,6 +1498,31 @@ fn is_playable_live_match(
     !lcu_connected || matches!(gameflow_phase, "InProgress" | "Reconnect")
 }
 
+fn should_poll_live_client(lcu_connected: bool, gameflow_phase: &str, was_in_game: bool) -> bool {
+    if !lcu_connected || was_in_game {
+        return true;
+    }
+    !matches!(
+        gameflow_phase,
+        "ChampSelect"
+            | "Lobby"
+            | "Matchmaking"
+            | "ReadyCheck"
+            | "None"
+            | "PreEndOfGame"
+            | "EndOfGame"
+            | "WaitingForStats"
+    )
+}
+
+fn poll_interval_ms(phase: &str, gameflow_phase: &str) -> u64 {
+    if phase == "champ_select" || gameflow_phase == "ChampSelect" {
+        500
+    } else {
+        1800
+    }
+}
+
 fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
     enum PollerRecAction {
         None,
@@ -1482,13 +1531,12 @@ fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
     }
 
     tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(1800));
         let mut post_game_latch_ticks: u8 = 0;
         let mut rec_attempted_for_match = false;
         let mut last_queue_is_ranked: Option<bool> = None;
+        let mut boot_tracker = live_client::LiveBootTracker::default();
 
         loop {
-            interval.tick().await;
             let install_path = shared
                 .install_path
                 .read()
@@ -1500,7 +1548,6 @@ fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
                 .map(|s| s.clone())
                 .unwrap_or_default();
 
-            let live_result = live_client::poll_live_client(&shared.loopback_client).await;
             let pre_lcu_elapsed = shared.recorder.current_elapsed_sec();
             let lcu_creds = lcu::discover_lockfile(&install_path);
             let lcu_connected = lcu_creds.is_some();
@@ -1509,117 +1556,140 @@ fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
                 let gf = lcu::fetch_gameflow_phase(&shared.loopback_client, creds)
                     .await
                     .unwrap_or_else(|_| "Unknown".to_string());
-                let cs = lcu::fetch_champ_select_session(&shared.loopback_client, creds)
-                    .await
-                    .ok()
-                    .flatten();
+                let cs = if matches!(gf.as_str(), "ChampSelect" | "Unknown") {
+                    lcu::fetch_champ_select_session(&shared.loopback_client, creds)
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
                 (cs, gf)
             } else {
                 (None, "None".to_string())
             };
 
-            let (mut updated_snapshot, rec_action) = {
-                let mut rt = match shared.runtime.lock() {
-                    Ok(guard) => guard,
-                    Err(_) => continue,
+            let was_in_game_pre = shared
+                .runtime
+                .lock()
+                .map(|rt| rt.phase == "in_game")
+                .unwrap_or(false);
+            let live_result =
+                if should_poll_live_client(lcu_connected, &gameflow_phase, was_in_game_pre) {
+                    live_client::poll_live_client(&shared.loopback_client).await
+                } else {
+                    LiveClientPollResult::NotInGame
                 };
-                rt.lcu_connected = lcu_connected;
-                rt.gameflow_phase = gameflow_phase.clone();
 
-                let mut action = PollerRecAction::None;
-                match live_result {
-                    LiveClientPollResult::Active(payload) => {
-                        post_game_latch_ticks = 0;
-                        shared.live_miss_streak.store(0, Ordering::SeqCst);
-                        rt.phase = "in_game".to_string();
-                        rt.live_client_connected = true;
-                        let game_time = payload
-                            .pointer("/gameData/gameTime")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(0.0);
-                        let has_session = shared.recorder.has_active_session();
-                        if !rec_settings.enabled && has_session {
-                            action = PollerRecAction::Stop;
-                        } else if rec_settings.enabled
-                            && game_time >= 1.0
-                            && is_playable_live_match(&payload, lcu_connected, &gameflow_phase)
-                        {
-                            action = PollerRecAction::SyncOrStart(game_time);
+            let locked_result = {
+                if let Ok(mut rt) = shared.runtime.lock() {
+                    rt.lcu_connected = lcu_connected;
+                    rt.gameflow_phase = gameflow_phase.clone();
+
+                    let mut action = PollerRecAction::None;
+                    match live_result {
+                        LiveClientPollResult::Active(mut payload) => {
+                            post_game_latch_ticks = 0;
+                            shared.live_miss_streak.store(0, Ordering::SeqCst);
+                            rt.phase = "in_game".to_string();
+                            rt.live_client_connected = true;
+                            let game_time = payload
+                                .pointer("/gameData/gameTime")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
+                            let has_session = shared.recorder.has_active_session();
+                            if !rec_settings.enabled && has_session {
+                                action = PollerRecAction::Stop;
+                            } else if rec_settings.enabled
+                                && game_time >= 1.0
+                                && is_playable_live_match(&payload, lcu_connected, &gameflow_phase)
+                            {
+                                action = PollerRecAction::SyncOrStart(game_time);
+                            }
+                            boot_tracker.observe_and_annotate(&mut payload);
+                            rt.live_game = Some(payload);
                         }
-                        rt.live_game = Some(payload);
-                    }
-                    LiveClientPollResult::Loading => {
-                        post_game_latch_ticks = 0;
-                        rec_attempted_for_match = false;
-                        shared.live_miss_streak.store(0, Ordering::SeqCst);
-                        rt.phase = "loading".to_string();
-                        rt.live_client_connected = true;
-                        rt.live_game = None;
-                    }
-                    LiveClientPollResult::NotInGame => {
-                        let misses = shared
-                            .live_miss_streak
-                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
-                                Some(prev.saturating_add(1))
-                            })
-                            .unwrap_or(255)
-                            .saturating_add(1);
-                        let was_in_game = rt.phase == "in_game";
-                        let should_keep_in_game = was_in_game
-                            && misses < 3
-                            && !is_terminal_post_game_flow(&gameflow_phase);
-
-                        if should_keep_in_game {
-                            rt.live_client_connected = false;
-                            // Hold in_game state cleanly across transient single-poll timeouts
-                        } else {
-                            action = PollerRecAction::Stop;
+                        LiveClientPollResult::Loading => {
+                            post_game_latch_ticks = 0;
                             rec_attempted_for_match = false;
-                            rt.live_client_connected = false;
+                            boot_tracker.reset();
+                            shared.live_miss_streak.store(0, Ordering::SeqCst);
+                            rt.phase = "loading".to_string();
+                            rt.live_client_connected = true;
                             rt.live_game = None;
-                            if let Some(cs) = champ_select {
-                                post_game_latch_ticks = 0;
-                                last_queue_is_ranked = Some(cs.is_ranked_solo_duo);
-                                rt.phase = "champ_select".to_string();
-                                rt.champ_select = Some(cs);
+                        }
+                        LiveClientPollResult::NotInGame => {
+                            let misses = shared
+                                .live_miss_streak
+                                .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
+                                    Some(prev.saturating_add(1))
+                                })
+                                .unwrap_or(255)
+                                .saturating_add(1);
+                            let was_in_game = rt.phase == "in_game";
+                            let should_keep_in_game = was_in_game
+                                && misses < 3
+                                && !is_terminal_post_game_flow(&gameflow_phase);
+
+                            if should_keep_in_game {
+                                rt.live_client_connected = false;
+                                // Hold in_game state cleanly across transient single-poll timeouts
                             } else {
-                                rt.champ_select = None;
-                                if was_in_game
-                                    || matches!(
-                                        gameflow_phase.as_str(),
-                                        "EndOfGame" | "PreEndOfGame" | "WaitingForStats"
-                                    )
-                                {
-                                    post_game_latch_ticks = 10;
-                                    rt.phase = "post_game".to_string();
-                                } else if post_game_latch_ticks > 0 {
-                                    post_game_latch_ticks -= 1;
-                                    rt.phase = "post_game".to_string();
+                                action = PollerRecAction::Stop;
+                                rec_attempted_for_match = false;
+                                boot_tracker.reset();
+                                rt.live_client_connected = false;
+                                rt.live_game = None;
+                                if let Some(cs) = champ_select {
+                                    post_game_latch_ticks = 0;
+                                    last_queue_is_ranked = Some(cs.is_ranked_solo_duo);
+                                    rt.phase = "champ_select".to_string();
+                                    rt.champ_select = Some(cs);
                                 } else {
-                                    if matches!(
-                                        gameflow_phase.as_str(),
-                                        "None"
-                                            | "Lobby"
-                                            | "EndOfGame"
-                                            | "PreEndOfGame"
-                                            | "WaitingForStats"
-                                    ) {
-                                        last_queue_is_ranked = None;
+                                    rt.champ_select = None;
+                                    if was_in_game
+                                        || matches!(
+                                            gameflow_phase.as_str(),
+                                            "EndOfGame" | "PreEndOfGame" | "WaitingForStats"
+                                        )
+                                    {
+                                        post_game_latch_ticks = 10;
+                                        rt.phase = "post_game".to_string();
+                                    } else if post_game_latch_ticks > 0 {
+                                        post_game_latch_ticks -= 1;
+                                        rt.phase = "post_game".to_string();
+                                    } else {
+                                        if matches!(
+                                            gameflow_phase.as_str(),
+                                            "None"
+                                                | "Lobby"
+                                                | "EndOfGame"
+                                                | "PreEndOfGame"
+                                                | "WaitingForStats"
+                                        ) {
+                                            last_queue_is_ranked = None;
+                                        }
+                                        rt.phase = "idle".to_string();
                                     }
-                                    rt.phase = "idle".to_string();
                                 }
                             }
                         }
                     }
+                    let misses = shared.live_miss_streak.load(Ordering::SeqCst);
+                    rt.can_install_update = updater::is_safe_to_install_update(
+                        &rt.phase,
+                        &rt.gameflow_phase,
+                        rt.live_client_connected,
+                        misses,
+                    );
+                    Some((rt.clone(), action))
+                } else {
+                    None
                 }
-                let misses = shared.live_miss_streak.load(Ordering::SeqCst);
-                rt.can_install_update = updater::is_safe_to_install_update(
-                    &rt.phase,
-                    &rt.gameflow_phase,
-                    rt.live_client_connected,
-                    misses,
-                );
-                (rt.clone(), action)
+            };
+            let Some((mut updated_snapshot, rec_action)) = locked_result else {
+                tokio::time::sleep(Duration::from_millis(1800)).await;
+                continue;
             };
 
             // Execute WGC recording start/sync/stop OUTSIDE shared.runtime lock
@@ -1736,7 +1806,10 @@ fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
                 rt.recording_elapsed_sec = updated_snapshot.recording_elapsed_sec;
             }
 
+            let sleep_ms =
+                poll_interval_ms(&updated_snapshot.phase, &updated_snapshot.gameflow_phase);
             let _ = app.emit("game-state-updated", updated_snapshot);
+            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
         }
     });
 }
@@ -2097,5 +2170,21 @@ mod tests {
         });
         assert!(!is_playable_live_match(&replay_payload, false, "None"));
         assert!(!is_playable_live_match(&replay_payload, true, "InProgress"));
+    }
+
+    #[test]
+    fn adaptive_poller_cadence_accelerates_champ_select_and_skips_dead_2999_probes() {
+        assert_eq!(poll_interval_ms("champ_select", "None"), 500);
+        assert_eq!(poll_interval_ms("idle", "ChampSelect"), 500);
+        assert_eq!(poll_interval_ms("in_game", "InProgress"), 1800);
+        assert_eq!(poll_interval_ms("idle", "Lobby"), 1800);
+
+        assert!(!should_poll_live_client(true, "ChampSelect", false));
+        assert!(!should_poll_live_client(true, "Lobby", false));
+        assert!(should_poll_live_client(true, "InProgress", false));
+        assert!(should_poll_live_client(true, "GameStart", false));
+        assert!(should_poll_live_client(true, "Unknown", false));
+        assert!(should_poll_live_client(true, "ChampSelect", true));
+        assert!(should_poll_live_client(false, "None", false));
     }
 }

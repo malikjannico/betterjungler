@@ -1,15 +1,24 @@
 import {
-  CHAMPION_META_TABLE,
   ITEM_CATALOG,
   findJungleChampionByName,
   isItemAvailableInLivePatch,
   resolveItemMetadata,
 } from '../data/jungleKnowledgePack';
 import { findOwnedBootItem, getNonTrinketItems, hasCompletedBoots, isBootItem } from './itemDetection';
+import { hasExclusiveConflict } from './itemExclusivity';
+import {
+  ANTI_HEAL_ITEM_IDS,
+  TANK_THREAT_ITEM_IDS,
+  analyzeLivePlayer,
+  computeGoldToComplete,
+  extractLiveMatchState,
+  pickObjectiveTargetLabel,
+  rankMacroCues,
+  resolveComponentMetadata,
+} from './liveMatchState';
 import { resolveChampionBuildForProfile } from './patchKnowledgeEngine';
 import type {
   AdaptiveBuildPlan,
-  ChampionMetaEntry,
   ItemMetadata,
   ItemRecommendation,
   JungleChampionProfile,
@@ -23,7 +32,7 @@ import type {
   ThreatAssessment,
   WinConditionPlan,
 } from '../types/coaching';
-import type { LiveGameData, LivePlayer, LcuChampSelectSession } from '../types/riot';
+import type { LiveGameData, LiveItem, LivePlayer, LcuChampSelectSession } from '../types/riot';
 
 export const DEFAULT_OBJECTIVE_TIMINGS: ObjectiveTimingsConfig = {
   scuttleInitialSec: 175,
@@ -46,15 +55,10 @@ export const DEFAULT_SMITE_THRESHOLDS: SmiteThresholdsConfig = {
   primalStacks: 35,
 };
 
-const ANTI_HEAL_ITEM_IDS = new Set([3123, 3916, 3076, 3075, 6609, 3165]);
-const MR_ITEM_IDS = new Set([3111, 3155, 3156, 2504, 8020, 6664, 3102]);
+// Completed MR / Armor / Pen items (exclude components like Hexdrinker 3155 so finishing Maw 3156 still recommends)
+const MR_ITEM_IDS = new Set([3111, 3156, 2504, 8020, 6664, 3102]);
 const ARMOR_ITEM_IDS = new Set([3047, 3068, 3075, 3143, 3110, 6333, 3157, 3026, 3742]);
-const PEN_ITEM_IDS = new Set([3071, 3153, 6694, 3036, 3135, 6653]);
-
-// Locale-independent enemy threat item ID sets (Riot official item IDs)
-const HEALING_THREAT_ITEM_IDS = new Set([3072, 6610, 6692, 4633, 6617, 3153, 3074]);
-const CRIT_THREAT_ITEM_IDS = new Set([3031, 6676, 3046, 3094, 3085, 3087, 3036, 3033, 6672]);
-const TANK_THREAT_ITEM_IDS = new Set([3068, 3084, 3075, 2504, 6665, 3110, 3143, 3742]);
+const PEN_ITEM_IDS = new Set([3071, 3153, 6694, 3036, 3033, 3302, 3135, 3137, 8010, 6653]);
 
 export function resolveSelfPlayer(liveData: LiveGameData): LivePlayer | null {
   const activeRiotId = (
@@ -149,24 +153,6 @@ export function formatClock(totalSeconds: number): string {
   const mins = Math.floor(clamped / 60);
   const secs = clamped % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
-}
-
-function findMetaByName(championName: string, rawChampionName?: string): ChampionMetaEntry | undefined {
-  const candidates = [
-    championName,
-    rawChampionName?.replace(/^game_character_displayname_/i, ''),
-  ].filter((c): c is string => Boolean(c));
-
-  for (const candidate of candidates) {
-    const normalized = candidate.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const found = Object.values(CHAMPION_META_TABLE).find(
-      (entry) =>
-        entry.name.toLowerCase().replace(/[^a-z0-9]/g, '') === normalized ||
-        entry.key.toLowerCase().replace(/[^a-z0-9]/g, '') === normalized
-    );
-    if (found) return found;
-  }
-  return undefined;
 }
 
 /**
@@ -334,45 +320,85 @@ export function computeObjectiveWindows(
 }
 
 export function assessLiveThreats(
-  enemies: LivePlayer[]
+  enemies: LivePlayer[],
+  allies: LivePlayer[] = [],
+  selfPlayer?: LivePlayer | null
 ): ThreatAssessment {
   let healingSources = 0;
   let apCarryScore = 0;
   let adCarryScore = 0;
   let critUsers = 0;
   let tankCount = 0;
+  let armorStackerCount = 0;
+  let mrStackerCount = 0;
+  let totalEnemyBonusArmor = 0;
+  let totalEnemyBonusMr = 0;
   let heavyCcCount = 0;
+  let suppressionCount = 0;
+  let singleFedApCarry: string | null = null;
+  let singleFedAdCarry: string | null = null;
 
+  const avgLevel =
+    enemies.length > 0
+      ? enemies.reduce((sum, p) => sum + p.level, 0) / enemies.length
+      : 1;
+
+  const analyzedEnemies = enemies
+    .map((e) => analyzeLivePlayer(e, avgLevel))
+    .sort((a, b) => b.threatScore - a.threatScore);
   const reasons: string[] = [];
 
-  for (const enemy of enemies) {
-    const meta = findMetaByName(enemy.championName, enemy.rawChampionName);
+  for (const intel of analyzedEnemies) {
+    const enemy = intel.player;
+    const meta = intel.meta;
     const kills = enemy.scores.kills;
-    const itemIds = new Set(enemy.items.map((i) => i.itemID));
+    const itemIds = enemy.items.map((i) => i.itemID);
 
-    if (
-      meta?.hasHeavyHealing ||
-      [...itemIds].some((id) => HEALING_THREAT_ITEM_IDS.has(id))
-    ) {
+    if (meta?.hasHeavyHealing || intel.hasHealingItem) {
       healingSources += 1;
     }
 
-    if (meta?.damageProfile === 'ap') {
-      apCarryScore += 1 + (kills >= 4 ? 1.5 : 0);
-    } else if (meta?.damageProfile === 'ad') {
-      adCarryScore += 1 + (kills >= 4 ? 1.5 : 0);
+    const isHyperFed =
+      (intel.threatScore >= 6.5 && (kills >= 4 || intel.completedItems >= 2)) || kills >= 6;
+
+    if (intel.damageType === 'ap') {
+      apCarryScore += 1 + (intel.completedItems >= 2 ? 0.5 : 0) + (kills >= 4 ? 1.5 : 0);
+      if (isHyperFed && !singleFedApCarry) {
+        singleFedApCarry = enemy.championName;
+      }
+    } else if (intel.damageType === 'ad') {
+      adCarryScore += 1 + (intel.completedItems >= 2 ? 0.5 : 0) + (kills >= 4 ? 1.5 : 0);
+      if (isHyperFed && !singleFedAdCarry) {
+        singleFedAdCarry = enemy.championName;
+      }
+    } else if (intel.damageType === 'hybrid') {
+      apCarryScore += 0.8 + (intel.completedItems >= 2 ? 0.4 : 0);
+      adCarryScore += 0.8 + (intel.completedItems >= 2 ? 0.4 : 0);
+      if (isHyperFed) {
+        if (intel.bonusAp >= intel.bonusAd && !singleFedApCarry) {
+          singleFedApCarry = enemy.championName;
+        } else if (intel.bonusAd > intel.bonusAp && !singleFedAdCarry) {
+          singleFedAdCarry = enemy.championName;
+        }
+      }
     }
 
-    if (
-      [...itemIds].some((id) => CRIT_THREAT_ITEM_IDS.has(id)) ||
-      meta?.championClass === 'marksman'
-    ) {
-      critUsers += kills >= 3 ? 2 : 1;
+    if (intel.hasCrit || meta?.championClass === 'marksman') {
+      critUsers += kills >= 3 || intel.completedItems >= 2 ? 2 : 1;
+    }
+
+    totalEnemyBonusArmor += intel.bonusArmor;
+    totalEnemyBonusMr += intel.bonusMr;
+    if (intel.bonusArmor >= 75 || (meta?.championClass === 'tank' && intel.bonusArmor >= 40)) {
+      armorStackerCount += 1;
+    }
+    if (intel.bonusMr >= 65) {
+      mrStackerCount += 1;
     }
 
     if (
       meta?.championClass === 'tank' ||
-      [...itemIds].some((id) => TANK_THREAT_ITEM_IDS.has(id))
+      itemIds.some((id) => TANK_THREAT_ITEM_IDS.has(id))
     ) {
       tankCount += 1;
     }
@@ -380,25 +406,73 @@ export function assessLiveThreats(
     if ((meta?.hardCcScore ?? 0) >= 7) {
       heavyCcCount += 1;
     }
+    if (intel.isSuppressionChamp) {
+      suppressionCount += 1;
+    }
   }
 
-  const healingThreat = healingSources >= 2;
-  const apThreat = apCarryScore >= 3;
-  const adThreat = adCarryScore >= 3;
-  const critThreat = critUsers >= 3;
-  const tankThreat = tankCount >= 2;
-  const ccThreat = heavyCcCount >= 2;
+  const otherAllies = allies
+    .filter((a) => a !== selfPlayer)
+    .map((a) => analyzeLivePlayer(a, avgLevel));
+  const allyAntiHealCount = otherAllies.filter((a) => a.hasAntiHealItem).length;
+  const allyShredCount = otherAllies.filter((a) => a.hasArmorShredItem).length;
 
-  if (healingThreat) reasons.push('Multiple heavy-healing enemies detected -> Anti-Heal value high');
-  if (apThreat) reasons.push('High/fed enemy AP damage -> Prioritize Magic Resist');
-  if (adThreat) reasons.push('High/fed enemy AD damage -> Prioritize Armor / Anti-Burst');
+  const healingThreat = healingSources >= 2;
+  const apThreat = apCarryScore >= 3 || singleFedApCarry !== null;
+  const adThreat = adCarryScore >= 3 || singleFedAdCarry !== null;
+  const critThreat = critUsers >= 3;
+  const armorStackingThreat = armorStackerCount >= 2 || totalEnemyBonusArmor >= 150;
+  const mrStackingThreat = mrStackerCount >= 2 || totalEnemyBonusMr >= 120;
+  const tankThreat = tankCount >= 2 || armorStackingThreat;
+  const ccThreat = heavyCcCount >= 2;
+  const suppressionThreat = suppressionCount >= 1;
+
+  if (healingThreat) {
+    reasons.push(
+      allyAntiHealCount >= 1 && healingSources < 3
+        ? 'Heavy healing enemies (ally already holds Anti-Heal)'
+        : 'Multiple heavy-healing enemies detected -> Anti-Heal value high'
+    );
+  }
+  if (apThreat) {
+    reasons.push(
+      singleFedApCarry
+        ? `Fed AP carry (${singleFedApCarry}) -> Prioritize Magic Resist`
+        : 'High/fed enemy AP damage -> Prioritize Magic Resist'
+    );
+  }
+  if (adThreat) {
+    reasons.push(
+      singleFedAdCarry
+        ? `Fed AD carry (${singleFedAdCarry}) -> Prioritize Armor / Anti-Burst`
+        : 'High/fed enemy AD damage -> Prioritize Armor / Anti-Burst'
+    );
+  }
   if (critThreat) reasons.push('Fed Crit threats -> Randuin’s Omen / Plated Steelcaps value');
-  if (tankThreat) reasons.push('2+ frontline tanks -> Percent Armor/Magic Pen needed');
+  if (armorStackingThreat) {
+    reasons.push('Enemy armor stacking -> Percent Armor Pen needed');
+  } else if (tankThreat) {
+    reasons.push('2+ frontline tanks -> Percent Armor/Magic Pen needed');
+  }
+  if (mrStackingThreat) reasons.push('Enemy MR stacking -> Magic Penetration / Void Staff value');
   if (ccThreat) reasons.push('Heavy hard CC -> Mercury’s Treads / Tenacity recommended');
 
   if (reasons.length === 0) {
     reasons.push('Balanced enemy threat profile -> Follow optimal core scaling path');
   }
+
+  const topThreats = analyzedEnemies
+    .filter((i) => i.threatScore >= 2.5 || i.completedItems >= 1)
+    .sort((a, b) => b.threatScore - a.threatScore)
+    .slice(0, 2)
+    .map((i) => ({
+      championName: i.player.championName,
+      threatScore: i.threatScore,
+      damageType: i.damageType,
+      completedItems: i.completedItems,
+      level: i.player.level,
+      kda: `${i.player.scores.kills}/${i.player.scores.deaths}/${i.player.scores.assists}`,
+    }));
 
   return {
     healingThreat,
@@ -407,6 +481,12 @@ export function assessLiveThreats(
     critThreat,
     tankThreat,
     ccThreat,
+    armorStackingThreat,
+    mrStackingThreat,
+    suppressionThreat,
+    allyAntiHealCount,
+    allyShredCount,
+    topThreats,
     reasons,
   };
 }
@@ -414,12 +494,14 @@ export function assessLiveThreats(
 function makeRecommendation(
   itemId: number,
   reason: string,
-  currentGold: number
+  currentGold: number,
+  ownedItems: ReadonlyArray<LiveItem> = []
 ): ItemRecommendation | null {
   const item = resolveItemMetadata(itemId);
   if (!item) return null;
-  const affordableComponents = (item.buildsFromIds ?? [])
-    .map((id) => resolveItemMetadata(id))
+  const goldCalc = computeGoldToComplete(itemId, ownedItems, currentGold);
+  const affordableComponents = goldCalc.missingComponentIds
+    .map((id) => resolveComponentMetadata(id))
     .filter(
       (comp): comp is ItemMetadata => comp !== undefined && comp.cost <= currentGold
     );
@@ -427,8 +509,9 @@ function makeRecommendation(
   return {
     item,
     reason,
-    affordableNow: currentGold >= item.cost,
-    goldNeeded: Math.max(0, item.cost - currentGold),
+    affordableNow: item.cost > 0 ? goldCalc.goldNeeded === 0 : currentGold >= item.cost,
+    goldNeeded: goldCalc.goldNeeded,
+    ownedComponentGold: goldCalc.ownedComponentGold,
     affordableComponents,
   };
 }
@@ -438,6 +521,7 @@ export function computeAdaptiveBuild(
   profileOverride?: JungleChampionProfile
 ): AdaptiveBuildPlan {
   const selfPlayer = resolveSelfPlayer(liveData);
+  const matchState = extractLiveMatchState(liveData);
 
   const profile =
     profileOverride ??
@@ -450,14 +534,21 @@ export function computeAdaptiveBuild(
           : undefined)
       : undefined);
 
+  const allies = selfPlayer
+    ? liveData.allPlayers.filter((p) => p.team === selfPlayer.team)
+    : [];
   const enemies = selfPlayer
     ? liveData.allPlayers.filter((p) => p.team !== selfPlayer.team)
     : [];
-  const threats = assessLiveThreats(enemies);
+  const threats = assessLiveThreats(enemies, allies, selfPlayer);
 
+  const rawSelfItems = selfPlayer?.items ?? [];
   const nonTrinketItems = getNonTrinketItems(selfPlayer?.items);
   const ownedIds = new Set(nonTrinketItems.map((i) => i.itemID));
-  const ownedTrinketId = (selfPlayer?.items ?? []).find((i) => i.slot === 6)?.itemID;
+  if (liveData.inferredOwnedBoot?.itemID && liveData.inferredOwnedBoot.itemID > 0) {
+    ownedIds.add(liveData.inferredOwnedBoot.itemID);
+  }
+  const ownedTrinketId = rawSelfItems.find((i) => i.slot === 6)?.itemID;
   const currentGold = Math.floor(liveData.activePlayer.currentGold);
   const gameTime = liveData.gameData.gameTime;
 
@@ -472,10 +563,10 @@ export function computeAdaptiveBuild(
       !ITEM_CATALOG[item.itemID]?.tags.includes('boots')
   ).length;
   const ownedBoots =
-    findOwnedBootItem(selfPlayer?.items) ??
+    findOwnedBootItem(selfPlayer?.items, liveData.inferredOwnedBoot) ??
     nonTrinketItems.find((item) => ITEM_CATALOG[item.itemID]?.tags.includes('boots'));
   const ownsCompletedBoots =
-    hasCompletedBoots(selfPlayer?.items) ||
+    hasCompletedBoots(selfPlayer?.items, liveData.inferredOwnedBoot) ||
     nonTrinketItems.some(
       (item) => ITEM_CATALOG[item.itemID]?.tags.includes('boots') && item.itemID !== 1001 && item.itemID !== 2422
     );
@@ -487,7 +578,7 @@ export function computeAdaptiveBuild(
   const queueIds: Array<{ id: number; reason: string }> = [];
 
   const resolvedProfileBuild = profile
-    ? resolveChampionBuildForProfile(profile.championId, profile)
+    ? resolveChampionBuildForProfile(profile.championId, profile, 'JUNGLE')
     : null;
 
   if (resolvedProfileBuild) {
@@ -520,41 +611,116 @@ export function computeAdaptiveBuild(
 
   // Threat-reactive situational injections
   const hasAntiHeal = [...ownedIds].some((id) => ANTI_HEAL_ITEM_IDS.has(id));
+  const allyCoversAntiHeal = (threats.allyAntiHealCount ?? 0) >= 1;
   if (threats.healingThreat && !hasAntiHeal) {
     const antiHealId = isTank ? 3075 : isAp ? 3165 : 6609;
-    queueIds.unshift({
-      id: antiHealId,
-      reason: 'Reactive pivot: Enemy comp has heavy healing/sustain',
-    });
+    if (completedMajorItems >= 1 && !allyCoversAntiHeal) {
+      queueIds.unshift({
+        id: antiHealId,
+        reason: 'Reactive pivot: Enemy comp has heavy healing/sustain',
+      });
+    } else if (allyCoversAntiHeal) {
+      const compId = isTank ? 3076 : isAp ? 3916 : 3123;
+      queueIds.push({
+        id: compId,
+        reason: 'Ally already holds Anti-Heal -> cheap GW component suffices',
+      });
+    } else {
+      // Never rush full Anti-Heal ahead of Core Item 1
+      queueIds.splice(Math.min(1, queueIds.length), 0, {
+        id: antiHealId,
+        reason: 'After Core 1: Enemy comp has heavy healing/sustain',
+      });
+    }
   }
 
+  const defensivePivots: Array<{ id: number; reason: string }> = [];
   const hasMr = [...ownedIds].some((id) => MR_ITEM_IDS.has(id));
   if (threats.apThreat && !hasMr) {
-    const mrId = isTank ? 2504 : isAp ? 3102 : 3156;
-    queueIds.push({
-      id: mrId,
-      reason: 'Reactive pivot: Enemy AP carries are fed',
-    });
+    let mrId = 2504;
+    let mrReason = 'Reactive pivot: Enemy AP carries are fed';
+    if (isAp) {
+      if (!hasExclusiveConflict(3102, ownedIds, { allowComponentUpgrade: true })) {
+        mrId = 3102;
+      } else if (!hasExclusiveConflict(8020, ownedIds, { allowComponentUpgrade: true })) {
+        mrId = 8020;
+        mrReason = 'Reactive pivot: Enemy AP carries are fed (Abyssal avoids Annul conflict)';
+      }
+    } else if (!isTank) {
+      if (!hasExclusiveConflict(3156, ownedIds, { allowComponentUpgrade: true })) {
+        mrId = 3156;
+        // Replace any queued conflicting Lifeline core (e.g. Sterak's 3053) with Maw vs fed AP
+        for (let i = queueIds.length - 1; i >= 0; i--) {
+          if (hasExclusiveConflict(queueIds[i]!.id, [3156], { allowComponentUpgrade: false })) {
+            queueIds.splice(i, 1);
+          }
+        }
+      } else {
+        mrId = 2504;
+        mrReason = 'Reactive pivot: Fed AP threat (Kaenic avoids Lifeline conflict)';
+      }
+    }
+    if (!hasExclusiveConflict(mrId, ownedIds, { allowComponentUpgrade: true })) {
+      defensivePivots.push({
+        id: mrId,
+        reason: mrReason,
+      });
+    }
   }
 
   const hasArmor = [...ownedIds].some((id) => ARMOR_ITEM_IDS.has(id));
   if ((threats.adThreat || threats.critThreat) && !hasArmor) {
     const armorId = threats.critThreat || isTank ? 3143 : isAp ? 3157 : 6333;
-    queueIds.push({
-      id: armorId,
-      reason: threats.critThreat
-        ? 'Reactive pivot: Reduce fed enemy Crit damage'
-        : 'Reactive pivot: Survive fed AD burst',
-    });
+    if (!hasExclusiveConflict(armorId, ownedIds, { allowComponentUpgrade: true })) {
+      defensivePivots.push({
+        id: armorId,
+        reason: threats.critThreat
+          ? 'Reactive pivot: Reduce fed enemy Crit damage'
+          : 'Reactive pivot: Survive fed AD burst',
+      });
+    }
+  }
+
+  if (matchState.gameStateTone === 'behind' && completedMajorItems >= 1 && defensivePivots.length > 0) {
+    queueIds.unshift(...defensivePivots);
+  } else {
+    queueIds.push(...defensivePivots);
   }
 
   const hasPen = [...ownedIds].some((id) => PEN_ITEM_IDS.has(id));
-  if (threats.tankThreat && !hasPen) {
-    const penId = isAp ? 3135 : 3071;
-    queueIds.push({
-      id: penId,
-      reason: 'Reactive pivot: Shred stacking enemy armor/MR tanks',
-    });
+  if (!hasPen) {
+    let penPivot: { id: number; reason: string } | null = null;
+    if (isAp && threats.mrStackingThreat) {
+      if (!hasExclusiveConflict(3135, ownedIds, { allowComponentUpgrade: true })) {
+        penPivot = {
+          id: 3135,
+          reason: 'Reactive pivot: Void Staff shreds enemy MR stacking',
+        };
+      }
+    } else if (!isAp && (threats.tankThreat || threats.armorStackingThreat)) {
+      const preferSerylda =
+        ((threats.allyShredCount ?? 0) >= 1 || ownedIds.has(3035)) &&
+        isItemAvailableInLivePatch(6694);
+      const penId = preferSerylda ? 6694 : 3071;
+      if (!hasExclusiveConflict(penId, ownedIds, { allowComponentUpgrade: true })) {
+        penPivot = {
+          id: penId,
+          reason:
+            penId === 6694
+              ? ownedIds.has(3035)
+                ? 'Last Whisper owned -> upgrade to Serylda’s Grudge for % Armor Pen'
+                : 'Ally owns Cleaver -> Serylda’s Grudge adds personal % Armor Pen'
+              : 'Reactive pivot: Shred stacking enemy armor tanks',
+        };
+      }
+    }
+    if (penPivot) {
+      const insertAt =
+        threats.armorStackingThreat || threats.mrStackingThreat
+          ? Math.min(3, queueIds.length)
+          : queueIds.length;
+      queueIds.splice(insertAt, 0, penPivot);
+    }
   }
 
   if (resolvedProfileBuild) {
@@ -568,13 +734,20 @@ export function computeAdaptiveBuild(
     }
   }
 
-  // Deduplicate & map
+  // Deduplicate & enforce shop-group mutual exclusivity against owned items and earlier queue entries
   const seen = new Set<number>();
   const recommendations: ItemRecommendation[] = [];
   for (const entry of queueIds) {
-    if (seen.has(entry.id) || ownedIds.has(entry.id)) continue;
+    if (
+      seen.has(entry.id) ||
+      ownedIds.has(entry.id) ||
+      hasExclusiveConflict(entry.id, ownedIds, { allowComponentUpgrade: true }) ||
+      hasExclusiveConflict(entry.id, seen, { allowComponentUpgrade: false })
+    ) {
+      continue;
+    }
     seen.add(entry.id);
-    const rec = makeRecommendation(entry.id, entry.reason, currentGold);
+    const rec = makeRecommendation(entry.id, entry.reason, currentGold, rawSelfItems);
     if (rec) recommendations.push(rec);
   }
 
@@ -632,27 +805,54 @@ export function computeAdaptiveBuild(
     });
   }
 
-  // Full build alternative swaps
+  // Full build alternative swaps (respecting exclusive item groups against kept items)
   const fullBuildAlternatives: AdaptiveBuildPlan['fullBuildAlternatives'] = [];
   if (isFullBuild) {
     if (ownedBoots) {
-      const bootSwapId = profile?.fullBuildBootReplacementId ?? 3742;
-      const bootSwap = ITEM_CATALOG[bootSwapId] ?? ITEM_CATALOG[3742]!;
-      fullBuildAlternatives.push({
-        replaceTarget: ownedBoots.displayName,
-        recommendedItem: bootSwap,
-        reason:
-          'At 6 items + excess gold: swap Boots for a Move-Speed + combat legendary item.',
-      });
+      const afterBootSale = new Set([...ownedIds].filter((id) => id !== ownedBoots.itemID));
+      const bootSwapCandidates = [
+        profile?.fullBuildBootReplacementId,
+        ...(isAp ? [3089, 3102, 3157] : isTank ? [3742, 3143, 2504] : [3742, 3181, 6333, 3026]),
+      ].filter((id): id is number => typeof id === 'number');
+      const bootSwapId = bootSwapCandidates.find(
+        (id) =>
+          Boolean(ITEM_CATALOG[id]) &&
+          isItemAvailableInLivePatch(id) &&
+          !hasExclusiveConflict(id, afterBootSale, { allowComponentUpgrade: true })
+      );
+      if (bootSwapId !== undefined) {
+        fullBuildAlternatives.push({
+          replaceTarget: ownedBoots.displayName,
+          recommendedItem: ITEM_CATALOG[bootSwapId]!,
+          reason:
+            'At 6 items + excess gold: swap Boots for a Move-Speed + combat legendary item.',
+        });
+      }
     }
     if (ownedIds.has(3026)) {
-      const swapTarget = threats.apThreat ? ITEM_CATALOG[3156]! : ITEM_CATALOG[3053]!;
-      fullBuildAlternatives.push({
-        replaceTarget: 'Guardian Angel (if on 5m cooldown)',
-        recommendedItem: swapTarget,
-        reason: 'While GA revive is on cooldown, swap to a defensive shield item for the final fight.',
-      });
-    } else if (!ownedIds.has(3026) && !isAp && !isTank) {
+      const afterGaSale = new Set([...ownedIds].filter((id) => id !== 3026));
+      const gaSwapCandidates = threats.apThreat
+        ? [3156, 2504, 6333, 3053, 3143]
+        : [3053, 6333, 3143, 2504, 3156];
+      const gaSwapId = gaSwapCandidates.find(
+        (id) =>
+          Boolean(ITEM_CATALOG[id]) &&
+          isItemAvailableInLivePatch(id) &&
+          !hasExclusiveConflict(id, afterGaSale, { allowComponentUpgrade: true })
+      );
+      if (gaSwapId !== undefined) {
+        fullBuildAlternatives.push({
+          replaceTarget: 'Guardian Angel (if on 5m cooldown)',
+          recommendedItem: ITEM_CATALOG[gaSwapId]!,
+          reason: 'While GA revive is on cooldown, swap to a defensive item for the final fight.',
+        });
+      }
+    } else if (
+      !ownedIds.has(3026) &&
+      !isAp &&
+      !isTank &&
+      !hasExclusiveConflict(3026, ownedIds, { allowComponentUpgrade: true })
+    ) {
       fullBuildAlternatives.push({
         replaceTarget: 'Lowest-impact situational item',
         recommendedItem: ITEM_CATALOG[3026]!,
@@ -669,6 +869,8 @@ export function computeAdaptiveBuild(
     consumableAdvice,
     isFullBuild,
     fullBuildAlternatives,
+    gameStateTone: matchState.gameStateTone,
+    teamItemGoldDelta: matchState.teamItemGoldDelta,
   };
 }
 
@@ -701,6 +903,8 @@ export function computePersonalizedLiveGuardrails(
       id: 'personal-pre-obj-guard',
       category: 'objective',
       priority: 'urgent',
+      score: 84,
+      tag: 'GUARDRAIL',
       source: 'personal_guardrail',
       title: `Guardrail: Hold flash/position before ${nextObj.name} (${secs}s)`,
       detail: `Confirmed pre-objective death pattern (${learning.baselines.preObjectiveDeaths.shrunkBaseline}/g EWM). Reset early with Support before entering fog.`,
@@ -714,6 +918,8 @@ export function computePersonalizedLiveGuardrails(
         id: 'personal-vision-guard',
         category: 'vision',
         priority: 'high',
+        score: 72,
+        tag: 'GUARDRAIL',
         source: 'personal_guardrail',
         title: `Guardrail: River setup behind (${wardPerMin.toFixed(2)} ward/min)`,
         detail:
@@ -729,7 +935,9 @@ export function computePersonalizedLiveGuardrails(
       guardrails.push({
         id: 'personal-farm-guard',
         category: 'clear',
-        priority: 'normal',
+        priority: 'high',
+        score: 69,
+        tag: 'GUARDRAIL',
         source: 'personal_guardrail',
         title: `Guardrail: Rebuild camp tempo (${csPerMin.toFixed(1)} CS/min)`,
         detail:
@@ -745,33 +953,222 @@ export function computeMacroGuidance(
   liveData: LiveGameData,
   winPlan: WinConditionPlan | null,
   objectives: ObjectiveWindow[],
-  personalLearning?: PersonalLearningSnapshot | null
+  personalLearning?: PersonalLearningSnapshot | null,
+  buildPlan?: AdaptiveBuildPlan | null
 ): MacroCue[] {
   const gameTime = liveData.gameData.gameTime;
   const selfPlayer = resolveSelfPlayer(liveData);
   const currentGold = Math.floor(liveData.activePlayer.currentGold);
+  const matchState = extractLiveMatchState(liveData);
+  const resolvedBuild = buildPlan ?? computeAdaptiveBuild(liveData);
   const cues: MacroCue[] = [];
+  const topObjective = pickObjectiveTargetLabel(objectives) ?? objectives[0];
 
-  // 1. Objective & Vision cue
-  const topObjective = objectives[0];
+  // 1. High-leverage public live-activity windows (Ace, Baron/Elder buff, JG dead, numbers)
+  if (matchState.recentAce) {
+    cues.push({
+      id: 'recent-ace',
+      category: 'objective',
+      priority: 'urgent',
+      score: 98,
+      tag: 'ACE',
+      source: 'standard',
+      title:
+        matchState.recentAce.team === 'ally'
+          ? 'ACE — Take Baron / Dragon or Inhibitor now'
+          : 'Enemy Ace — Defend turrets cleanly & avoid staggered deaths',
+      detail:
+        matchState.recentAce.team === 'ally'
+          ? 'All enemies are off the map — ping nearest neutral objective or open inhib turret immediately.'
+          : 'Clear incoming waves under turret until respawns stabilize.',
+    });
+  }
+
+  if (matchState.activeElderBuff) {
+    const secs = matchState.activeElderBuff.secondsRemaining;
+    cues.push({
+      id: 'active-elder-buff',
+      category: 'objective',
+      priority: 'urgent',
+      score: 95,
+      tag: `ELDER ${secs}s`,
+      source: 'standard',
+      title:
+        matchState.activeElderBuff.team === 'ally'
+          ? `Elder Execute active (${secs}s) — force decisive fight or end`
+          : `Enemy Elder active (${secs}s) — clear waves safely, avoid 5v5`,
+      detail:
+        matchState.activeElderBuff.team === 'ally'
+          ? 'Group as 5 around Baron/turrets while execute burn lasts.'
+          : 'Sacrifice outer towers if needed until Elder execute expires.',
+    });
+  } else if (matchState.activeBaronBuff) {
+    const secs = matchState.activeBaronBuff.secondsRemaining;
+    cues.push({
+      id: 'active-baron-buff',
+      category: 'push',
+      priority: 'urgent',
+      score: 94,
+      tag: `BARON ${secs}s`,
+      source: 'standard',
+      title:
+        matchState.activeBaronBuff.team === 'ally'
+          ? `Baron Buff active (${secs}s) — push with cannon waves`
+          : `Enemy Baron Buff (${secs}s) — stall waves, no fog face-checks`,
+      detail:
+        matchState.activeBaronBuff.team === 'ally'
+          ? 'Synchronize side and mid minion waves to crack tier-2 / inhibitor turrets.'
+          : 'Clear empowered minions under tower without getting picked off.',
+    });
+  }
+
+  if (matchState.deadEnemyJungler && matchState.deadEnemyJungler.player.respawnTimer >= 8) {
+    const jgName = matchState.deadEnemyJungler.player.championName;
+    const respawn = Math.ceil(matchState.deadEnemyJungler.player.respawnTimer);
+    if (topObjective && (topObjective.status === 'live' || topObjective.secondsRemaining <= 25)) {
+      cues.push({
+        id: 'enemy-jg-dead-obj',
+        category: 'objective',
+        priority: 'urgent',
+        score: 92,
+        tag: `JG DOWN ${respawn}s`,
+        source: 'standard',
+        title: `Enemy ${jgName} dead (${respawn}s) — secure ${topObjective.name} uncontested`,
+        detail: 'No enemy Smite on the map — pull objective cleanly with lane prio before respawn.',
+      });
+    } else if (respawn >= 12) {
+      cues.push({
+        id: 'enemy-jg-dead-invade',
+        category: 'invade',
+        priority: 'high',
+        score: 76,
+        tag: `JG DOWN ${respawn}s`,
+        source: 'standard',
+        title: `Enemy ${jgName} dead (${respawn}s) — invade camps or force dive`,
+        detail: 'Punish respawn timer by taking their active quadrant or forcing an advantaged lane play.',
+      });
+    }
+  }
+
+  const teamNumDiff = matchState.aliveAllies - matchState.aliveEnemies;
+  if (matchState.enemies.length >= 2 && matchState.allies.length >= 2) {
+    if (
+      teamNumDiff >= 1 &&
+      !matchState.recentAce &&
+      topObjective &&
+      (topObjective.status === 'live' || topObjective.secondsRemaining <= 30)
+    ) {
+      const longestDead = matchState.deadEnemies[0];
+      const respawnNote = longestDead
+        ? `${longestDead.player.championName} out ${Math.ceil(longestDead.player.respawnTimer)}s`
+        : 'numbers edge';
+      cues.push({
+        id: 'man-advantage-obj',
+        category: 'objective',
+        priority: 'urgent',
+        score: 90,
+        tag: `${matchState.aliveAllies}v${matchState.aliveEnemies}`,
+        source: 'standard',
+        title: `${matchState.aliveAllies}v${matchState.aliveEnemies} (${respawnNote}) — pressure ${topObjective.name}`,
+        detail: 'Push nearby waves and convert the man advantage into objective control or deep wards.',
+      });
+    } else if (
+      (teamNumDiff <= -1 || matchState.deadAllyJungler) &&
+      topObjective &&
+      (topObjective.status === 'live' || topObjective.secondsRemaining <= 30)
+    ) {
+      cues.push({
+        id: 'outnumbered-caution',
+        category: 'objective',
+        priority: 'urgent',
+        score: 88,
+        tag: `${matchState.aliveAllies}v${matchState.aliveEnemies}`,
+        source: 'standard',
+        title: `Outnumbered ${matchState.aliveAllies}v${matchState.aliveEnemies} — trade opposite map vs ${topObjective.name}`,
+        detail: 'Do not flip a 4v5 into pit fog — steal opposite quadrant or crash side waves instead.',
+      });
+    }
+  }
+
+  if (matchState.activeInhibDown) {
+    const inhib = matchState.activeInhibDown;
+    cues.push({
+      id: 'inhib-window',
+      category: 'push',
+      priority: 'high',
+      score: 82,
+      tag: `INHIB ${inhib.secondsRemaining}s`,
+      source: 'standard',
+      title:
+        inhib.side === 'enemy'
+          ? `Enemy ${inhib.lane.toUpperCase()} inhib down (${inhib.secondsRemaining}s) — pressure opposite lane/Baron`
+          : `Ally ${inhib.lane.toUpperCase()} inhib down (${inhib.secondsRemaining}s) — catch supers before grouping`,
+      detail:
+        inhib.side === 'enemy'
+          ? 'Super minions pull an enemy defender — force the other side of the map.'
+          : 'Assign waveclear before stepping out for river vision.',
+    });
+  }
+
+  // 2. Low-HP reset warning before objective (skip when already dead with 0 HP)
+  if (
+    !matchState.self?.player.isDead &&
+    matchState.selfHpPct < 0.42 &&
+    gameTime >= 150 &&
+    topObjective &&
+    topObjective.secondsRemaining <= 75
+  ) {
+    cues.push({
+      id: 'low-hp-reset',
+      category: 'clear',
+      priority: 'urgent',
+      score: 86,
+      tag: `${Math.round(matchState.selfHpPct * 100)}% HP`,
+      source: 'standard',
+      title: `Low HP (${Math.round(matchState.selfHpPct * 100)}%) before ${topObjective.name} — reset cleanly`,
+      detail: 'Spend gold and arrive full HP/mana instead of gifting a pre-objective pick.',
+    });
+  }
+
+  // 3. Objective & Vision cue
   if (topObjective && (topObjective.status === 'prep_vision' || topObjective.status === 'live')) {
     const secs = Math.max(0, Math.round(topObjective.secondsRemaining));
     cues.push({
       id: 'obj-setup',
       category: 'objective',
       priority: 'urgent',
+      score: topObjective.status === 'live' ? 86 : 84,
+      tag: topObjective.status === 'live' ? 'LIVE' : `${secs}s`,
       source: 'standard',
       title: `${topObjective.name} (${topObjective.status === 'live' ? 'LIVE' : `in ${secs}s`})`,
       detail: topObjective.actionText,
     });
   }
 
-  // 2. Recall / Tempo / Clear cue
-  if (currentGold >= 1300 && topObjective && topObjective.secondsRemaining > 35) {
+  // 4. Recall / Item-Completion / Tempo cue
+  const nextItem = resolvedBuild.nextItem;
+  if (
+    nextItem &&
+    nextItem.affordableNow &&
+    topObjective &&
+    topObjective.secondsRemaining > 30
+  ) {
     cues.push({
       id: 'recall-spike',
       category: 'clear',
       priority: 'high',
+      score: 81,
+      tag: 'SPIKE BUY',
+      source: 'standard',
+      title: `Recall to finish ${nextItem.item.name} (${currentGold}g)`,
+      detail: `Your next completed spike is ready (${Math.round(topObjective.secondsRemaining)}s to ${topObjective.name}).`,
+    });
+  } else if (currentGold >= 1300 && topObjective && topObjective.secondsRemaining > 35) {
+    cues.push({
+      id: 'recall-spike',
+      category: 'clear',
+      priority: 'high',
+      score: 79,
       source: 'standard',
       title: `Spend ${currentGold}g before next objective`,
       detail: 'Clear remaining quadrant camps -> Reset & spend gold so you arrive at full strength.',
@@ -781,6 +1178,7 @@ export function computeMacroGuidance(
       id: 'first-clear',
       category: 'clear',
       priority: 'high',
+      score: 68,
       source: 'standard',
       title: winPlan
         ? `Execute ${winPlan.strongSide.toUpperCase()} pathing tempo`
@@ -792,6 +1190,7 @@ export function computeMacroGuidance(
       id: 'camp-sequencing',
       category: 'clear',
       priority: 'normal',
+      score: 50,
       source: 'standard',
       title: 'Sequence camps toward strong side',
       detail: winPlan
@@ -800,12 +1199,48 @@ export function computeMacroGuidance(
     });
   }
 
-  // 3. Gank / Invade / Lane Push cue
+  // 5. Counterpart item-spike / fed carry warning
+  const jgCounterpart = matchState.enemyJungler ?? matchState.laneOpponent;
+  const jgItemDelta =
+    matchState.self && jgCounterpart
+      ? matchState.self.completedItems - jgCounterpart.completedItems
+      : matchState.counterpartItemDelta;
+  if (jgItemDelta <= -1 && jgCounterpart) {
+    cues.push({
+      id: 'counterpart-spike',
+      category: 'invade',
+      priority: 'high',
+      score: 74,
+      tag: 'ITEM GAP',
+      source: 'standard',
+      title: `${jgCounterpart.player.championName} up ${Math.abs(jgItemDelta)} completed item — avoid solo 1v1s`,
+      detail: `Play around lane prio and cross-map plays until you finish ${nextItem?.item.name ?? 'your next spike'}.`,
+    });
+  } else {
+    const topFed = matchState.enemies
+      .filter((e) => !e.player.isDead && e.threatScore >= 6.5)
+      .sort((a, b) => b.threatScore - a.threatScore)[0];
+    if (topFed) {
+      cues.push({
+        id: 'fed-enemy-respect',
+        category: 'gank',
+        priority: 'high',
+        score: 73,
+        tag: 'THREAT',
+        source: 'standard',
+        title: `Respect fed ${topFed.player.championName} (${topFed.player.scores.kills}K · ${topFed.completedItems} items)`,
+        detail: 'Track their lane pressure on minimap and shadow carries instead of over-chasing.',
+      });
+    }
+  }
+
+  // 6. Gank / Invade / Lane Push cue
   if (gameTime >= 200 && gameTime < 900) {
     cues.push({
       id: 'gank-push',
       category: 'gank',
       priority: 'high',
+      score: 66,
       source: 'standard',
       title: winPlan
         ? `Play around ${winPlan.strongSide.toUpperCase()} lane & tower plates`
@@ -818,6 +1253,7 @@ export function computeMacroGuidance(
       id: 'cross-map',
       category: 'invade',
       priority: 'normal',
+      score: 58,
       source: 'standard',
       title: 'Cross-map trade & deep vision',
       detail:
@@ -825,32 +1261,35 @@ export function computeMacroGuidance(
     });
   }
 
-  // 4. Vision control cue
+  // 7. Vision control cue
   const wardScorePerMin =
     gameTime > 60 && selfPlayer ? (selfPlayer.scores.wardScore / (gameTime / 60)).toFixed(1) : '0.0';
+  const lowVision = Number(wardScorePerMin) < 0.8 && gameTime > 360;
   cues.push({
     id: 'vision-habit',
     category: 'vision',
-    priority: Number(wardScorePerMin) < 0.8 && gameTime > 360 ? 'high' : 'normal',
+    priority: lowVision ? 'high' : 'normal',
+    score: lowVision ? 64 : 38,
     source: 'standard',
     title: `Vision Control (${wardScorePerMin} ward score/min)`,
     detail:
       'Place Control Wards in river/pit entrances 45s prior to Dragon/Baron; use Oracle Lens when entering enemy jungle.',
   });
 
-  // 5. Push lanes reminder late
+  // 8. Push lanes reminder late
   if (gameTime >= 1100) {
     cues.push({
       id: 'wave-before-obj',
       category: 'push',
       priority: 'normal',
+      score: 54,
       source: 'standard',
       title: 'Push side & mid waves before grouping',
       detail: 'Push mid/side waves past river first so enemies lose CS & cannot contest Baron/Dragon unseen.',
     });
   }
 
-  // 6. Capped (<= 2) personalized guardrails grounded in confirmed habits + public scoreboard
+  // 9. Capped (<= 2) personalized guardrails grounded in confirmed habits + public scoreboard
   if (selfPlayer) {
     const guardrails = computePersonalizedLiveGuardrails(
       {
@@ -865,7 +1304,7 @@ export function computeMacroGuidance(
     cues.push(...guardrails);
   }
 
-  return cues;
+  return rankMacroCues(cues, { gameTime });
 }
 
 /**

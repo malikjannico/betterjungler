@@ -1,4 +1,8 @@
 import type { LiveActivePlayer } from '../types/riot';
+import {
+  resolveChampionSkillMaxOverride,
+  type OverrideRoleFilter,
+} from './patchKnowledgeEngine';
 
 export type SkillKey = 'Q' | 'W' | 'E' | 'R';
 export type BasicSkillKey = 'Q' | 'W' | 'E';
@@ -96,19 +100,23 @@ const SKILL_SPEC_MAP: Record<string, ChampionSkillSpec> = {
   yunara: { firstThree: ['Q', 'E', 'W'], maxOrder: ['Q', 'E', 'W'] },
 };
 
-export function resolveChampionSkillSpec(championName: string): ChampionSkillSpec {
+export function resolveChampionSkillSpec(
+  championName: string,
+  championId?: number,
+  role?: OverrideRoleFilter
+): ChampionSkillSpec {
   const key = norm(championName);
-  const spec = SKILL_SPEC_MAP[key];
-  if (!spec) return DEFAULT_SPEC;
+  const spec = SKILL_SPEC_MAP[key] ?? DEFAULT_SPEC;
   // Normalize Udyr's R -> E safe fallback for standard 4-ability R tracking
   const cleanFirstThree = spec.firstThree.map((k) => (k === 'Q' || k === 'W' || k === 'E' ? k : 'E')) as [
     BasicSkillKey,
     BasicSkillKey,
     BasicSkillKey,
   ];
+  const signedMaxOrder = resolveChampionSkillMaxOverride(championId, role);
   return {
     firstThree: cleanFirstThree,
-    maxOrder: spec.maxOrder,
+    maxOrder: signedMaxOrder ?? spec.maxOrder,
   };
 }
 
@@ -133,7 +141,9 @@ function canLevelBasic(champLevel: number, abilityLevel: number): boolean {
 export function computeSkillOrderAdvice(
   championName: string,
   level: number,
-  abilities?: LiveActivePlayer['abilities']
+  abilities?: LiveActivePlayer['abilities'],
+  championId?: number,
+  role?: OverrideRoleFilter
 ): SkillOrderAdvice {
   const safeLevel = Math.max(1, Math.min(18, Math.floor(level || 1)));
   const currentLevels: Record<SkillKey, number> = {
@@ -146,7 +156,7 @@ export function computeSkillOrderAdvice(
   const unspentPoints = Math.max(0, safeLevel - spentPoints);
   const effectiveTargetLevel = Math.min(18, Math.max(safeLevel, spentPoints + 1));
 
-  const spec = resolveChampionSkillSpec(championName);
+  const spec = resolveChampionSkillSpec(championName, championId, role);
   const priorityList: SkillKey[] = ['R', ...spec.maxOrder];
   const maxOrderLabel = `R > ${spec.maxOrder.join(' > ')}`;
 

@@ -90,5 +90,51 @@ describe('ChampSelectView', () => {
     fireEvent.click(screen.getByRole('option', { name: /Amumu/i }));
     expect(screen.getByText(/Amumu — Optimal Setup/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Apply Amumu Runes & Spells/i })).not.toBeDisabled();
+    expect(screen.getByText(/Draft-adjusted · 4 allies · \d+ enemies/i)).toBeInTheDocument();
+
+    // 5. Enemy/ban update bans Amumu (32) -> clears stale manual override back to client hover or top pick
+    const sessionAmumuBanned = {
+      ...DEMO_CHAMP_SELECT,
+      allyBans: [...DEMO_CHAMP_SELECT.allyBans, 32],
+      myTeam: DEMO_CHAMP_SELECT.myTeam.map((slot) =>
+        slot.isLocalPlayer ? { ...slot, championId: 0, completed: false } : slot
+      ),
+    };
+    rerender(
+      <ChampSelectView
+        session={sessionAmumuBanned}
+        patchVersion="16.23.1"
+        summonerProfile={null}
+        highEloMeta={null}
+      />
+    );
+    expect(screen.queryByText(/Amumu — Optimal Setup/i)).not.toBeInTheDocument();
+  });
+
+  it('shows Hover state on incomplete picks and surfaces Higher draft fit callout when appropriate', () => {
+    const sessionWeakHover = {
+      ...DEMO_CHAMP_SELECT,
+      myTeam: DEMO_CHAMP_SELECT.myTeam.map((slot) =>
+        slot.isLocalPlayer
+          ? { ...slot, championId: 121, completed: false } // Kha'Zix into full-AD ally comp needing AP frontline
+          : slot
+      ),
+    };
+    render(
+      <ChampSelectView
+        session={sessionWeakHover}
+        patchVersion="16.23.1"
+        summonerProfile={null}
+        highEloMeta={null}
+      />
+    );
+
+    expect(screen.getByText(/^Hover$/i)).toBeInTheDocument();
+    const calloutBtn = screen.queryByRole('button', { name: /^Inspect$/i });
+    if (calloutBtn) {
+      expect(screen.getByText(/Higher draft fit:/i)).toBeInTheDocument();
+      fireEvent.click(calloutBtn);
+      expect(screen.getByText(/Selected in app/i)).toBeInTheDocument();
+    }
   });
 });

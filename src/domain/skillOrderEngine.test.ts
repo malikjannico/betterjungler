@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { setActiveKnowledgePackPayload } from './patchKnowledgeEngine';
 import { computeSkillOrderAdvice } from './skillOrderEngine';
 
 describe('skillOrderEngine', () => {
@@ -74,5 +75,50 @@ describe('skillOrderEngine', () => {
     expect(maxed.nextSkill).toBeNull();
     expect(maxed.unspentPoints).toBe(0);
     expect(maxed.promptLabel).toBe('MAXED');
+  });
+
+  it('honors active signed patch pack skillMaxOrder overrides when championId is provided', () => {
+    try {
+      setActiveKnowledgePackPayload({
+        objectiveTimings: {
+          scuttleInitialSec: 175,
+          dragonFirstSpawnSec: 300,
+          dragonRespawnSec: 300,
+          elderRespawnSec: 360,
+          voidgrubsSpawnSec: 480,
+          voidgrubsDespawnSec: 885,
+          heraldSpawnSec: 900,
+          heraldDespawnSec: 1185,
+          baronSpawnSec: 1200,
+          baronRespawnSec: 360,
+        },
+        smiteThresholds: {
+          baseDamage: 600,
+          unleashedDamage: 1000,
+          primalDamage: 1400,
+          unleashedStacks: 20,
+          primalStacks: 35,
+        },
+        metaTierOverrides: [],
+        championOverrides: {
+          '222': { skillMaxOrder: ['W', 'Q', 'E'] },
+        },
+      });
+      const overridden = computeSkillOrderAdvice(
+        'Jinx',
+        4,
+        {
+          Q: { abilityLevel: 1 },
+          W: { abilityLevel: 1 },
+          E: { abilityLevel: 1 },
+          R: { abilityLevel: 0 },
+        },
+        222
+      );
+      expect(overridden.maxOrderLabel).toBe('R > W > Q > E');
+      expect(overridden.nextSkill).toBe('W');
+    } finally {
+      setActiveKnowledgePackPayload(null);
+    }
   });
 });

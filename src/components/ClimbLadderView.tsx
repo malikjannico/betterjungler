@@ -10,7 +10,13 @@ import {
   Trees,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { findJungleChampionById } from '../data/jungleKnowledgePack';
+import {
+  findJungleChampionById,
+  getLiveRuneName,
+  resolveItemMetadata,
+} from '../data/jungleKnowledgePack';
+import { findAdcChampionById, resolveAdcItem } from '../data/adcKnowledgePack';
+import { getItemIconUrl } from '../services/ddragonService';
 import {
   ADC_KPI_KEYS,
   ADC_KPI_META,
@@ -42,6 +48,7 @@ import type {
   HighEloMetaSnapshot,
   JungleKpiKey,
   LpHistoryPoint,
+  MetaPackPayload,
   SqlPersonalLearningSummary,
 } from '../types/coaching';
 import type {
@@ -67,6 +74,7 @@ interface ClimbLadderViewProps {
   patchVersion: string;
   goals: ClimbGoal[];
   highEloMeta: HighEloMetaSnapshot | null;
+  metaBaseline?: MetaPackPayload | null;
   canSyncLive: boolean;
   accountReady?: boolean;
   emptyReason?: EmptyReason | null;
@@ -211,6 +219,7 @@ export function ClimbLadderView({
   patchVersion,
   goals,
   highEloMeta,
+  metaBaseline = null,
   canSyncLive,
   accountReady = Boolean(summonerProfile) || matches.length > 0,
   emptyReason = null,
@@ -242,6 +251,7 @@ export function ClimbLadderView({
   const [customTitle, setCustomTitle] = useState<string>('');
   const [showCustomGoalForm, setShowCustomGoalForm] = useState(false);
   const [showHighEloMeta, setShowHighEloMeta] = useState(false);
+  const [metaRoleOverride, setMetaRoleOverride] = useState<CoachedRole | null>(null);
   const [refreshingMeta, setRefreshingMeta] = useState(false);
   const [metaError, setMetaError] = useState<string | null>(null);
   const [syncingMatches, setSyncingMatches] = useState(false);
@@ -1194,18 +1204,23 @@ export function ClimbLadderView({
           </M3Card>
 
           <M3Card variant="hero" as="section" aria-label="High-Elo meta snapshot">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                aria-expanded={showHighEloMeta}
-                onClick={() => setShowHighEloMeta((v) => !v)}
-                className="m3-focus-ring flex items-center gap-2 rounded-md text-left"
-              >
-                <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">High-Elo Meta Snapshot</h3>
-                <M3Chip size="sm" tone="plain">
-                  {showHighEloMeta ? 'Hide' : 'Show'}
-                </M3Chip>
-              </button>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <button
+                  type="button"
+                  aria-expanded={showHighEloMeta}
+                  onClick={() => setShowHighEloMeta((v) => !v)}
+                  className="m3-focus-ring flex items-center gap-2 rounded-md text-left"
+                >
+                  <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">High-Elo Meta Snapshot</h3>
+                  <M3Chip size="sm" tone="plain">
+                    {showHighEloMeta ? 'Hide' : 'Show'}
+                  </M3Chip>
+                </button>
+                <p className="m3-body-s mt-0.5 text-[var(--md-sys-color-on-surface-variant)]">
+                  Regional live pulse &amp; Champ Select tie-breaker. Builds, runes &amp; skill order come from verified Signed Patch Packs.
+                </p>
+              </div>
               <M3Button
                 size="sm"
                 variant="tonal"
@@ -1231,32 +1246,132 @@ export function ClimbLadderView({
                 {metaError}
               </p>
             )}
-            {showHighEloMeta && (
-              highEloMeta ? (
-                <div className="mt-2.5 space-y-2">
-                  <div className="m3-body-s text-[var(--md-sys-color-on-surface-variant)]">
-                    Patch {highEloMeta.patch} ({highEloMeta.region}) ·{' '}
-                    {highEloMeta.sampleMatches} sampled high-elo matches blended into Champ Select
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {highEloMeta.champions.slice(0, 5).map((stat) => {
-                      const champ = findJungleChampionById(stat.championId);
-                      const champLabel =
-                        champ?.name ?? formatChampionName(undefined, stat.championId);
-                      return (
-                        <M3Chip key={stat.championId} tone="plain" className="num text-[var(--md-sys-color-on-surface)]">
-                          {champLabel}: <span className="font-bold">{stat.winRate}%</span> ({stat.games}g)
-                        </M3Chip>
-                      );
-                    })}
-                  </div>
+            {showHighEloMeta && (() => {
+              const effectiveMetaRole: CoachedRole = metaRoleOverride ?? role;
+              const roleStats = highEloMeta
+                ? (effectiveMetaRole === 'bottom'
+                    ? (highEloMeta.bottomChampions ?? [])
+                    : highEloMeta.champions)
+                : [];
+              const sampleCount = highEloMeta?.sampleMatches ?? 0;
+              const confidenceLabel =
+                sampleCount >= 75 ? 'Solid' : sampleCount >= 25 ? 'Building' : 'Low sample';
+              const confidenceTone: M3ChipTone =
+                sampleCount >= 75 ? 'success' : sampleCount >= 25 ? 'primary' : 'warning';
+
+              return (
+                <div className="mt-3 space-y-3">
+                  {highEloMeta ? (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="m3-body-s text-[var(--md-sys-color-on-surface-variant)]">
+                            Patch {highEloMeta.patch} ({highEloMeta.region}) · {sampleCount} sampled Challenger matches
+                          </span>
+                          <M3Chip size="sm" tone={confidenceTone} className="num">
+                            {confidenceLabel}
+                          </M3Chip>
+                        </div>
+                        <M3SegmentedButton<CoachedRole>
+                          ariaLabel="High-Elo snapshot role"
+                          size="sm"
+                          value={effectiveMetaRole}
+                          onChange={setMetaRoleOverride}
+                          options={[
+                            { value: 'jungle', label: 'Jungle' },
+                            { value: 'bottom', label: 'ADC' },
+                          ]}
+                        />
+                      </div>
+
+                      {roleStats.length > 0 ? (
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {roleStats.slice(0, 6).map((stat) => {
+                            const jungleChamp = findJungleChampionById(stat.championId);
+                            const adcChamp = findAdcChampionById(stat.championId);
+                            const champLabel =
+                              jungleChamp?.name ??
+                              adcChamp?.name ??
+                              formatChampionName(undefined, stat.championId);
+                            const displayItemIds = [
+                              ...(stat.topBootId ? [stat.topBootId] : []),
+                              ...stat.topItemIds,
+                            ].slice(0, 4);
+                            const keystoneLabel = stat.topKeystoneId
+                              ? getLiveRuneName(stat.topKeystoneId)
+                              : undefined;
+                            return (
+                              <div
+                                key={`${effectiveMetaRole}-${stat.championId}`}
+                                className="flex items-center justify-between gap-2 rounded-[14px] bg-[var(--md-sys-color-surface-container-high)] px-3 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="m3-title-s truncate text-[var(--md-sys-color-on-surface)]">
+                                    {champLabel}{' '}
+                                    <span className="num font-bold">{stat.winRate}%</span>{' '}
+                                    <span className="num m3-body-s font-normal text-[var(--md-sys-color-on-surface-variant)]">
+                                      ({stat.games}g)
+                                    </span>
+                                  </div>
+                                  {keystoneLabel && (
+                                    <div className="m3-body-s truncate text-[var(--md-sys-color-on-surface-variant)]">
+                                      {keystoneLabel}
+                                    </div>
+                                  )}
+                                </div>
+                                {displayItemIds.length > 0 && (
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    {displayItemIds.map((itemId) => {
+                                      const itemName =
+                                        resolveItemMetadata(itemId)?.name ??
+                                        resolveAdcItem(itemId)?.name ??
+                                        `Item ${itemId}`;
+                                      return (
+                                        <img
+                                          key={itemId}
+                                          src={getItemIconUrl(itemId, patchVersion)}
+                                          alt={itemName}
+                                          title={itemName}
+                                          loading="lazy"
+                                          className="h-6 w-6 rounded-md border border-[var(--md-sys-color-outline-variant)]/40 object-cover"
+                                        />
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="m3-body-s text-[var(--md-sys-color-on-surface-variant)]">
+                          No {effectiveMetaRole === 'bottom' ? 'ADC' : 'Jungle'} champions sampled in this snapshot yet.
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="m3-body-m text-[var(--md-sys-color-on-surface-variant)]">
+                      No high-elo meta snapshot cached yet for Patch {patchVersion}.
+                    </p>
+                  )}
+
+                  {metaBaseline && metaBaseline.topJunglers.length > 0 && (
+                    <div className="border-t border-[var(--md-sys-color-outline-variant)]/40 pt-2.5">
+                      <div className="m3-label-m mb-1.5 text-[var(--md-sys-color-on-surface-variant)]">
+                        Global Signed Baseline · Patch {metaBaseline.patch} ({metaBaseline.sampleMatches.toLocaleString()} matches)
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {metaBaseline.topJunglers.map((entry) => (
+                          <M3Chip key={entry.championId} size="sm" tone="plain" className="num">
+                            {entry.championName} · {entry.tier} ({entry.winRate}% WR / {entry.pickRate}% PR)
+                          </M3Chip>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              ) : (
-                <p className="m3-body-m mt-2 text-[var(--md-sys-color-on-surface-variant)]">
-                  No high-elo meta snapshot cached yet.
-                </p>
-              )
-            )}
+              );
+            })()}
           </M3Card>
         </div>
       </div>

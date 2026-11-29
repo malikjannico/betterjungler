@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -110,6 +110,8 @@ struct RawLcuAction {
     completed: bool,
     #[serde(default, deserialize_with = "null_to_default")]
     is_ally_action: bool,
+    #[serde(default, deserialize_with = "null_to_default")]
+    is_in_progress: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -263,13 +265,27 @@ fn parse_raw_champ_select_session(
         .to_string();
 
     let mut completed_picks: HashSet<i64> = HashSet::new();
+    let mut action_picks: HashMap<i64, (bool, i64)> = HashMap::new();
     let mut action_ally_bans: Vec<i64> = Vec::new();
     let mut action_enemy_bans: Vec<i64> = Vec::new();
 
     for round in &raw.actions {
         for act in round {
-            if act.completed && act.action_type == "pick" && act.champion_id > 0 {
-                completed_picks.insert(act.actor_cell_id);
+            if act.action_type == "pick" && act.champion_id > 0 {
+                if act.completed {
+                    completed_picks.insert(act.actor_cell_id);
+                }
+                if act.completed || act.is_in_progress {
+                    action_picks
+                        .entry(act.actor_cell_id)
+                        .and_modify(|(was_completed, prev_id)| {
+                            if act.completed || !*was_completed {
+                                *was_completed = act.completed;
+                                *prev_id = act.champion_id;
+                            }
+                        })
+                        .or_insert((act.completed, act.champion_id));
+                }
             } else if act.completed && act.action_type == "ban" && act.champion_id > 0 {
                 if act.is_ally_action {
                     if !action_ally_bans.contains(&act.champion_id) {
@@ -282,24 +298,29 @@ fn parse_raw_champ_select_session(
         }
     }
 
-    let ally_bans = if raw.bans.my_team_bans.is_empty() {
-        action_ally_bans
-    } else {
-        raw.bans
-            .my_team_bans
-            .into_iter()
-            .filter(|&id| id > 0)
-            .collect()
-    };
-    let enemy_bans = if raw.bans.their_team_bans.is_empty() {
-        action_enemy_bans
-    } else {
-        raw.bans
-            .their_team_bans
-            .into_iter()
-            .filter(|&id| id > 0)
-            .collect()
-    };
+    let mut ally_bans: Vec<i64> = raw
+        .bans
+        .my_team_bans
+        .into_iter()
+        .filter(|&id| id > 0)
+        .collect();
+    for id in action_ally_bans {
+        if !ally_bans.contains(&id) {
+            ally_bans.push(id);
+        }
+    }
+
+    let mut enemy_bans: Vec<i64> = raw
+        .bans
+        .their_team_bans
+        .into_iter()
+        .filter(|&id| id > 0)
+        .collect();
+    for id in action_enemy_bans {
+        if !enemy_bans.contains(&id) {
+            enemy_bans.push(id);
+        }
+    }
 
     let my_team = raw
         .my_team
@@ -310,8 +331,12 @@ fn parse_raw_champ_select_session(
             let is_party = s.summoner_id > 0 && party_summoner_ids.contains(&s.summoner_id);
             let champ_id = if s.champion_id > 0 {
                 s.champion_id
-            } else {
+            } else if let Some(&(_, action_champ_id)) = action_picks.get(&s.cell_id) {
+                action_champ_id
+            } else if s.champion_pick_intent > 0 {
                 s.champion_pick_intent
+            } else {
+                0
             };
             let is_completed = s.champion_id > 0 && completed_picks.contains(&s.cell_id);
             let default_label = if is_local {
@@ -340,13 +365,21 @@ fn parse_raw_champ_select_session(
         .into_iter()
         .enumerate()
         .map(|(idx, s)| {
-            let is_completed = s.champion_id > 0
-                && (completed_picks.contains(&s.cell_id) || completed_picks.is_empty());
+            let champ_id = if s.champion_id > 0 {
+                s.champion_id
+            } else if let Some(&(_, action_champ_id)) = action_picks.get(&s.cell_id) {
+                action_champ_id
+            } else {
+                0
+            };
+            let is_completed = champ_id > 0
+                && (completed_picks.contains(&s.cell_id)
+                    || (completed_picks.is_empty() && s.champion_id > 0));
             ChampSelectPlayerSlot {
                 cell_id: s.cell_id,
                 team: "enemy".to_string(),
                 display_name: slot_label(&s, format!("Enemy {}", idx + 1)),
-                champion_id: s.champion_id,
+                champion_id: champ_id,
                 assigned_position: map_role(&s.assigned_position).to_string(),
                 spell1_id: s.spell1_id,
                 spell2_id: s.spell2_id,
@@ -374,35 +407,41 @@ async fn fetch_queue_id_and_party(
     creds: &LockfileCredentials,
     auth: &str,
 ) -> (i64, HashSet<i64>) {
-    let mut queue_id = 420;
-    if let Ok(url) = assert_loopback_url(&format!(
-        "{}://127.0.0.1:{}/lol-gameflow/v1/session",
-        creds.protocol, creds.port
-    )) {
-        if let Ok(resp) = client.get(url).header("Authorization", auth).send().await {
-            if resp.status().is_success() {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
-                    if let Some(q) = val.pointer("/gameData/queue/id").and_then(|v| v.as_i64()) {
-                        queue_id = q;
+    let gameflow_fut = async {
+        let mut queue_id = 420;
+        if let Ok(url) = assert_loopback_url(&format!(
+            "{}://127.0.0.1:{}/lol-gameflow/v1/session",
+            creds.protocol, creds.port
+        )) {
+            if let Ok(resp) = client.get(url).header("Authorization", auth).send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                        if let Some(q) = val.pointer("/gameData/queue/id").and_then(|v| v.as_i64())
+                        {
+                            queue_id = q;
+                        }
                     }
                 }
             }
         }
-    }
+        queue_id
+    };
 
-    let mut party_ids = HashSet::new();
-    if let Ok(url) = assert_loopback_url(&format!(
-        "{}://127.0.0.1:{}/lol-lobby/v2/lobby",
-        creds.protocol, creds.port
-    )) {
-        if let Ok(resp) = client.get(url).header("Authorization", auth).send().await {
-            if resp.status().is_success() {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
-                    if let Some(members) = val.get("members").and_then(|m| m.as_array()) {
-                        for m in members {
-                            if let Some(id) = m.get("summonerId").and_then(|v| v.as_i64()) {
-                                if id > 0 {
-                                    party_ids.insert(id);
+    let lobby_fut = async {
+        let mut party_ids = HashSet::new();
+        if let Ok(url) = assert_loopback_url(&format!(
+            "{}://127.0.0.1:{}/lol-lobby/v2/lobby",
+            creds.protocol, creds.port
+        )) {
+            if let Ok(resp) = client.get(url).header("Authorization", auth).send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                        if let Some(members) = val.get("members").and_then(|m| m.as_array()) {
+                            for m in members {
+                                if let Some(id) = m.get("summonerId").and_then(|v| v.as_i64()) {
+                                    if id > 0 {
+                                        party_ids.insert(id);
+                                    }
                                 }
                             }
                         }
@@ -410,9 +449,10 @@ async fn fetch_queue_id_and_party(
                 }
             }
         }
-    }
+        party_ids
+    };
 
-    (queue_id, party_ids)
+    tokio::join!(gameflow_fut, lobby_fut)
 }
 
 pub async fn fetch_gameflow_queue_id(client: &Client, creds: &LockfileCredentials) -> Option<i64> {
@@ -591,7 +631,70 @@ pub async fn fetch_lcu_profile(
     })
 }
 
+pub fn is_managed_rune_page_name(name: &str) -> bool {
+    name.trim_start()
+        .to_ascii_lowercase()
+        .starts_with("betterjungler")
+}
+
+pub fn normalize_managed_rune_page_name(raw_name: &str) -> String {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return "BetterJungler: Runes".to_string();
+    }
+    if is_managed_rune_page_name(trimmed) {
+        trimmed.to_string()
+    } else {
+        format!("BetterJungler: {trimmed}")
+    }
+}
+
+/// Selects at most ONE editable/deletable BetterJungler rune page to overwrite in-place
+/// (preferring `current: true`), and returns any duplicate BetterJungler page IDs to remove.
+pub fn partition_managed_rune_pages(pages: &[serde_json::Value]) -> (Option<i64>, Vec<i64>) {
+    let mut matches: Vec<(i64, bool, bool)> = Vec::new();
+    for page in pages {
+        let name = page.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let is_deletable = page
+            .get("isDeletable")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let is_editable = page
+            .get("isEditable")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if (is_deletable || is_editable) && is_managed_rune_page_name(name) {
+            if let Some(id) = page.get("id").and_then(|v| v.as_i64()).filter(|&id| id > 0) {
+                let is_current = page
+                    .get("current")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                matches.push((id, is_current, is_deletable));
+            }
+        }
+    }
+
+    let keep_id = matches
+        .iter()
+        .find(|(_, _, is_deletable)| !*is_deletable)
+        .or_else(|| matches.iter().find(|(_, is_current, _)| *is_current))
+        .or_else(|| matches.first())
+        .map(|(id, _, _)| *id);
+
+    let duplicate_ids = match keep_id {
+        Some(target) => matches
+            .into_iter()
+            .filter(|(id, _, is_deletable)| *id != target && *is_deletable)
+            .map(|(id, _, _)| id)
+            .collect(),
+        None => Vec::new(),
+    };
+
+    (keep_id, duplicate_ids)
+}
+
 /// Explicitly user-triggered 1-click Rune Page & Summoner Spell import via LCU.
+/// Maintains a single BetterJungler-managed rune page and overwrites it every time.
 /// Never auto-picks, auto-bans, or accepts queues.
 pub async fn apply_runes_and_spells(
     client: &Client,
@@ -601,73 +704,98 @@ pub async fn apply_runes_and_spells(
     spell2_id: u32,
 ) -> AppResult<String> {
     let auth = auth_header(creds);
+    let managed_name = normalize_managed_rune_page_name(&runes.name);
 
     let pages_url = assert_loopback_url(&format!(
         "{}://127.0.0.1:{}/lol-perks/v1/pages",
         creds.protocol, creds.port
     ))?;
 
-    let mut existing_bj_page_id: Option<i64> = None;
-    if let Ok(resp) = client
+    let list_resp = client
         .get(pages_url.clone())
         .header("Authorization", &auth)
         .send()
         .await
-    {
-        if let Ok(pages) = resp.json::<Vec<serde_json::Value>>().await {
-            for page in pages {
-                let name = page.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let is_deletable = page
-                    .get("isDeletable")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                if is_deletable && name.starts_with("BetterJungler:") {
-                    if let Some(id) = page.get("id").and_then(|v| v.as_i64()) {
-                        if existing_bj_page_id.is_none() {
-                            existing_bj_page_id = Some(id);
-                        } else {
-                            let del_url = assert_loopback_url(&format!(
-                                "{}://127.0.0.1:{}/lol-perks/v1/pages/{}",
-                                creds.protocol, creds.port, id
-                            ))?;
-                            let _ = client
-                                .delete(del_url)
-                                .header("Authorization", &auth)
-                                .send()
-                                .await;
-                        }
-                    }
-                }
-            }
-        }
+        .map_err(|e| AppError::Lcu(format!("Failed to list LCU rune pages: {e}")))?;
+    if !list_resp.status().is_success() {
+        return Err(AppError::Lcu(format!(
+            "Failed to list LCU rune pages (HTTP {}).",
+            list_resp.status()
+        )));
+    }
+    let pages: Vec<serde_json::Value> = list_resp
+        .json()
+        .await
+        .map_err(|e| AppError::Lcu(format!("Failed to parse LCU rune pages: {e}")))?;
+    let (target_id, duplicate_ids) = partition_managed_rune_pages(&pages);
+
+    for dup_id in duplicate_ids {
+        let del_url = assert_loopback_url(&format!(
+            "{}://127.0.0.1:{}/lol-perks/v1/pages/{}",
+            creds.protocol, creds.port, dup_id
+        ))?;
+        let _ = client
+            .delete(del_url)
+            .header("Authorization", &auth)
+            .send()
+            .await;
     }
 
-    let payload = serde_json::json!({
-        "name": runes.name,
+    let post_payload = serde_json::json!({
+        "name": managed_name,
         "primaryStyleId": runes.primary_style_id,
         "subStyleId": runes.sub_style_id,
         "selectedPerkIds": runes.selected_perk_ids,
         "current": true
     });
 
-    // Update existing BetterJungler page in-place when available so full rune slots never block updates
-    let rune_res = if let Some(page_id) = existing_bj_page_id {
+    // Overwrite existing BetterJungler page in-place via PUT (with DELETE + POST fallback)
+    let rune_res = if let Some(page_id) = target_id {
         let put_url = assert_loopback_url(&format!(
             "{}://127.0.0.1:{}/lol-perks/v1/pages/{}",
             creds.protocol, creds.port, page_id
         ))?;
-        client
-            .put(put_url)
+        let put_payload = serde_json::json!({
+            "id": page_id,
+            "name": managed_name,
+            "primaryStyleId": runes.primary_style_id,
+            "subStyleId": runes.sub_style_id,
+            "selectedPerkIds": runes.selected_perk_ids,
+            "current": true
+        });
+        let put_res = client
+            .put(put_url.clone())
             .header("Authorization", &auth)
-            .json(&payload)
+            .json(&put_payload)
             .send()
             .await
-            .map_err(|e| AppError::Lcu(e.to_string()))?
+            .map_err(|e| AppError::Lcu(e.to_string()))?;
+        if put_res.status().is_success() {
+            put_res
+        } else {
+            tracing::warn!(
+                status = %put_res.status(),
+                page_id,
+                "LCU PUT rune page failed; falling back to DELETE + POST"
+            );
+            let _ = client
+                .delete(put_url)
+                .header("Authorization", &auth)
+                .send()
+                .await;
+            client
+                .post(pages_url)
+                .header("Authorization", &auth)
+                .json(&post_payload)
+                .send()
+                .await
+                .map_err(|e| AppError::Lcu(e.to_string()))?
+        }
     } else {
         client
             .post(pages_url)
             .header("Authorization", &auth)
-            .json(&payload)
+            .json(&post_payload)
             .send()
             .await
             .map_err(|e| AppError::Lcu(e.to_string()))?
@@ -678,6 +806,26 @@ pub async fn apply_runes_and_spells(
             "Failed to save rune page (HTTP {}). Free one custom rune slot or delete an unused page in League Client.",
             rune_res.status()
         )));
+    }
+
+    let returned_id = rune_res
+        .json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|v| v.get("id").and_then(|id| id.as_i64()))
+        .filter(|&id| id > 0);
+    if let Some(active_id) = returned_id.or(target_id) {
+        if let Ok(current_url) = assert_loopback_url(&format!(
+            "{}://127.0.0.1:{}/lol-perks/v1/currentpage",
+            creds.protocol, creds.port
+        )) {
+            let _ = client
+                .put(current_url)
+                .header("Authorization", &auth)
+                .json(&active_id)
+                .send()
+                .await;
+        }
     }
 
     let spells_url = assert_loopback_url(&format!(
@@ -699,17 +847,17 @@ pub async fn apply_runes_and_spells(
     if spell_res.status().is_success() {
         Ok(format!(
             "Applied \"{}\" and Summoner Spells to League Client.",
-            runes.name
+            managed_name
         ))
     } else if spell_res.status().as_u16() == 404 {
         Ok(format!(
             "Saved rune page \"{}\" (Summoner Spells apply once inside Champ Select).",
-            runes.name
+            managed_name
         ))
     } else {
         Err(AppError::Lcu(format!(
             "Rune page \"{}\" saved, but Summoner Spells returned HTTP {}.",
-            runes.name,
+            managed_name,
             spell_res.status()
         )))
     }
@@ -830,5 +978,105 @@ mod tests {
         assert_eq!(sanitized.my_team[0].display_name, "MyRealName");
         assert_eq!(sanitized.my_team[1].display_name, "Ally 2");
         assert_eq!(sanitized.their_team[0].display_name, "Enemy 1");
+    }
+
+    #[test]
+    fn recognizes_and_partitions_single_managed_rune_page() {
+        assert!(is_managed_rune_page_name("BetterJungler: Viego Conqueror"));
+        assert!(is_managed_rune_page_name(
+            "BetterJungler ADC: Jinx Lethal Tempo"
+        ));
+        assert!(is_managed_rune_page_name("betterjungler custom"));
+        assert!(!is_managed_rune_page_name("My Personal Conq Page"));
+
+        assert_eq!(
+            normalize_managed_rune_page_name("BetterJungler ADC: Kai'Sa Hail of Blades"),
+            "BetterJungler ADC: Kai'Sa Hail of Blades"
+        );
+        assert_eq!(
+            normalize_managed_rune_page_name("Jinx (BOTTOM) Patch 16.23.1"),
+            "BetterJungler: Jinx (BOTTOM) Patch 16.23.1"
+        );
+        assert_eq!(
+            normalize_managed_rune_page_name("  "),
+            "BetterJungler: Runes"
+        );
+
+        let pages = vec![
+            serde_json::json!({
+                "id": 1,
+                "name": "Preset: Precision",
+                "isDeletable": false,
+                "isEditable": false,
+                "current": false
+            }),
+            serde_json::json!({
+                "id": 10,
+                "name": "BetterJungler: Viego Conqueror",
+                "isDeletable": true,
+                "isEditable": true,
+                "current": false
+            }),
+            serde_json::json!({
+                "id": 11,
+                "name": "My Lee Sin Page",
+                "isDeletable": true,
+                "isEditable": true,
+                "current": false
+            }),
+            serde_json::json!({
+                "id": 12,
+                "name": "BetterJungler ADC: Jinx Lethal Tempo",
+                "isDeletable": true,
+                "isEditable": true,
+                "current": true
+            }),
+            serde_json::json!({
+                "id": 13,
+                "name": "BetterJungler ADC: Kai'Sa PtA",
+                "isDeletable": true,
+                "isEditable": false,
+                "current": false
+            }),
+        ];
+
+        let (keep, dups) = partition_managed_rune_pages(&pages);
+        assert_eq!(keep, Some(12));
+        assert_eq!(dups, vec![10, 13]);
+    }
+
+    #[test]
+    fn extracts_in_progress_actions_and_merges_bans_preserving_anonymity() {
+        let raw: RawLcuSession = serde_json::from_value(serde_json::json!({
+            "localPlayerCellId": 0,
+            "myTeam": [
+                { "cellId": 0, "championId": 0, "championPickIntent": 222, "assignedPosition": "bottom", "team": 1 },
+                { "cellId": 1, "championId": 0, "assignedPosition": "utility", "displayName": "SupportSecretName", "team": 1 }
+            ],
+            "theirTeam": [
+                { "cellId": 5, "championId": 0, "assignedPosition": "", "displayName": "EnemySecretName", "team": 2 }
+            ],
+            "bans": { "myTeamBans": [119], "theirTeamBans": [51] },
+            "actions": [[
+                { "actorCellId": 1, "championId": 117, "type": "pick", "completed": false, "isAllyAction": true, "isInProgress": true },
+                { "actorCellId": 5, "championId": 145, "type": "pick", "completed": false, "isAllyAction": false, "isInProgress": true },
+                { "actorCellId": 2, "championId": 53, "type": "ban", "completed": true, "isAllyAction": true },
+                { "actorCellId": 6, "championId": 236, "type": "ban", "completed": true, "isAllyAction": false }
+            ]]
+        }))
+        .unwrap();
+
+        let session = parse_raw_champ_select_session(raw, 420, &HashSet::new());
+        assert_eq!(session.my_team[0].champion_id, 222);
+        assert_eq!(session.my_team[1].champion_id, 117);
+        assert!(!session.my_team[1].completed);
+        assert_eq!(session.my_team[1].display_name, "Ally 2");
+
+        assert_eq!(session.their_team[0].champion_id, 145);
+        assert!(!session.their_team[0].completed);
+        assert_eq!(session.their_team[0].display_name, "Enemy 1");
+
+        assert_eq!(session.ally_bans, vec![119, 53]);
+        assert_eq!(session.enemy_bans, vec![51, 236]);
     }
 }

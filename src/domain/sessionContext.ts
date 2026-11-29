@@ -515,10 +515,22 @@ export function deriveSessionContext(input: DeriveSessionContextInput): SessionC
       : isAdcRole
         ? computeAdcAdaptiveBuild(liveGame, adcProfile)
         : null;
-    const macroCues = isJungleRole && activeWinPlan
-      ? computeMacroGuidance(liveGame, activeWinPlan, objectives, input.personalLearning)
+    const macroCues = isJungleRole
+      ? computeMacroGuidance(
+          liveGame,
+          activeWinPlan,
+          objectives,
+          input.personalLearning,
+          buildPlan
+        )
       : isAdcRole
-        ? computeAdcMacroGuidance(liveGame, activeAdcWinPlan, objectives, input.adcPersonalLearning)
+        ? computeAdcMacroGuidance(
+            liveGame,
+            activeAdcWinPlan,
+            objectives,
+            input.adcPersonalLearning,
+            buildPlan
+          )
         : [];
     liveCoachGate = {
       status: 'ready',

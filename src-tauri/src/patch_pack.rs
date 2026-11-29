@@ -103,14 +103,25 @@ pub struct RemotePatchPackSyncResult {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-struct MetaPackPayload {
-    patch: String,
-    region: String,
-    sample_matches: i64,
-    updated_at: String,
+pub struct MetaPackChampionSummary {
+    pub champion_id: i64,
+    pub champion_name: String,
+    pub win_rate: f64,
+    pub pick_rate: f64,
+    pub tier: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetaPackPayload {
+    pub patch: String,
+    pub region: String,
+    pub sample_matches: i64,
+    pub updated_at: String,
+    #[serde(default)]
+    pub top_junglers: Vec<MetaPackChampionSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +145,8 @@ pub struct ActivePatchPackStatus {
     pub source: String,
     pub fallback_reason: Option<String>,
     pub payload: KnowledgePackPayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_payload: Option<MetaPackPayload>,
 }
 
 fn push_len_prefixed(buf: &mut Vec<u8>, s: &str) {
@@ -220,6 +233,37 @@ fn validate_knowledge_payload(payload: &KnowledgePackPayload) -> AppResult<()> {
             "Knowledge pack metaScore must be finite within 0..=100".to_string(),
         ));
     }
+    if let Some(overrides_map) = payload
+        .champion_overrides
+        .as_ref()
+        .and_then(|v| v.as_object())
+    {
+        for (champ_id, entry) in overrides_map {
+            let needs_sample_size = entry.get("runes").is_some()
+                || entry.get("summonerSpells").is_some()
+                || entry.get("skillMaxOrder").is_some();
+            match entry.get("sampleSize") {
+                Some(raw_size) => {
+                    let Some(sample_size) = raw_size.as_u64() else {
+                        return Err(AppError::SecurityPolicy(format!(
+                            "Champion override '{champ_id}' sampleSize must be an integer >= 300"
+                        )));
+                    };
+                    if sample_size < 300 {
+                        return Err(AppError::SecurityPolicy(format!(
+                            "Champion override '{champ_id}' sampleSize ({sample_size}) below 300 minimum"
+                        )));
+                    }
+                }
+                None if needs_sample_size => {
+                    return Err(AppError::SecurityPolicy(format!(
+                        "Champion override '{champ_id}' with runes/summonerSpells/skillMaxOrder requires sampleSize >= 300"
+                    )));
+                }
+                None => {}
+            }
+        }
+    }
     Ok(())
 }
 
@@ -289,7 +333,7 @@ fn load_embedded_knowledge_pack() -> AppResult<(SignedPackEnvelope, KnowledgePac
 
 fn verify_embedded_meta_pack_with_key(
     public_key_bytes: &[u8; 32],
-) -> AppResult<SignedPackEnvelope> {
+) -> AppResult<(SignedPackEnvelope, MetaPackPayload)> {
     let env: SignedPackEnvelope = serde_json::from_str(EMBEDDED_META_PACK)
         .map_err(|e| AppError::SecurityPolicy(format!("Malformed embedded meta pack JSON: {e}")))?;
     verify_envelope_with_key(&env, "meta", public_key_bytes)?;
@@ -304,13 +348,13 @@ fn verify_embedded_meta_pack_with_key(
                 .to_string(),
         ));
     }
-    Ok(env)
+    Ok((env, meta_payload))
 }
 
 #[cfg(test)]
 pub fn verify_embedded_meta_pack() -> AppResult<SignedPackEnvelope> {
     let pub_key = decode_pinned_public_key(BETTERJUNGLER_PACK_PUBLIC_KEY_B64)?;
-    verify_embedded_meta_pack_with_key(&pub_key)
+    verify_embedded_meta_pack_with_key(&pub_key).map(|(env, _)| env)
 }
 
 fn ensure_not_older(candidate_issued_at: &str, baseline_issued_at: &str) -> AppResult<()> {
@@ -334,7 +378,9 @@ pub fn load_active_patch_pack_with_key(
     public_key_bytes: &[u8; 32],
 ) -> AppResult<ActivePatchPackStatus> {
     let (emb_env, emb_payload) = load_embedded_knowledge_pack()?;
-    let meta_verified = verify_embedded_meta_pack_with_key(public_key_bytes).is_ok();
+    let verified_meta = verify_embedded_meta_pack_with_key(public_key_bytes).ok();
+    let meta_verified = verified_meta.is_some();
+    let meta_payload = verified_meta.map(|(_, payload)| payload);
 
     let hot_path = pack_dir.join(ACTIVE_KNOWLEDGE_FILENAME);
     let mut fallback_reason: Option<String> = None;
@@ -365,6 +411,7 @@ pub fn load_active_patch_pack_with_key(
                                     source: "hot_swapped".to_string(),
                                     fallback_reason: None,
                                     payload,
+                                    meta_payload,
                                 });
                             }
                         }
@@ -394,6 +441,7 @@ pub fn load_active_patch_pack_with_key(
         },
         fallback_reason,
         payload: emb_payload,
+        meta_payload,
     })
 }
 
@@ -524,6 +572,7 @@ pub fn load_active_patch_pack_with_keys(
                         source: "hot_swapped".to_string(),
                         fallback_reason: None,
                         payload,
+                        meta_payload: status.meta_payload.clone(),
                     };
                 }
             }
@@ -580,6 +629,7 @@ pub fn install_signed_patch_pack_with_keys(
         source: "hot_swapped".to_string(),
         fallback_reason: None,
         payload,
+        meta_payload: baseline.meta_payload,
     })
 }
 
@@ -968,12 +1018,13 @@ mod tests {
             "championOverrides": {
                 "222": {
                     "coreItemIds": [3032, 3031],
+                    "sampleSize": 420,
                     "notes": "Yun Tal rush on Patch 16.24"
                 }
             },
             "unknownFutureField": { "enabled": true }
         });
-        let parsed: KnowledgePackPayload =
+        let mut parsed: KnowledgePackPayload =
             serde_json::from_value(with_overrides).expect("forward-compatible deserialize");
         assert_eq!(parsed.min_app_version.as_deref(), Some("2.2.0"));
         assert_eq!(parsed.removed_item_ids.as_deref(), Some(&[6672][..]));
@@ -987,6 +1038,21 @@ mod tests {
         );
         assert!(parsed.champion_overrides.is_some());
         validate_knowledge_payload(&parsed).expect("payload with overrides validates");
+
+        parsed.champion_overrides = Some(serde_json::json!({
+            "222": { "coreItemIds": [3032], "sampleSize": 150 }
+        }));
+        assert!(validate_knowledge_payload(&parsed).is_err());
+
+        parsed.champion_overrides = Some(serde_json::json!({
+            "222": { "coreItemIds": [3032], "sampleSize": "400" }
+        }));
+        assert!(validate_knowledge_payload(&parsed).is_err());
+
+        parsed.champion_overrides = Some(serde_json::json!({
+            "222:BOTTOM": { "skillMaxOrder": ["Q", "W", "E"] }
+        }));
+        assert!(validate_knowledge_payload(&parsed).is_err());
     }
 
     #[test]

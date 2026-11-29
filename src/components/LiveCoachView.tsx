@@ -10,7 +10,7 @@ import {
   Swords,
   Timer,
 } from 'lucide-react';
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { buildRoutesForSide, buildWardSpotsForSide } from '../data/jungleKnowledgePack';
 import {
   ADC_FORBIDDEN_ITEM_IDS,
@@ -146,6 +146,8 @@ export function LiveCoachView({
           level={level}
           creepScore={self?.scores.creepScore ?? 0}
           smiteLabel={smiteStatus ? `${smiteStatus.damage} Smite · ${smiteStatus.tierName}` : null}
+          gameStateTone={buildPlan?.gameStateTone}
+          teamItemGoldDelta={buildPlan?.teamItemGoldDelta}
         />
         <ObjectiveBoard objectives={objectives} gameTime={gameTime} />
       </div>
@@ -258,6 +260,8 @@ function TelemetryHero({
   level,
   creepScore,
   smiteLabel,
+  gameStateTone,
+  teamItemGoldDelta,
 }: {
   role: LivePlayedRole;
   gameTime: number;
@@ -265,6 +269,8 @@ function TelemetryHero({
   level: number;
   creepScore: number;
   smiteLabel: string | null;
+  gameStateTone?: 'ahead' | 'even' | 'behind';
+  teamItemGoldDelta?: number;
 }) {
   const minutes = Math.max(gameTime / 60, 1 / 60);
   const csPerMin = gameTime >= 60 ? Math.round((creepScore / minutes) * 10) / 10 : 0;
@@ -274,6 +280,16 @@ function TelemetryHero({
       : gameTime < 1200
         ? 'Mid-game Herald & Dragon control'
         : 'Late-game Baron / Elder';
+  const showTeamDelta =
+    role !== 'off_role' &&
+    typeof teamItemGoldDelta === 'number' &&
+    (Math.abs(teamItemGoldDelta) >= 600 || (gameStateTone && gameStateTone !== 'even'));
+  const deltaLabel =
+    typeof teamItemGoldDelta === 'number'
+      ? `${gameStateTone === 'ahead' ? 'Ahead' : gameStateTone === 'behind' ? 'Behind' : 'Even'} ${
+          teamItemGoldDelta >= 0 ? '+' : '−'
+        }${(Math.abs(teamItemGoldDelta) / 1000).toFixed(1)}k`
+      : null;
 
   return (
     <M3Card variant="hero" className="flex flex-col justify-between gap-3">
@@ -298,6 +314,22 @@ function TelemetryHero({
         {smiteLabel && (
           <M3Chip size="sm" tone="success">
             {smiteLabel}
+          </M3Chip>
+        )}
+        {showTeamDelta && deltaLabel && (
+          <M3Chip
+            size="sm"
+            tone={
+              gameStateTone === 'ahead'
+                ? 'success'
+                : gameStateTone === 'behind'
+                  ? 'warning'
+                  : 'plain'
+            }
+            className={cx('num', gameStateTone === 'even' && ON_SURFACE)}
+            title="Estimated item gold difference vs enemy team from public scoreboard items"
+          >
+            {deltaLabel}
           </M3Chip>
         )}
       </div>
@@ -421,6 +453,11 @@ function NextItemModule({
               Need {rec.goldNeeded}g
             </M3Chip>
           )}
+          {!rec.affordableNow && (rec.ownedComponentGold ?? 0) > 0 && (
+            <div className={cx('m3-body-s num mt-0.5', MUTED)}>
+              Own {rec.ownedComponentGold}g in parts
+            </div>
+          )}
           <div className={cx('m3-body-s num mt-1', MUTED)}>Total {rec.item.cost}g</div>
         </div>
       </div>
@@ -462,12 +499,22 @@ function BuildCard({
 
       {buildPlan.threats.reasons.length > 0 && (
         <div className="mb-3 flex flex-wrap gap-1.5" aria-label="Threats from public scoreboard">
-          {buildPlan.threats.reasons.map((reason) => (
-            <M3Chip key={reason} size="sm" tone="error" className="whitespace-normal py-1 h-auto">
+          {buildPlan.threats.reasons.slice(0, 2).map((reason) => (
+            <M3Chip key={reason} size="sm" tone="error" className="h-auto whitespace-normal py-1">
               <AlertTriangle aria-hidden />
               {reason}
             </M3Chip>
           ))}
+          {buildPlan.threats.reasons.length > 2 && (
+            <M3Chip
+              size="sm"
+              tone="plain"
+              className={ON_SURFACE}
+              title={buildPlan.threats.reasons.slice(2).join(' · ')}
+            >
+              +{buildPlan.threats.reasons.length - 2} more
+            </M3Chip>
+          )}
         </div>
       )}
 
@@ -556,7 +603,9 @@ function MacroCuesCard({
   cues: MacroCue[];
   leading?: ReactNode;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const guardrailCount = cues.filter((c) => c.source === 'personal_guardrail').length;
+  const visibleCues = expanded ? cues : cues.slice(0, 4);
   return (
     <M3Card variant="hero" as="section" aria-label={title}>
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -571,51 +620,71 @@ function MacroCuesCard({
       {cues.length === 0 ? (
         <p className={cx('m3-body-s', MUTED)}>No macro cues right now — keep tracking waves.</p>
       ) : (
-        <ol className="space-y-2">
-          {cues.map((cue, idx) => {
-            const urgent = cue.priority === 'urgent';
-            return (
-              <li
-                key={cue.id}
-                className={cx(
-                  'm3-spring flex gap-3 rounded-[var(--md-sys-shape-corner-large)] p-3',
-                  urgent
-                    ? 'bg-[color:var(--md-sys-color-tertiary-container)] text-[color:var(--md-sys-color-on-tertiary-container)]'
-                    : 'bg-[color:var(--md-sys-color-surface-container-high)]'
-                )}
-              >
-                <span
+        <>
+          <ol className="space-y-2">
+            {visibleCues.map((cue, idx) => {
+              const urgent = cue.priority === 'urgent';
+              return (
+                <li
+                  key={cue.id}
                   className={cx(
-                    'm3-label-m num grid h-6 w-6 shrink-0 place-items-center rounded-full',
-                    cue.source === 'personal_guardrail'
-                      ? 'bg-[color:var(--md-sys-color-primary)] text-[color:var(--md-sys-color-on-primary)]'
-                      : 'bg-[color:var(--md-sys-color-surface-container-lowest)] text-[color:var(--md-sys-color-on-surface)]'
+                    'm3-spring flex gap-3 rounded-[var(--md-sys-shape-corner-large)] p-3',
+                    urgent
+                      ? 'bg-[color:var(--md-sys-color-tertiary-container)] text-[color:var(--md-sys-color-on-tertiary-container)]'
+                      : 'bg-[color:var(--md-sys-color-surface-container-high)]'
                   )}
                 >
-                  {idx + 1}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="m3-title-s">{cue.title}</span>
-                    <div className="flex items-center gap-1.5">
-                      {cue.source === 'personal_guardrail' && (
-                        <M3Chip size="sm" tone="primary">
-                          Personal Guardrail
-                        </M3Chip>
-                      )}
-                      <span className={cx('m3-label-m capitalize', urgent ? '' : MUTED)}>
-                        {cue.category}
-                      </span>
+                  <span
+                    className={cx(
+                      'm3-label-m num grid h-6 w-6 shrink-0 place-items-center rounded-full',
+                      cue.source === 'personal_guardrail'
+                        ? 'bg-[color:var(--md-sys-color-primary)] text-[color:var(--md-sys-color-on-primary)]'
+                        : 'bg-[color:var(--md-sys-color-surface-container-lowest)] text-[color:var(--md-sys-color-on-surface)]'
+                    )}
+                  >
+                    {idx + 1}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="m3-title-s">{cue.title}</span>
+                      <div className="flex items-center gap-1.5">
+                        {cue.tag && (
+                          <M3Chip
+                            size="sm"
+                            tone={urgent ? 'warning' : 'plain'}
+                            className={cx('num', !urgent && ON_SURFACE)}
+                          >
+                            {cue.tag}
+                          </M3Chip>
+                        )}
+                        {cue.source === 'personal_guardrail' && (
+                          <M3Chip size="sm" tone="primary">
+                            Personal Guardrail
+                          </M3Chip>
+                        )}
+                        <span className={cx('m3-label-m capitalize', urgent ? '' : MUTED)}>
+                          {cue.category}
+                        </span>
+                      </div>
                     </div>
+                    <p className={cx('m3-body-s mt-0.5', urgent ? 'opacity-90' : MUTED)}>
+                      {cue.detail}
+                    </p>
                   </div>
-                  <p className={cx('m3-body-s mt-0.5', urgent ? 'opacity-90' : MUTED)}>
-                    {cue.detail}
-                  </p>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+                </li>
+              );
+            })}
+          </ol>
+          {cues.length > 4 && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="m3-label-m mt-2.5 font-semibold text-[color:var(--md-sys-color-primary)] hover:underline"
+            >
+              {expanded ? 'Show fewer cues' : `Show ${cues.length - 4} more cues`}
+            </button>
+          )}
+        </>
       )}
     </M3Card>
   );

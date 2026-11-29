@@ -746,7 +746,7 @@
   .m3-rail[data-expanded='true'] {
     width: var(--m3-rail-expanded);
   }
-  /* Fixed collapse/expand button position: stays centered at left:22px top:8px in both collapsed & expanded states. */
+  /* Rail header: brand on the left when expanded, collapse/expand toggle on the right (centered when collapsed). */
   .m3-rail__head {
     display: flex;
     flex-direction: row;
@@ -754,11 +754,19 @@
     gap: 10px;
     height: var(--topbar-h);
     flex: none;
-    padding: 0 12px 0 22px;
+    padding: 0 10px 0 20px;
     margin-bottom: 10px;
+  }
+  .m3-rail[data-expanded='false'] .m3-rail__head {
+    justify-content: center;
+    padding: 0;
   }
   .m3-rail__toggle {
     flex: none;
+    margin-left: auto;
+  }
+  .m3-rail[data-expanded='false'] .m3-rail__toggle {
+    margin-left: 0;
   }
   .m3-rail__brand {
     display: flex;

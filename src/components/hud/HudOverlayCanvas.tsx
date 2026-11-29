@@ -164,15 +164,34 @@ export function HudOverlayCanvas({
     curXPct: number;
     curYPct: number;
   } | null>(null);
+  const dragRef = useRef<typeof dragState>(null);
   const widgetsRef = useRef(hudWidgets);
   widgetsRef.current = hudWidgets;
 
+  function computeDraggedPct(
+    active: NonNullable<typeof dragState>,
+    clientX: number,
+    clientY: number
+  ): { curXPct: number; curYPct: number } {
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) {
+      return { curXPct: active.curXPct, curYPct: active.curYPct };
+    }
+    const vw = Math.max(640, window.innerWidth || 1920);
+    const vh = Math.max(360, window.innerHeight || 1080);
+    const dxPct = ((clientX - active.startClientX) / vw) * 100;
+    const dyPct = ((clientY - active.startClientY) / vh) * 100;
+    const curXPct = Math.max(0, Math.min(92, Math.round((active.origXPct + dxPct) * 100) / 100));
+    const curYPct = Math.max(0, Math.min(92, Math.round((active.origYPct + dyPct) * 100) / 100));
+    return { curXPct, curYPct };
+  }
+
   function beginWidgetDrag(id: HudWidgetId, e: ReactPointerEvent<HTMLDivElement>) {
     if (!isEditMode || e.button !== 0) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
     const cur = widgetsRef.current[id];
-    setDragState({
+    const initial = {
       id,
       startClientX: e.clientX,
       startClientY: e.clientY,
@@ -180,33 +199,55 @@ export function HudOverlayCanvas({
       origYPct: cur.yPct,
       curXPct: cur.xPct,
       curYPct: cur.yPct,
-    });
+    };
+    dragRef.current = initial;
+    setDragState(initial);
   }
 
   function moveWidgetDrag(id: HudWidgetId, e: ReactPointerEvent<HTMLDivElement>) {
-    if (!dragState || dragState.id !== id) return;
-    const vw = Math.max(640, window.innerWidth || 1920);
-    const vh = Math.max(360, window.innerHeight || 1080);
-    const dxPct = ((e.clientX - dragState.startClientX) / vw) * 100;
-    const dyPct = ((e.clientY - dragState.startClientY) / vh) * 100;
-    const curXPct = Math.max(0, Math.min(92, Math.round((dragState.origXPct + dxPct) * 100) / 100));
-    const curYPct = Math.max(0, Math.min(92, Math.round((dragState.origYPct + dyPct) * 100) / 100));
-    setDragState((prev) => (prev ? { ...prev, curXPct, curYPct } : null));
+    const active = dragRef.current;
+    if (!active || active.id !== id) return;
+    const { curXPct, curYPct } = computeDraggedPct(active, e.clientX, e.clientY);
+    const updated = { ...active, curXPct, curYPct };
+    dragRef.current = updated;
+    setDragState(updated);
   }
 
   function endWidgetDrag(id: HudWidgetId, e: ReactPointerEvent<HTMLDivElement>) {
-    if (!dragState || dragState.id !== id) return;
+    const active = dragRef.current;
+    if (!active || active.id !== id) return;
     e.currentTarget.releasePointerCapture?.(e.pointerId);
+    const { curXPct, curYPct } = computeDraggedPct(active, e.clientX, e.clientY);
     const next: HudWidgetMap = {
       ...widgetsRef.current,
       [id]: {
         ...widgetsRef.current[id],
-        xPct: dragState.curXPct,
-        yPct: dragState.curYPct,
+        xPct: curXPct,
+        yPct: curYPct,
       },
     };
+    dragRef.current = null;
     setDragState(null);
     onSaveWidgets?.(next);
+  }
+
+  function handleLockClick() {
+    const active = dragRef.current;
+    if (active) {
+      const id = active.id;
+      const next: HudWidgetMap = {
+        ...widgetsRef.current,
+        [id]: {
+          ...widgetsRef.current[id],
+          xPct: active.curXPct,
+          yPct: active.curYPct,
+        },
+      };
+      dragRef.current = null;
+      setDragState(null);
+      onSaveWidgets?.(next);
+    }
+    onLockHud?.();
   }
 
   function toggleWidgetEnabled(id: HudWidgetId) {
@@ -304,7 +345,7 @@ export function HudOverlayCanvas({
           {onLockHud && (
             <button
               type="button"
-              onClick={onLockHud}
+              onClick={handleLockClick}
               className="flex items-center gap-1 rounded-md bg-emerald-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-emerald-300"
             >
               <Lock className="h-3 w-3" /> Lock &amp; Save
@@ -342,6 +383,7 @@ export function HudOverlayCanvas({
           onPointerDown={(e) => beginWidgetDrag('objectives', e)}
           onPointerMove={(e) => moveWidgetDrag('objectives', e)}
           onPointerUp={(e) => endWidgetDrag('objectives', e)}
+          onPointerCancel={(e) => endWidgetDrag('objectives', e)}
           style={{
             ...widgetPos('objectives'),
             transform: `scale(${scaleFactor})`,
@@ -420,6 +462,7 @@ export function HudOverlayCanvas({
           onPointerDown={(e) => beginWidgetDrag('build', e)}
           onPointerMove={(e) => moveWidgetDrag('build', e)}
           onPointerUp={(e) => endWidgetDrag('build', e)}
+          onPointerCancel={(e) => endWidgetDrag('build', e)}
           style={{
             ...widgetPos('build'),
             transform: `scale(${scaleFactor})`,
@@ -472,6 +515,7 @@ export function HudOverlayCanvas({
           onPointerDown={(e) => beginWidgetDrag('cs', e)}
           onPointerMove={(e) => moveWidgetDrag('cs', e)}
           onPointerUp={(e) => endWidgetDrag('cs', e)}
+          onPointerCancel={(e) => endWidgetDrag('cs', e)}
           style={{
             ...widgetPos('cs'),
             transform: `scale(${scaleFactor})`,
@@ -521,6 +565,7 @@ export function HudOverlayCanvas({
           onPointerDown={(e) => beginWidgetDrag('skillOrder', e)}
           onPointerMove={(e) => moveWidgetDrag('skillOrder', e)}
           onPointerUp={(e) => endWidgetDrag('skillOrder', e)}
+          onPointerCancel={(e) => endWidgetDrag('skillOrder', e)}
           style={{
             ...widgetPos('skillOrder'),
             transform: `scale(${scaleFactor})`,
@@ -576,6 +621,7 @@ export function HudOverlayCanvas({
           onPointerDown={(e) => beginWidgetDrag('gamePlan', e)}
           onPointerMove={(e) => moveWidgetDrag('gamePlan', e)}
           onPointerUp={(e) => endWidgetDrag('gamePlan', e)}
+          onPointerCancel={(e) => endWidgetDrag('gamePlan', e)}
           style={{
             ...widgetPos('gamePlan'),
             transform: `scale(${scaleFactor})`,
@@ -620,6 +666,7 @@ export function HudOverlayCanvas({
           onPointerDown={(e) => beginWidgetDrag('cue', e)}
           onPointerMove={(e) => moveWidgetDrag('cue', e)}
           onPointerUp={(e) => endWidgetDrag('cue', e)}
+          onPointerCancel={(e) => endWidgetDrag('cue', e)}
           style={{
             ...widgetPos('cue'),
             transform: `scale(${scaleFactor})`,

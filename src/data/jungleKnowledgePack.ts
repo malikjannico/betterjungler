@@ -695,8 +695,8 @@ export const JUNGLE_CHAMPIONS: JungleChampionProfile[] = [
       selectedPerkIds: [8010, 9111, 9105, 8299, 8304, 8347, 5008, 5008, 5001],
       summaryLabels: ['Conqueror', 'Triumph', 'Haste', 'Last Stand', 'Magical Footwear', 'Cosmic Insight'],
     },
-    coreItemIds: [6692, 3071, 6694],
-    situationalItemIds: [3053, 6333, 3156, 6609, 3026],
+    coreItemIds: [6692, 6610, 3071],
+    situationalItemIds: [6694, 3053, 6333, 3156, 6609, 3026],
     bootItemId: 3158,
     fullBuildBootReplacementId: 3742,
     preferredFirstClear: 'full_clear',
@@ -725,8 +725,8 @@ export const JUNGLE_CHAMPIONS: JungleChampionProfile[] = [
       selectedPerkIds: [8021, 9111, 9104, 8014, 8304, 8347, 5005, 5008, 5001],
       summaryLabels: ['Fleet Footwork', 'Triumph', 'Alacrity', 'Coup de Grace', 'Magical Footwear', 'Cosmic Insight'],
     },
-    coreItemIds: [6692, 3036, 3071],
-    situationalItemIds: [3156, 3026, 6609, 6333],
+    coreItemIds: [6692, 3036, 6333],
+    situationalItemIds: [3071, 3156, 3026, 6609],
     bootItemId: 3047,
     fullBuildBootReplacementId: 3742,
     preferredFirstClear: 'full_clear',
@@ -1428,6 +1428,29 @@ export function getLiveRuneIds(): Set<number> | undefined {
     return undefined;
   }
   return new Set(hydratedDdragon.runeIds);
+}
+
+const FALLBACK_KEYSTONE_NAMES: Record<number, string> = {
+  8005: 'Press the Attack',
+  8008: 'Lethal Tempo',
+  8010: 'Conqueror',
+  8021: 'Fleet Footwork',
+  8112: 'Electrocute',
+  8128: 'Dark Harvest',
+  9923: 'Hail of Blades',
+  8214: 'Summon Aery',
+  8229: 'Arcane Comet',
+  8230: 'Phase Rush',
+  8437: 'Grasp of the Undying',
+  8439: 'Aftershock',
+  8465: 'Guardian',
+  8351: 'Glacial Augment',
+  8360: 'Unsealed Spellbook',
+  8369: 'First Strike',
+};
+
+export function getLiveRuneName(runeId: number): string | undefined {
+  return hydratedDdragon?.runeNamesById?.[runeId] ?? FALLBACK_KEYSTONE_NAMES[runeId];
 }
 
 export function resolveItemMetadata(itemId: number): ItemMetadata | undefined {

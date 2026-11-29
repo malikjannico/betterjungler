@@ -667,6 +667,25 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
             .map_err(|e| AppError::Storage(e.to_string()))?;
     }
 
+    if version < 7 {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS high_elo_match_samples (
+                match_id TEXT PRIMARY KEY,
+                patch_major_minor TEXT NOT NULL,
+                region TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                sampled_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_high_elo_samples_patch_region
+                ON high_elo_match_samples(patch_major_minor, region, sampled_at DESC);
+            "#,
+        )
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "user_version", 7_i64)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+    }
+
     Ok(())
 }
 
@@ -1771,25 +1790,164 @@ pub fn save_meta_snapshot(
         "INSERT INTO meta_snapshots (id, patch_version, region, payload, updated_at)
          VALUES ('latest_high_elo', ?1, ?2, ?3, ?4)
          ON CONFLICT(id) DO UPDATE SET patch_version = excluded.patch_version, region = excluded.region, payload = excluded.payload, updated_at = excluded.updated_at",
-        params![patch, region, payload, updated_at],
+        params![patch, region.to_uppercase(), payload, updated_at],
     )
     .map_err(|e| AppError::Storage(e.to_string()))?;
     Ok(())
 }
 
-pub fn load_meta_snapshot(conn: &Connection) -> AppResult<Option<Value>> {
+fn normalize_major_minor(patch: &str) -> String {
+    let mut parts = patch.trim().split('.');
+    match (parts.next(), parts.next()) {
+        (Some(maj), Some(min)) if !maj.is_empty() && !min.is_empty() => format!("{maj}.{min}"),
+        _ => patch.trim().to_string(),
+    }
+}
+
+pub fn load_meta_snapshot_for(
+    conn: &Connection,
+    expected_patch: Option<&str>,
+    expected_region: Option<&str>,
+) -> AppResult<Option<Value>> {
     let mut stmt = conn
-        .prepare("SELECT payload FROM meta_snapshots WHERE id = 'latest_high_elo'")
+        .prepare("SELECT patch_version, region, payload FROM meta_snapshots WHERE id = 'latest_high_elo'")
         .map_err(|e| AppError::Storage(e.to_string()))?;
     let mut rows = stmt
         .query([])
         .map_err(|e| AppError::Storage(e.to_string()))?;
     if let Some(row) = rows.next().map_err(|e| AppError::Storage(e.to_string()))? {
-        let json: String = row.get(0).map_err(|e| AppError::Storage(e.to_string()))?;
+        let saved_patch: String = row.get(0).map_err(|e| AppError::Storage(e.to_string()))?;
+        let saved_region: String = row.get(1).map_err(|e| AppError::Storage(e.to_string()))?;
+        let json: String = row.get(2).map_err(|e| AppError::Storage(e.to_string()))?;
+        if let Some(req_patch) = expected_patch.map(str::trim).filter(|s| !s.is_empty()) {
+            if normalize_major_minor(&saved_patch) != normalize_major_minor(req_patch) {
+                return Ok(None);
+            }
+        }
+        if let Some(req_region) = expected_region.map(str::trim).filter(|s| !s.is_empty()) {
+            if !saved_region.eq_ignore_ascii_case(req_region) {
+                return Ok(None);
+            }
+        }
         Ok(serde_json::from_str::<Value>(&json).ok())
     } else {
         Ok(None)
     }
+}
+
+#[cfg(test)]
+pub fn load_meta_snapshot(conn: &Connection) -> AppResult<Option<Value>> {
+    load_meta_snapshot_for(conn, None, None)
+}
+
+pub fn load_high_elo_match_samples(
+    conn: &Connection,
+    patch: &str,
+    region: &str,
+) -> AppResult<Vec<(String, Value)>> {
+    let mm = normalize_major_minor(patch);
+    let reg = region.trim().to_uppercase();
+    let mut stmt = conn
+        .prepare(
+            "SELECT match_id, payload FROM high_elo_match_samples
+             WHERE patch_major_minor = ?1 AND region = ?2
+             ORDER BY sampled_at DESC
+             LIMIT 120",
+        )
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let mut rows = stmt
+        .query(params![mm, reg])
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| AppError::Storage(e.to_string()))? {
+        let match_id: String = row.get(0).map_err(|e| AppError::Storage(e.to_string()))?;
+        let raw: String = row.get(1).map_err(|e| AppError::Storage(e.to_string()))?;
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            out.push((match_id, val));
+        }
+    }
+    Ok(out)
+}
+
+fn parse_major_minor_pair(patch: &str) -> Option<(u32, u32)> {
+    let mut parts = patch.trim().split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    Some((major, minor))
+}
+
+pub fn save_high_elo_match_samples(
+    conn: &Connection,
+    region: &str,
+    samples: &[(String, String, Value)],
+) -> AppResult<()> {
+    let reg = region.trim().to_uppercase();
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut touched_patches: Vec<String> = Vec::new();
+    for (match_id, patch_str, val) in samples {
+        let mm = normalize_major_minor(patch_str);
+        if mm.is_empty() {
+            continue;
+        }
+        if !touched_patches.contains(&mm) {
+            touched_patches.push(mm.clone());
+        }
+        let payload = serde_json::to_string(val).map_err(|e| AppError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO high_elo_match_samples (match_id, patch_major_minor, region, payload, sampled_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(match_id) DO UPDATE SET
+                patch_major_minor = excluded.patch_major_minor,
+                region = excluded.region,
+                payload = excluded.payload,
+                sampled_at = excluded.sampled_at",
+            params![match_id, mm, reg, payload, now],
+        )
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    }
+
+    // Prune only patches strictly older than the newest stored major.minor (never wipe newer real-patch rows).
+    let mut stmt = conn
+        .prepare("SELECT DISTINCT patch_major_minor FROM high_elo_match_samples")
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let stored_patches: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| AppError::Storage(e.to_string()))?
+        .filter_map(Result::ok)
+        .collect();
+    if let Some(max_ver) = stored_patches
+        .iter()
+        .filter_map(|p| parse_major_minor_pair(p))
+        .max()
+    {
+        for p in stored_patches {
+            if let Some(pair) = parse_major_minor_pair(&p) {
+                if pair < max_ver {
+                    conn.execute(
+                        "DELETE FROM high_elo_match_samples WHERE patch_major_minor = ?1",
+                        params![p],
+                    )
+                    .map_err(|e| AppError::Storage(e.to_string()))?;
+                }
+            }
+        }
+    }
+
+    for mm in touched_patches {
+        conn.execute(
+            "DELETE FROM high_elo_match_samples
+             WHERE patch_major_minor = ?1 AND region = ?2
+               AND match_id NOT IN (
+                 SELECT match_id FROM high_elo_match_samples
+                 WHERE patch_major_minor = ?1 AND region = ?2
+                 ORDER BY sampled_at DESC
+                 LIMIT 120
+               )",
+            params![mm, reg],
+        )
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    }
+    Ok(())
 }
 
 pub fn tier_rank_to_absolute_lp(tier: &str, rank: &str, lp: i32) -> i32 {
@@ -2550,9 +2708,65 @@ mod tests {
         assert!(list_climb_goals(&conn).expect("list empty").is_empty());
 
         let snap = serde_json::json!({ "patch": "16.1", "sampleMatches": 12 });
-        save_meta_snapshot(&conn, "16.1", "EUW1", &snap).expect("save snapshot");
+        save_meta_snapshot(&conn, "16.1.1", "EUW1", &snap).expect("save snapshot");
         let loaded_snap = load_meta_snapshot(&conn).expect("load snapshot").unwrap();
         assert_eq!(loaded_snap["sampleMatches"], 12);
+        assert!(load_meta_snapshot_for(&conn, Some("16.1.2"), Some("euw1"))
+            .expect("matching major.minor+region")
+            .is_some());
+        assert!(load_meta_snapshot_for(&conn, Some("16.2.1"), Some("EUW1"))
+            .expect("stale patch filtered")
+            .is_none());
+        assert!(load_meta_snapshot_for(&conn, Some("16.1.1"), Some("KR"))
+            .expect("other region filtered")
+            .is_none());
+
+        save_high_elo_match_samples(
+            &conn,
+            "EUW1",
+            &[(
+                "EUW1_1".to_string(),
+                "16.1".to_string(),
+                serde_json::json!({ "ok": true }),
+            )],
+        )
+        .expect("save match sample");
+        assert_eq!(
+            load_high_elo_match_samples(&conn, "16.1.2", "EUW1")
+                .expect("load match sample")
+                .len(),
+            1
+        );
+        save_high_elo_match_samples(
+            &conn,
+            "EUW1",
+            &[(
+                "EUW1_2".to_string(),
+                "16.2".to_string(),
+                serde_json::json!({ "ok": true }),
+            )],
+        )
+        .expect("prune old patch");
+        assert!(load_high_elo_match_samples(&conn, "16.1.1", "EUW1")
+            .expect("old patch pruned")
+            .is_empty());
+        // Saving an older-patch sample later must NOT wipe newer stored patch samples
+        save_high_elo_match_samples(
+            &conn,
+            "EUW1",
+            &[(
+                "EUW1_3".to_string(),
+                "16.1".to_string(),
+                serde_json::json!({ "ok": true }),
+            )],
+        )
+        .expect("save older patch does not wipe newer");
+        assert_eq!(
+            load_high_elo_match_samples(&conn, "16.2.1", "EUW1")
+                .expect("newer patch preserved")
+                .len(),
+            1
+        );
 
         let lp = LpHistoryRecord {
             timestamp: "2026-11-26T20:00:00Z".to_string(),
@@ -2580,7 +2794,7 @@ mod tests {
         let user_ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(user_ver, 6);
+        assert_eq!(user_ver, 7);
 
         let sample_detail = serde_json::json!({
             "matchId": "EUW1_9001",
@@ -3095,11 +3309,11 @@ mod tests {
         )
         .expect("seed stale baseline");
 
-        run_migrations(&conn).expect("upgrade v3 to v6");
+        run_migrations(&conn).expect("upgrade v3 to v7");
         let new_ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read new user_version");
-        assert_eq!(new_ver, 6);
+        assert_eq!(new_ver, 7);
         assert!(table_has_column(&conn, "matches_fact", "role").expect("check role col"));
         assert!(table_has_column(&conn, "match_metrics", "damage_share").expect("check dmg col"));
         let v4_role: String = conn

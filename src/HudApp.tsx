@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
 import { findChampionIdByName, findJungleChampionByName } from './data/jungleKnowledgePack';
 import { findAdcChampionByName } from './data/adcKnowledgePack';
+import { computeAdcPersonalLearningSnapshot } from './domain/adc/adcDetectors';
 import { resolveAdcBenchmark } from './domain/adc/adcBenchmarks';
 import { computeAdcAdaptiveBuild, computeAdcMacroGuidance } from './domain/adc/adcLiveEngine';
 import { generateAdcGamePlan } from './domain/adc/adcGamePlanEngine';
@@ -17,6 +18,7 @@ import {
   resolveSelfPlayer,
 } from './domain/liveCoachEngine';
 import { computePersonalLearningSnapshot } from './domain/personalLearningEngine';
+import { setActiveKnowledgePackPayload } from './domain/patchKnowledgeEngine';
 import { generateWinConditionPlan } from './domain/winConditionEngine';
 import { useInterpolatedGameTime } from './hooks/useInterpolatedGameTime';
 import {
@@ -38,6 +40,7 @@ import type {
   ActivePatchPackStatus,
   HudScalePercent,
   HudWidgetMap,
+  MacroCue,
   SqlPersonalLearningSummary,
 } from './types/coaching';
 import type { AppRuntimeState, LaneRole, LiveGameData, MatchV5Detail } from './types/riot';
@@ -102,12 +105,16 @@ export function HudApp() {
   const [hotkey, setHotkey] = useState('Alt+J');
   const [hudLocked, setHudLockedState] = useState(true);
   const [hudWidgets, setHudWidgets] = useState<HudWidgetMap>(DEFAULT_HUD_WIDGETS);
+  const hudWidgetsRef = useRef<HudWidgetMap>(hudWidgets);
+  hudWidgetsRef.current = hudWidgets;
   const [targetDivision, setTargetDivision] = useState('PLATINUM IV');
   const [patchPackStatus, setPatchPackStatus] = useState<ActivePatchPackStatus | null>(null);
   const [cachedMatches, setCachedMatches] = useState<MatchV5Detail[]>([]);
   const [sqlPersonalLearning, setSqlPersonalLearning] = useState<SqlPersonalLearningSummary | null>(
     null
   );
+  const [adcSqlPersonalLearning, setAdcSqlPersonalLearning] =
+    useState<SqlPersonalLearningSummary | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -116,7 +123,10 @@ export function HudApp() {
     const refreshPersonalAndPack = (puuid?: string | null) => {
       void getActivePatchPack()
         .then((pack) => {
-          if (active && pack) setPatchPackStatus(pack);
+          if (active && pack) {
+            setActiveKnowledgePackPayload(pack.payload);
+            setPatchPackStatus(pack);
+          }
         })
         .catch(() => {});
       void getCachedMatches(puuid ?? undefined)
@@ -124,9 +134,14 @@ export function HudApp() {
           if (active) setCachedMatches(matches);
         })
         .catch(() => {});
-      void getPersonalLearningSnapshot(puuid ?? null)
+      void getPersonalLearningSnapshot(puuid ?? null, 'JUNGLE')
         .then((snap) => {
           if (active) setSqlPersonalLearning(snap.jungleMatchCount > 0 ? snap : null);
+        })
+        .catch(() => {});
+      void getPersonalLearningSnapshot(puuid ?? null, 'BOTTOM')
+        .then((snap) => {
+          if (active) setAdcSqlPersonalLearning(snap.jungleMatchCount > 0 ? snap : null);
         })
         .catch(() => {});
     };
@@ -181,11 +196,15 @@ export function HudApp() {
         setHudLockedState(prefs.hudLocked);
       }
       if (prefs.hudWidgets) {
+        hudWidgetsRef.current = prefs.hudWidgets;
         setHudWidgets(prefs.hudWidgets);
       }
     });
     const unsubPatchPack = subscribePatchPackUpdated((pack) => {
-      if (active) setPatchPackStatus(pack);
+      if (active) {
+        setActiveKnowledgePackPayload(pack.payload);
+        setPatchPackStatus(pack);
+      }
     });
 
     return () => {
@@ -232,6 +251,17 @@ export function HudApp() {
       ),
     [cachedMatches, targetDivision, sqlPersonalLearning]
   );
+
+  const adcRoleBenchmarks = patchPackStatus?.payload.roleBenchmarks?.bottom;
+  const adcPersonalLearning = useMemo(() => {
+    const snap = computeAdcPersonalLearningSnapshot(
+      cachedMatches,
+      targetDivision,
+      adcSqlPersonalLearning,
+      adcRoleBenchmarks
+    );
+    return snap.adcMatchCount > 0 ? snap : null;
+  }, [cachedMatches, targetDivision, adcSqlPersonalLearning, adcRoleBenchmarks]);
 
   const winPlan = useMemo(() => {
     if (runtimeState.phase !== 'loading' && runtimeState.phase !== 'in_game') {
@@ -336,13 +366,77 @@ export function HudApp() {
   const macroCues = useMemo(() => {
     if (!liveGameSynced) return [];
     if (livePlayedRole === 'jungle') {
-      return computeMacroGuidance(liveGameSynced, winPlan, objectives, personalLearning);
+      return computeMacroGuidance(
+        liveGameSynced,
+        winPlan,
+        objectives,
+        personalLearning,
+        buildPlan
+      );
     }
     if (livePlayedRole === 'bottom') {
-      return computeAdcMacroGuidance(liveGameSynced, adcWinPlan, objectives, null);
+      const adcBenchmark = resolveAdcBenchmark(
+        targetDivision,
+        patchPackStatus?.payload.roleBenchmarks?.bottom
+      ).benchmark;
+      return computeAdcMacroGuidance(
+        liveGameSynced,
+        adcWinPlan,
+        objectives,
+        adcPersonalLearning ?? {
+          adcMatchCount: 0,
+          targetDivision,
+          divisionBenchmark: adcBenchmark,
+        },
+        buildPlan
+      );
     }
     return [];
-  }, [liveGameSynced, winPlan, adcWinPlan, objectives, personalLearning, livePlayedRole]);
+  }, [
+    liveGameSynced,
+    winPlan,
+    adcWinPlan,
+    objectives,
+    personalLearning,
+    adcPersonalLearning,
+    livePlayedRole,
+    targetDivision,
+    patchPackStatus,
+    buildPlan,
+  ]);
+
+  const [stickyCueState, setStickyCueState] = useState<{
+    cue: MacroCue | null;
+    sinceMs: number;
+  }>({ cue: null, sinceMs: 0 });
+
+  useEffect(() => {
+    const top = macroCues[0] ?? null;
+    const timer = window.setTimeout(() => {
+      setStickyCueState((prev) => {
+        const now = Date.now();
+        if (!top) return prev.cue === null ? prev : { cue: null, sinceMs: 0 };
+        if (!prev.cue) return { cue: top, sinceMs: now };
+        const refreshedPrev = macroCues.find((c) => c.id === prev.cue!.id) ?? null;
+        if (!refreshedPrev) return { cue: top, sinceMs: now };
+        if (top.id === prev.cue.id) {
+          if (top.title === prev.cue.title && top.detail === prev.cue.detail) return prev;
+          return { cue: top, sinceMs: prev.sinceMs };
+        }
+        const nextScore = top.score ?? 40;
+        const prevScore = refreshedPrev.score ?? 40;
+        if (nextScore >= 90 || nextScore >= prevScore + 15 || now - prev.sinceMs >= 4000) {
+          return { cue: top, sinceMs: now };
+        }
+        return prev.cue.title === refreshedPrev.title && prev.cue.detail === refreshedPrev.detail
+          ? prev
+          : { cue: refreshedPrev, sinceMs: prev.sinceMs };
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [macroCues]);
+
+  const topHudCue = macroCues.length === 0 ? null : (stickyCueState.cue ?? macroCues[0] ?? null);
 
   const targetTier = parseTargetTier(targetDivision);
   const targetCsPerMin =
@@ -356,7 +450,9 @@ export function HudApp() {
     return computeSkillOrderAdvice(
       selfLivePlayer.championName,
       runtimeState.liveGame.activePlayer.level,
-      runtimeState.liveGame.activePlayer.abilities
+      runtimeState.liveGame.activePlayer.abilities,
+      findChampionIdByName(selfLivePlayer.championName),
+      livePlayedRole === 'bottom' ? 'BOTTOM' : 'JUNGLE'
     );
   }, [runtimeState.liveGame, selfLivePlayer, livePlayedRole]);
 
@@ -379,7 +475,7 @@ export function HudApp() {
         gameTime={interpolatedTime}
         objectives={objectives}
         buildPlan={buildPlan}
-        topCue={macroCues[0] ?? null}
+        topCue={topHudCue}
         openingRoute={isJungleLive ? (winPlan?.routes[0] ?? null) : null}
         patchVersion={runtimeState.patchVersion}
         hotkey={hotkey}
@@ -398,16 +494,33 @@ export function HudApp() {
         adcWinPlan={adcWinPlan}
         smiteStatus={smiteStatus}
         onSaveWidgets={(next) => {
+          hudWidgetsRef.current = next;
           setHudWidgets(next);
-          void saveHudWidgets(next);
+          void saveHudWidgets(next).catch((err) => {
+            console.warn('Failed to persist HUD widgets:', err);
+          });
         }}
         onResetWidgets={() => {
+          hudWidgetsRef.current = DEFAULT_HUD_WIDGETS;
           setHudWidgets(DEFAULT_HUD_WIDGETS);
-          void resetHudWidgets();
+          void resetHudWidgets().catch((err) => {
+            console.warn('Failed to reset HUD widgets:', err);
+          });
         }}
         onLockHud={() => {
-          setHudLockedState(true);
-          void setHudLocked(true);
+          void (async () => {
+            try {
+              await saveHudWidgets(hudWidgetsRef.current);
+            } catch (err) {
+              console.warn('Failed to flush HUD widgets before locking:', err);
+            }
+            setHudLockedState(true);
+            try {
+              await setHudLocked(true);
+            } catch (err) {
+              console.warn('Failed to lock HUD:', err);
+            }
+          })();
         }}
         onExpand={() => void setOverlayMode('expanded')}
       />

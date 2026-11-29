@@ -224,4 +224,62 @@ describe('champSelectEngine', () => {
     expect(topKha).toBeDefined();
     expect(topKha?.reasons).toContain('Signed Patch Pack S+-tier override (99.0)');
   });
+
+  it('ignores stale High-Elo Meta Snapshot when patchVersion major.minor differs', () => {
+    const recs = recommendJunglePicks({
+      allyChampionIds: [58, 61, 145, 111],
+      enemyChampionIds: [266, 56, 517, 222, 16],
+      bannedChampionIds: [],
+      highEloMeta: { ...DEMO_HIGH_ELO_SNAPSHOT, patch: '16.22.1' },
+      patchVersion: '16.23.1',
+    });
+
+    const sampled = recs.find((r) =>
+      r.reasons.some((reason) => reason.includes('High-Elo Sample'))
+    );
+    expect(sampled).toBeUndefined();
+  });
+
+  it('disambiguates enemy jungler from flex picks and names live matchup & ally synergy reasons', () => {
+    const enemyJungler = inferEnemyJunglerId([
+      {
+        cellId: 5,
+        team: 'enemy',
+        displayName: 'Enemy 1',
+        championId: 517, // Sylas (flex mid/jg)
+        assignedPosition: 'unknown',
+        spell1Id: 0,
+        spell2Id: 0,
+        isLocalPlayer: false,
+        isPartyMember: false,
+        completed: true,
+      },
+      {
+        cellId: 6,
+        team: 'enemy',
+        displayName: 'Enemy 2',
+        championId: 64, // Lee Sin (dedicated jungler)
+        assignedPosition: 'unknown',
+        spell1Id: 0,
+        spell2Id: 0,
+        isLocalPlayer: false,
+        isPartyMember: false,
+        completed: true,
+      },
+    ]);
+    expect(enemyJungler).toBe(64);
+
+    const amumu = JUNGLE_CHAMPIONS.find((c) => c.championId === 32)!;
+    const scored = scoreChampion(amumu, {
+      allyIds: [222, 111], // Jinx (synergy)
+      enemyIds: [122, 64, 157, 51], // AD-heavy enemy team + Lee Sin
+      enemyJunglerId: 64,
+      masterySet: new Set(),
+    });
+    expect(scored.reasons.some((r) => r.includes('Favorable jungle matchup vs Lee Sin'))).toBe(
+      true
+    );
+    expect(scored.reasons.some((r) => r.includes('Strong combo synergy with Jinx'))).toBe(true);
+    expect(scored.reasons).toContain('Durable armor-scaling frontline vs AD-heavy enemies');
+  });
 });

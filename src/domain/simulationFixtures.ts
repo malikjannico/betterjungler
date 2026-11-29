@@ -379,7 +379,7 @@ export const DEMO_IN_GAME_FULL_BUILD: LiveGameData = {
           { itemID: 6672, displayName: 'Kraken Slayer', count: 1, slot: 0, price: 3100 },
           { itemID: 6610, displayName: 'Sundered Sky', count: 1, slot: 1, price: 3100 },
           { itemID: 3053, displayName: "Sterak's Gage", count: 1, slot: 2, price: 3200 },
-          { itemID: 3156, displayName: 'Maw of Malmortius', count: 1, slot: 3, price: 3100 },
+          { itemID: 6333, displayName: "Death's Dance", count: 1, slot: 3, price: 3300 },
           { itemID: 3026, displayName: 'Guardian Angel', count: 1, slot: 4, price: 3200 },
           { itemID: 3047, displayName: 'Plated Steelcaps', count: 1, slot: 5, price: 1100 },
           { itemID: 3364, displayName: 'Oracle Lens', count: 1, slot: 6, price: 0 },

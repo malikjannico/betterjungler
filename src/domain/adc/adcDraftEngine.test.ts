@@ -295,7 +295,8 @@ describe('recommendAdcPicks', () => {
         region: 'EUW',
         sampleMatches: 400,
         updatedAt: '2026-11-27T00:00:00Z',
-        champions: [{ championId: VAYNE, games: 100, wins: 62, winRate: 62, topItemIds: [] }],
+        champions: [],
+        bottomChampions: [{ championId: VAYNE, games: 100, wins: 62, winRate: 62, topItemIds: [] }],
       },
       limit: 22,
     });
@@ -391,5 +392,66 @@ describe('ADC team needs', () => {
     expect(needs.adThreats).toBe(0);
     expect(needs.apThreats).toBe(0);
     expect(needs.gaps).toEqual([]);
+  });
+
+  it('reads bottomChampions strictly for ADC blending and ignores stale-patch or Jungle-only rows', () => {
+    const samePatchWithBottom = recommendAdcPicks({
+      allyChampionIds: [NAUTILUS],
+      enemyChampionIds: [],
+      bannedChampionIds: [],
+      patchVersion: '16.23.1',
+      highEloMeta: {
+        patch: '16.23.1',
+        region: 'EUW1',
+        sampleMatches: 40,
+        updatedAt: '2026-11-29T10:00:00Z',
+        champions: [{ championId: 222, games: 20, wins: 2, winRate: 10.0, topItemIds: [] }],
+        bottomChampions: [{ championId: 222, games: 20, wins: 16, winRate: 80.0, topItemIds: [3032] }],
+      },
+      limit: 22,
+    });
+    const jinxSame = samePatchWithBottom.find((r) => r.champion.championId === JINX);
+    expect(jinxSame?.reasons.some((r) => r.includes('High-Elo Sample: 80% WR (20 games)'))).toBe(true);
+
+    const stalePatch = recommendAdcPicks({
+      allyChampionIds: [NAUTILUS],
+      enemyChampionIds: [],
+      bannedChampionIds: [],
+      patchVersion: '16.24.1',
+      highEloMeta: {
+        patch: '16.23.1',
+        region: 'EUW1',
+        sampleMatches: 40,
+        updatedAt: '2026-11-29T10:00:00Z',
+        champions: [],
+        bottomChampions: [{ championId: 222, games: 20, wins: 16, winRate: 80.0, topItemIds: [3032] }],
+      },
+      limit: 22,
+    });
+    const jinxStale = stalePatch.find((r) => r.champion.championId === JINX);
+    expect(jinxStale?.reasons.some((r) => r.includes('High-Elo Sample'))).toBe(false);
+  });
+
+  it('rewards self-peel ADCs into heavy enemy dive and shifts recommendations dynamically', () => {
+    const heavyDive = recommendAdcPicks({
+      allyChampionIds: [86, 61],
+      enemyChampionIds: [64, 89, 111], // Lee Sin + Leona + Nautilus = heavy dive
+      bannedChampionIds: [],
+      limit: 22,
+    });
+    const xayah = heavyDive.find((r) => r.champion.championId === 498);
+    expect(xayah?.reasons).toContain('Self-peel & mobility hold up into heavy enemy dive');
+
+    // Removing the dive threat drops the dive-specific reason
+    const calmerEnemy = recommendAdcPicks({
+      allyChampionIds: [86, 61],
+      enemyChampionIds: [117], // Lulu only
+      bannedChampionIds: [],
+      limit: 22,
+    });
+    const xayahNoDive = calmerEnemy.find((r) => r.champion.championId === 498);
+    expect(xayahNoDive?.reasons).not.toContain(
+      'Self-peel & mobility hold up into heavy enemy dive'
+    );
   });
 });

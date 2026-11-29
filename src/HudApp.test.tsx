@@ -203,4 +203,95 @@ describe('HudApp', () => {
     spySubPack.mockRestore();
     spyGetPack.mockRestore();
   });
+
+  it('persists dragged widget coordinates before calling setHudLocked(true) on Lock & Save', async () => {
+    let pushState: ((s: NonNullable<Awaited<ReturnType<typeof tauriBridge.getAppState>>>) => void) | undefined;
+    let pushPrefs: ((p: tauriBridge.HudPreferencesEvent) => void) | undefined;
+    const callOrder: string[] = [];
+
+    const spySubGame = vi
+      .spyOn(tauriBridge, 'subscribeGameState')
+      .mockImplementation(async (onUpdate) => {
+        pushState = onUpdate;
+        return () => {};
+      });
+    const spySubPrefs = vi
+      .spyOn(tauriBridge, 'subscribeHudPreferences')
+      .mockImplementation(async (onPrefs) => {
+        pushPrefs = onPrefs;
+        return () => {};
+      });
+    const spySaveWidgets = vi
+      .spyOn(tauriBridge, 'saveHudWidgets')
+      .mockImplementation(async (w) => {
+        callOrder.push(`save:${w.cs.xPct},${w.cs.yPct}`);
+        return w;
+      });
+    const spySetLocked = vi
+      .spyOn(tauriBridge, 'setHudLocked')
+      .mockImplementation(async (locked) => {
+        callOrder.push(`lock:${locked}`);
+      });
+
+    render(<HudApp />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      pushPrefs?.({
+        hudCorner: 'beside-minimap',
+        overlayHotkey: 'Alt+J',
+        hudOpacity: 85,
+        hudScale: 100,
+        hudMonitor: 'primary',
+        minimapSide: 'right',
+        hudLocked: false,
+      });
+      pushState?.({
+        phase: 'in_game',
+        gameflowPhase: 'InProgress',
+        canInstallUpdate: false,
+        lcuConnected: true,
+        liveClientConnected: true,
+        champSelect: null,
+        liveGame: DEMO_IN_GAME_MID,
+        summonerProfile: null,
+        patchVersion: '16.23.1',
+      });
+    });
+
+    const csWidget = screen.getByTestId('hud-widget-cs');
+    fireEvent(
+      csWidget,
+      new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 400, clientY: 100 })
+    );
+    fireEvent(
+      csWidget,
+      new MouseEvent('pointermove', { bubbles: true, button: 0, clientX: 200, clientY: 220 })
+    );
+    fireEvent(
+      csWidget,
+      new MouseEvent('pointerup', { bubbles: true, button: 0, clientX: 200, clientY: 220 })
+    );
+
+    expect(csWidget.style.left).not.toBe('82%');
+    const draggedLeft = csWidget.style.left;
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Lock & Save/i }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(callOrder.length).toBeGreaterThanOrEqual(2);
+    expect(callOrder[callOrder.length - 2]).toMatch(/^save:/);
+    expect(callOrder[callOrder.length - 1]).toBe('lock:true');
+    expect(screen.getByTestId('hud-widget-cs').style.left).toBe(draggedLeft);
+
+    spySubGame.mockRestore();
+    spySubPrefs.mockRestore();
+    spySaveWidgets.mockRestore();
+    spySetLocked.mockRestore();
+  });
 });
