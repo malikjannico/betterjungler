@@ -1,0 +1,172 @@
+[
+  {
+    "id": "valid-heading-and-nested-lists-with-4",
+    "context": {
+      "role": "jungle",
+      "champion": "Viego",
+      "durationSeconds": 1825,
+      "kpis": {
+        "csPerMin": 6.4,
+        "goldDiffAt15": -320,
+        "objectiveSharePct": 50,
+        "deathsPre14": 1
+      }
+    },
+    "response": "### 4. Macro & Vision\n> 4. Keep wards up near Dragon.\n- **4.** Contest at 50% objective setups.\n+ 4) Group mid after clearing.\n* 4. Reset down 320g (-320g) before objective spawns.\n**10)** Sweep river entrance.",
+    "valid": true
+  },
+  {
+    "id": "valid-prose-counts-and-lol-terms",
+    "context": {
+      "role": "jungle",
+      "champion": "Viego",
+      "durationSeconds": 1825,
+      "kpis": {
+        "csPerMin": 6.4
+      }
+    },
+    "response": "Here are 4 actionable bullet points:\n- Focus on 4 key takeaways and 3-4 key areas to keep 6.4 CS/min.\n- Step 4: hit level 4 (lvl 6 spike) before forcing 4th dragon or 5v5 / 4v5 fights.\n- Point 4: Tier 2 turret plates fall; Season 2026 resets demand 1st clear tempo.",
+    "valid": true
+  },
+  {
+    "id": "valid-pre14-key-in-both-rust-and-ts",
+    "context": {
+      "role": "bottom",
+      "champion": "Jinx",
+      "durationSeconds": 1680,
+      "kpis": {
+        "csPerMin": 7.8,
+        "deathsPre14": 2,
+        "damageSharePct": 28
+      }
+    },
+    "response": "- Cut the 2 deaths before 14 min to preserve your 7.8 CS/min and 28% damage share.\n- Spike safely around 14m before mid-game skirmishes.",
+    "valid": true
+  },
+  {
+    "id": "invalid-metric-with-unit-kills-wards-cs-gold-pct-min-hms",
+    "context": {
+      "role": "jungle",
+      "champion": "Viego",
+      "durationSeconds": 1825,
+      "kpis": {
+        "csPerMin": 6.4
+      }
+    },
+    "response": "- Secured 4 kills early, placed 4 wards, farmed 4 CS, built a 4k gold lead, dealt 4% damage, and ended at 4 min (4:12).",
+    "valid": false,
+    "expectedTokens": ["4 kills", "4 wards", "4 CS", "4k", "4%", "4 min", "4:12"]
+  },
+  {
+    "id": "invalid-out-of-bounds-lol-vocab-and-counts",
+    "context": {
+      "role": "jungle",
+      "champion": "Viego",
+      "durationSeconds": 1825,
+      "kpis": {
+        "csPerMin": 6.4
+      }
+    },
+    "response": "- Hit level 19 at 4:12 near Tier 4 tower in 6v5 fights, chasing 11th dragon with 27 bullet points.",
+    "valid": false,
+    "expectedTokens": ["19", "4:12", "4", "6", "11", "27"]
+  },
+  {
+    "id": "invalid-level-4-ok-but-4-12-rejected",
+    "context": {
+      "role": "jungle",
+      "champion": "Viego",
+      "durationSeconds": 1825,
+      "kpis": {
+        "csPerMin": 6.4
+      }
+    },
+    "response": "- Hit level 4 before fighting at 4:12.",
+    "valid": false,
+    "expectedTokens": ["4:12"]
+  },
+  {
+    "id": "invalid-line-leading-decimal-and-timestamp-bypasses",
+    "context": {
+      "role": "jungle",
+      "champion": "Viego",
+      "durationSeconds": 1825,
+      "kpis": {
+        "csPerMin": 6.4
+      }
+    },
+    "response": "9.2 CS/min\n**500.2** CS/min\n9.*2 CS/min\n12:30 fight",
+    "valid": false,
+    "expectedTokens": ["9.2 CS", "500.2", "9", "2 CS", "12:30"]
+  },
+  {
+    "id": "invalid-adc-wrong-role-leak",
+    "context": {
+      "role": "bottom",
+      "champion": "Jinx",
+      "durationSeconds": 1680,
+      "kpis": {
+        "csPerMin": 7.8
+      }
+    },
+    "response": "- Speed up your jungle clear and track Smite damage to maintain 7.8 CS/min.",
+    "valid": false,
+    "expectedTokens": ["wrong-role:jungle clear", "wrong-role:Smite damage"]
+  },
+  {
+    "id": "invalid-jungle-wrong-role-leak",
+    "context": {
+      "role": "jungle",
+      "champion": "Viego",
+      "durationSeconds": 1680,
+      "kpis": {
+        "csPerMin": 6.4
+      }
+    },
+    "response": "- Lean on support synergy for your level-2 wave crash after keeping 6.4 CS/min.",
+    "valid": false,
+    "expectedTokens": ["wrong-role:support synergy", "wrong-role:level-2 wave crash"]
+  },
+  {
+    "id": "invalid-list-marker-bounds-and-ambiguous-points",
+    "context": {
+      "role": "jungle",
+      "champion": "Viego",
+      "durationSeconds": 1825,
+      "kpis": {
+        "csPerMin": 6.4
+      }
+    },
+    "response": "14: you fell behind\n42. That kept vision 10 points lower despite 6.4 CS/min.",
+    "valid": false,
+    "expectedTokens": ["14", "42", "10"]
+  },
+  {
+    "id": "invalid-role-leak-after-plural-and-curly-apostrophe",
+    "context": {
+      "role": "jungle",
+      "champion": "Viego",
+      "durationSeconds": 1680,
+      "kpis": {
+        "csPerMin": 6.4
+      }
+    },
+    "response": "- Ignore Doran\u2019s Blade reset timing or level 2 wave crash with 6.4 CS/min.",
+    "valid": false,
+    "expectedTokens": ["wrong-role:Doran\u2019s Blade reset", "wrong-role:level 2 wave crash"]
+  },
+  {
+    "id": "invalid-adc-role-leak-after-plural-substring",
+    "context": {
+      "role": "bottom",
+      "champion": "Jinx",
+      "durationSeconds": 1680,
+      "kpis": {
+        "csPerMin": 7.8
+      }
+    },
+    "response": "- Enemy jungle clears quickly, so avoid trying a jungle clear yourself at 7.8 CS/min.",
+    "valid": false,
+    "expectedTokens": ["wrong-role:jungle clear"]
+  }
+]

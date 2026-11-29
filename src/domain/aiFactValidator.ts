@@ -271,15 +271,220 @@ function matchesValue(g: number, num: number, explicitSign: boolean, tol: number
   return !explicitSign && g < 0 && Math.abs(Math.abs(g) - num) <= tol;
 }
 
+function isAsciiWs(ch: string): boolean {
+  return ch === ' ' || ch === '\t';
+}
+
+function isWrapperChar(ch: string): boolean {
+  return ch === '*' || ch === '_' || ch === '`';
+}
+
+function isAsciiAlpha(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnum(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
 function stripListPrefix(line: string): string {
-  const trimmed = line.trimStart();
-  // Require whitespace or EOL after bullet punctuation so line-leading decimals (e.g. 9.2 CS/min) are never stripped.
-  return trimmed.replace(/^[*_`]*\d{1,2}[.)][*_`]*(?=\s|$)\s*/, '');
+  let s = line.replace(/^[ \t]+/, '');
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    const headingMatch = /^#{1,6}[ \t]+/.exec(s);
+    if (headingMatch) {
+      s = s.slice(headingMatch[0].length);
+      changed = true;
+    }
+    if (s.startsWith('>')) {
+      s = s.slice(1).replace(/^[ \t]+/, '');
+      changed = true;
+    }
+    if (
+      (s.startsWith('-') || s.startsWith('*') || s.startsWith('+')) &&
+      s.length >= 2 &&
+      isAsciiWs(s[1]!)
+    ) {
+      s = s.slice(2).replace(/^[ \t]+/, '');
+      changed = true;
+    }
+    if (!changed) break;
+  }
+  // Require ASCII space/tab or EOL after numbered list punctuation (1..=10, '.' or ')') so metrics like 9.2 CS/min, 14:, 42. stay protected.
+  const numMatch = /^[*_`]*(\d{1,2})[.)][*_`]*(?=[ \t]|$)[ \t]*/.exec(s);
+  if (numMatch) {
+    const markerNum = Number(numMatch[1]);
+    if (Number.isInteger(markerNum) && markerNum >= 1 && markerNum <= 10) {
+      s = s.slice(numMatch[0].length);
+    }
+  }
+  return s;
+}
+
+const COUNTING_NOUNS_UP_TO_10 = new Set([
+  'bullet',
+  'bullets',
+  'tip',
+  'tips',
+  'step',
+  'steps',
+  'takeaway',
+  'takeaways',
+  'priority',
+  'priorities',
+  'habit',
+  'habits',
+]);
+
+const COUNTING_NOUNS_UP_TO_5 = new Set([
+  'area',
+  'areas',
+]);
+
+function isExemptPlainInteger(
+  line: string,
+  numStart: number,
+  afterNum: number,
+  n: number
+): boolean {
+  if (!Number.isInteger(n) || n < 1) return false;
+  if (n <= 3) return true;
+
+  // 1. Previous ASCII word (skipping ASCII whitespace and markdown wrapper characters)
+  let p = numStart;
+  while (p > 0 && (isAsciiWs(line[p - 1]!) || isWrapperChar(line[p - 1]!))) {
+    p--;
+  }
+  const wordEnd = p;
+  while (p > 0 && isAsciiAlpha(line[p - 1]!)) {
+    p--;
+  }
+  if (p < wordEnd && (p === 0 || !isAsciiAlnum(line[p - 1]!))) {
+    const prevWord = line.slice(p, wordEnd).toLowerCase();
+    if ((prevWord === 'level' || prevWord === 'lvl') && n <= 18) return true;
+    if (prevWord === 'tier' && n <= 3) return true;
+    if (prevWord === 'season' && n >= 2000 && n <= 2099) return true;
+    if (
+      (prevWord === 'step' ||
+        prevWord === 'point' ||
+        prevWord === 'phase' ||
+        prevWord === 'priority' ||
+        prevWord === 'tip' ||
+        prevWord === 'rule') &&
+      n <= 10
+    ) {
+      return true;
+    }
+  }
+
+  // 2. Immediate suffix: NvM (1-5 v 1-5) or ordinals (4th..10th)
+  if (
+    n <= 5 &&
+    afterNum + 1 < line.length &&
+    (line[afterNum] === 'v' || line[afterNum] === 'V') &&
+    line[afterNum + 1]! >= '1' &&
+    line[afterNum + 1]! <= '5' &&
+    (afterNum + 2 === line.length || !isAsciiAlnum(line[afterNum + 2]!))
+  ) {
+    return true;
+  }
+
+  if (n <= 10 && afterNum + 2 <= line.length) {
+    const suffix = line.slice(afterNum, afterNum + 2).toLowerCase();
+    if (
+      (suffix === 'st' || suffix === 'nd' || suffix === 'rd' || suffix === 'th') &&
+      (afterNum + 2 === line.length || !isAsciiAlnum(line[afterNum + 2]!))
+    ) {
+      return true;
+    }
+  }
+
+  // 3. Next 1-2 ASCII words for unambiguous prose list counting
+  if (n <= 10) {
+    let cur = afterNum;
+    for (let wIdx = 0; wIdx < 2; wIdx++) {
+      while (cur < line.length && (isAsciiWs(line[cur]!) || isWrapperChar(line[cur]!))) {
+        cur++;
+      }
+      if (cur >= line.length) break;
+      const wStart = cur;
+      while (cur < line.length && isAsciiAlpha(line[cur]!)) {
+        cur++;
+      }
+      if (cur === wStart) break;
+      if (cur < line.length && isAsciiAlnum(line[cur]!)) break;
+      const word = line.slice(wStart, cur).toLowerCase();
+      if (COUNTING_NOUNS_UP_TO_10.has(word)) return true;
+      if (n <= 5 && COUNTING_NOUNS_UP_TO_5.has(word)) return true;
+    }
+  }
+
+  return false;
+}
+
+const ADC_FORBIDDEN_PHRASES = [
+  'smite damage',
+  'primal smite',
+  'unleashed smite',
+  'companion treats',
+  'companion treat',
+  'camp cycling',
+  'opening clear',
+  'jungle clear',
+] as const;
+
+const JUNGLE_FORBIDDEN_PHRASES = [
+  'support synergy',
+  'level-2 wave crash',
+  'level 2 wave crash',
+  "doran's blade reset",
+  'doran\u2019s blade reset',
+] as const;
+
+function findRolePhraseMatches(
+  text: string,
+  phrases: readonly string[]
+): string[] {
+  const lower = text.toLowerCase();
+  const hits: Array<{ index: number; text: string }> = [];
+  let cursor = 0;
+  while (cursor < lower.length) {
+    let bestIdx = -1;
+    let bestLen = 0;
+    for (const phrase of phrases) {
+      let pCursor = cursor;
+      while (pCursor < lower.length) {
+        const idx = lower.indexOf(phrase, pCursor);
+        if (idx === -1) break;
+        const beforeOk = idx === 0 || !isAsciiAlnum(lower[idx - 1]!);
+        const end = idx + phrase.length;
+        const afterOk = end === lower.length || !isAsciiAlnum(lower[end]!);
+        if (beforeOk && afterOk) {
+          if (bestIdx === -1 || idx < bestIdx) {
+            bestIdx = idx;
+            bestLen = phrase.length;
+          }
+          break;
+        }
+        pCursor = idx + 1;
+      }
+    }
+    if (bestIdx === -1) break;
+    hits.push({ index: bestIdx, text: text.slice(bestIdx, bestIdx + bestLen) });
+    cursor = bestIdx + bestLen;
+  }
+  return hits.map((h) => h.text);
 }
 
 /**
  * Verifies every numeric metric, gold delta, percentage, or timestamp cited by an AI coaching
- * response is grounded in the supplied telemetry JSON context (or safe 1..3 plain prose counts).
+ * response is grounded in the supplied telemetry JSON context (or safe non-metric LoL prose).
  */
 export function validateGroundedAiResponse(
   contextJson: string,
@@ -312,19 +517,21 @@ export function validateGroundedAiResponse(
   }
 
   const ungrounded: string[] = [];
+  const seenUngrounded = new Set<string>();
+  const pushUngrounded = (tok: string) => {
+    if (!seenUngrounded.has(tok)) {
+      seenUngrounded.add(tok);
+      ungrounded.push(tok);
+    }
+  };
+
   if (parsedContextRole === 'bottom' || parsedContextRole === 'bot' || parsedContextRole === 'adc') {
-    const jungleLeakMatch =
-      /\b(smite damage|primal smite|unleashed smite|companion treats?|camp cycling|opening clear|jungle clear)\b/i.exec(
-        responseText
-      );
-    if (jungleLeakMatch) {
-      ungrounded.push(`wrong-role:${jungleLeakMatch[0]}`);
+    for (const m of findRolePhraseMatches(responseText, ADC_FORBIDDEN_PHRASES)) {
+      pushUngrounded(`wrong-role:${m}`);
     }
   } else if (parsedContextRole === 'jungle') {
-    const adcLeakMatch =
-      /\b(support synergy|level-2 wave crash|doran's blade reset)\b/i.exec(responseText);
-    if (adcLeakMatch) {
-      ungrounded.push(`wrong-role:${adcLeakMatch[0]}`);
+    for (const m of findRolePhraseMatches(responseText, JUNGLE_FORBIDDEN_PHRASES)) {
+      pushUngrounded(`wrong-role:${m}`);
     }
   }
   for (const line of responseText.split(/\r?\n/)) {
@@ -345,7 +552,7 @@ export function validateGroundedAiResponse(
         unitKind === 'none'
       ) {
         const n = Number(token);
-        if (Number.isInteger(n) && n >= 1 && n <= 3) {
+        if (isExemptPlainInteger(body, match.index, afterNum, n)) {
           continue;
         }
       }
@@ -433,7 +640,7 @@ export function validateGroundedAiResponse(
       }
 
       if (!ok) {
-        ungrounded.push(`${token}${unitLabel}`);
+        pushUngrounded(`${token}${unitLabel}`);
       }
     }
   }

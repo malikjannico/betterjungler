@@ -18,6 +18,7 @@ function buildMatchCacheKey(
 ): string {
   const report = analyzePostGameMatch(match, targetDivision);
   const ctx = JSON.stringify({
+    role: 'jungle',
     champion: report.championName,
     enemyJungler: report.enemyJunglerName,
     duration: formatClock(report.durationSeconds),

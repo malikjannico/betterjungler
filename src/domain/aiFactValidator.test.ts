@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import sharedCases from '../data/aiFactValidatorCases.json';
 import { synthesizeDemoPostGameDebrief } from './aiCoachFallback';
 import { validateGroundedAiResponse } from './aiFactValidator';
 import { DEMO_POST_GAME_MATCHES } from './postGameFixtures';
@@ -119,5 +120,16 @@ describe('aiFactValidator', () => {
     const fallbackText = synthesizeDemoPostGameDebrief(report);
     const check = validateGroundedAiResponse(context, fallbackText);
     expect(check).toEqual({ valid: true, ungroundedTokens: [] });
+  });
+
+  it('passes shared cross-language validator corpus (matching Rust parity)', () => {
+    for (const tc of sharedCases) {
+      const ctx = JSON.stringify(tc.context);
+      const res = validateGroundedAiResponse(ctx, tc.response);
+      expect(res.valid, `case ${tc.id}: ${JSON.stringify(res)}`).toBe(tc.valid);
+      if (!tc.valid && 'expectedTokens' in tc && Array.isArray(tc.expectedTokens)) {
+        expect(res.ungroundedTokens, `case ${tc.id} tokens`).toEqual(tc.expectedTokens);
+      }
+    }
   });
 });

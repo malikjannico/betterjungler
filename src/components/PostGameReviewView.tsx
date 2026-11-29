@@ -345,6 +345,7 @@ export function PostGameReviewView({
   const aiContextJson = useMemo(() => {
     if (selectedKind === 'jungle' && report && report.isJungle) {
       return JSON.stringify({
+        role: 'jungle',
         champion: report.championName,
         enemyJungler: report.enemyJunglerName,
         duration: formatClock(report.durationSeconds),

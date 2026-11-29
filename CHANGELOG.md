@@ -2,6 +2,13 @@
 
 All notable changes to **BetterJungler** are documented in this file.
 
+## [2.4.1] - 2026-11-29
+
+### Fixed
+- **AI Coach Debrief & Win-Con Fact Validator False Positives (`ai_coach.rs`, `aiFactValidator.ts`)**: Fixed the `"invented or ungrounded figures: 4"` rejection by stripping markdown headings (`### 4.`), blockquotes (`> 4.`), unordered-bullet prefixes (`- **4.**`, `+ 4)`), and 1–10 numbered list markers cleanly without disturbing metrics (`9.2 CS/min`, `-320g`, `14:`, `42.`), while exempting non-metric League vocabulary (`level 1–18`, `tier 1–3`, `Season 2000–2099`, `1v1`–`5v5`, ordinals `1st`–`10th`, and unambiguous prose list counts such as `"3–4 bullet points"`).
+- **Rust / TypeScript Validator Parity & Empty Provider Guards**: Synced `pre\d{1,2}` minute extraction (`deathsPre14`), exact `Math.round` / Euclidean division parity, wrong-role phrase matching (`jungle clear`, `level 2 wave crash`, curly-apostrophe `Doran’s Blade reset`), deduplicated error tokens against a shared cross-language test corpus (`aiFactValidatorCases.json`), and rejected empty/whitespace AI provider responses instead of passing placeholder text.
+- **Role/Mode-Aware Prompts & Automatic Self-Correction Retry**: Replaced the hardcoded jungle post-game prompt with 4 role- and mode-specific system prompts (Jungle vs ADC, Post-Game Debrief vs Win-Con Brief, with explicit `role: 'jungle'` added to Jungle contexts) and added a single grounded self-correction retry validated strictly against the original telemetry JSON.
+
 ## [2.4.0] - 2026-11-29
 
 ### Added

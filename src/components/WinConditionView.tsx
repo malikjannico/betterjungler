@@ -427,6 +427,7 @@ export function WinConditionView({
     }
     if (!plan) return '';
     return JSON.stringify({
+      role: 'jungle',
       championName: formatChampionName(championName),
       mapSide,
       strongSide: plan.strongSide,

@@ -94,12 +94,41 @@ fn is_time_sec_key(key_lower: &str) -> bool {
     key_lower.contains("sec") || key_lower.contains("duration") || key_lower.contains("spawn")
 }
 
+fn js_round(x: f64) -> f64 {
+    let f = x.floor();
+    if x - f >= 0.5 {
+        f + 1.0
+    } else {
+        f
+    }
+}
+
+fn js_round_i64(x: f64) -> i64 {
+    js_round(x) as i64
+}
+
 fn extract_key_minutes(key_lower: &str, facts: &mut GroundedFacts) {
     let bytes = key_lower.as_bytes();
     let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes[i] == b'a' && bytes[i + 1] == b't' && bytes[i + 2].is_ascii_digit() {
-            let start = i + 2;
+    while i < bytes.len() {
+        let prefix_len = if i + 2 < bytes.len()
+            && bytes[i] == b'a'
+            && bytes[i + 1] == b't'
+            && bytes[i + 2].is_ascii_digit()
+        {
+            2
+        } else if i + 3 < bytes.len()
+            && bytes[i] == b'p'
+            && bytes[i + 1] == b'r'
+            && bytes[i + 2] == b'e'
+            && bytes[i + 3].is_ascii_digit()
+        {
+            3
+        } else {
+            0
+        };
+        if prefix_len > 0 {
+            let start = i + prefix_len;
             let mut end = start;
             while end < bytes.len() && bytes[end].is_ascii_digit() && end - start < 2 {
                 end += 1;
@@ -234,8 +263,8 @@ fn collect_numbers_from_str(text: &str, key_lower: &str, facts: &mut GroundedFac
                     facts.exact_tokens.insert(total.to_string());
                     facts.all_floats.push(total as f64);
                     facts.time_sec.insert(total);
-                    facts.time_min.insert(total / 60);
-                    facts.time_min.insert((total as f64 / 60.0).round() as i64);
+                    facts.time_min.insert(total.div_euclid(60));
+                    facts.time_min.insert(js_round_i64(total as f64 / 60.0));
                 }
             } else {
                 let unsigned = cleaned.trim_start_matches('+');
@@ -262,12 +291,12 @@ fn collect_numbers_from_str(text: &str, key_lower: &str, facts: &mut GroundedFac
                         facts.ward_floats.push(val);
                     }
                     if unit_kind == UnitKind::Minutes {
-                        facts.time_min.insert(val.round() as i64);
+                        facts.time_min.insert(js_round_i64(val));
                     }
                     if unit_kind == UnitKind::Seconds {
-                        let sec = val.round() as i64;
+                        let sec = js_round_i64(val);
                         facts.time_sec.insert(sec);
-                        facts.time_min.insert(sec / 60);
+                        facts.time_min.insert(sec.div_euclid(60));
                     }
                 }
             }
@@ -300,8 +329,8 @@ fn collect_json_grounded_tokens(val: &Value, key_lower: &str, facts: &mut Ground
                 }
                 if is_time_sec_key(key_lower) {
                     facts.time_sec.insert(i);
-                    facts.time_min.insert(i / 60);
-                    facts.time_min.insert((i as f64 / 60.0).round() as i64);
+                    facts.time_min.insert(i.div_euclid(60));
+                    facts.time_min.insert(js_round_i64(i as f64 / 60.0));
                     if i >= 60 {
                         facts
                             .exact_tokens
@@ -377,11 +406,48 @@ fn matches_value(g: f64, f: f64, explicit_sign: bool, tol: f64) -> bool {
     !explicit_sign && g < 0.0 && (g.abs() - f).abs() <= tol
 }
 
+fn trim_start_ascii_ws(s: &str) -> &str {
+    s.trim_start_matches([' ', '\t'])
+}
+
+fn is_wrapper_byte(b: u8) -> bool {
+    matches!(b, b'*' | b'_' | b'`')
+}
+
 fn strip_list_prefix(line: &str) -> &str {
-    let trimmed = line.trim_start();
-    let bytes = trimmed.as_bytes();
+    let mut s = trim_start_ascii_ws(line);
+    for _ in 0..4 {
+        let mut changed = false;
+        // Strip markdown heading markers `#{1,6} `
+        let b = s.as_bytes();
+        let mut h = 0;
+        while h < b.len() && h < 6 && b[h] == b'#' {
+            h += 1;
+        }
+        if h > 0 && h < b.len() && matches!(b[h], b' ' | b'\t') {
+            s = trim_start_ascii_ws(&s[h..]);
+            changed = true;
+        }
+        // Strip blockquote `> `
+        if let Some(rest) = s.strip_prefix('>') {
+            s = trim_start_ascii_ws(rest);
+            changed = true;
+        }
+        // Strip unordered bullet `- `, `* `, `+ ` ONLY when followed by ASCII space/tab (never `-320g` or `*10.*`)
+        let b = s.as_bytes();
+        if b.len() >= 2 && matches!(b[0], b'-' | b'*' | b'+') && matches!(b[1], b' ' | b'\t') {
+            s = trim_start_ascii_ws(&s[2..]);
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // Strip at most ONE numbered list marker (1..=10 with '.' or ')'): [*_`]*\d{1,2}[.)][*_`]*(?=[ \t]|$)
+    let bytes = s.as_bytes();
     let mut i = 0;
-    while i < bytes.len() && matches!(bytes[i], b'*' | b'_' | b'`') {
+    while i < bytes.len() && is_wrapper_byte(bytes[i]) {
         i += 1;
     }
     let digit_start = i;
@@ -389,31 +455,239 @@ fn strip_list_prefix(line: &str) -> &str {
         i += 1;
     }
     if i == digit_start || i >= bytes.len() || !matches!(bytes[i], b'.' | b')') {
-        return trimmed;
+        return s;
+    }
+    let marker_num = std::str::from_utf8(&bytes[digit_start..i])
+        .ok()
+        .and_then(|d| d.parse::<u8>().ok())
+        .unwrap_or(0);
+    if !(1..=10).contains(&marker_num) {
+        return s;
     }
     i += 1;
-    while i < bytes.len() && matches!(bytes[i], b'*' | b'_' | b'`') {
+    while i < bytes.len() && is_wrapper_byte(bytes[i]) {
         i += 1;
     }
-    if i == bytes.len() || bytes[i].is_ascii_whitespace() {
-        trimmed[i..].trim_start()
+    if i == bytes.len() || matches!(bytes[i], b' ' | b'\t') {
+        trim_start_ascii_ws(&s[i..])
     } else {
-        trimmed
+        s
     }
+}
+
+fn is_counting_noun_up_to_10(lower: &str) -> bool {
+    matches!(
+        lower,
+        "bullet"
+            | "bullets"
+            | "tip"
+            | "tips"
+            | "step"
+            | "steps"
+            | "takeaway"
+            | "takeaways"
+            | "priority"
+            | "priorities"
+            | "habit"
+            | "habits"
+    )
+}
+
+fn is_counting_noun_up_to_5(lower: &str) -> bool {
+    matches!(lower, "area" | "areas")
+}
+
+fn is_exempt_plain_integer(bytes: &[u8], num_start: usize, after_num: usize, n: i64) -> bool {
+    if n < 1 {
+        return false;
+    }
+    if n <= 3 {
+        return true;
+    }
+
+    // 1. Previous ASCII word (skipping ASCII spaces/tabs and markdown wrappers)
+    let mut p = num_start;
+    while p > 0 && (matches!(bytes[p - 1], b' ' | b'\t') || is_wrapper_byte(bytes[p - 1])) {
+        p -= 1;
+    }
+    let word_end = p;
+    while p > 0 && bytes[p - 1].is_ascii_alphabetic() {
+        p -= 1;
+    }
+    if p < word_end && (p == 0 || !bytes[p - 1].is_ascii_alphanumeric()) {
+        if let Ok(raw_word) = std::str::from_utf8(&bytes[p..word_end]) {
+            let prev = raw_word.to_ascii_lowercase();
+            if (prev == "level" || prev == "lvl") && n <= 18 {
+                return true;
+            }
+            if prev == "tier" && n <= 3 {
+                return true;
+            }
+            if prev == "season" && (2000..=2099).contains(&n) {
+                return true;
+            }
+            if matches!(
+                prev.as_str(),
+                "step" | "point" | "phase" | "priority" | "tip" | "rule"
+            ) && n <= 10
+            {
+                return true;
+            }
+        }
+    }
+
+    // 2. Immediate suffix: NvM (1-5 v 1-5) or ordinals (4th..10th)
+    if n <= 5
+        && after_num + 1 < bytes.len()
+        && matches!(bytes[after_num], b'v' | b'V')
+        && (b'1'..=b'5').contains(&bytes[after_num + 1])
+        && (after_num + 2 == bytes.len() || !bytes[after_num + 2].is_ascii_alphanumeric())
+    {
+        return true;
+    }
+
+    if n <= 10 && after_num + 2 <= bytes.len() {
+        if let Ok(raw_suf) = std::str::from_utf8(&bytes[after_num..after_num + 2]) {
+            let suf = raw_suf.to_ascii_lowercase();
+            if matches!(suf.as_str(), "st" | "nd" | "rd" | "th")
+                && (after_num + 2 == bytes.len() || !bytes[after_num + 2].is_ascii_alphanumeric())
+            {
+                return true;
+            }
+        }
+    }
+
+    // 3. Next 1-2 ASCII words for unambiguous prose list counting
+    if n <= 10 {
+        let mut cur = after_num;
+        for _ in 0..2 {
+            while cur < bytes.len()
+                && (matches!(bytes[cur], b' ' | b'\t') || is_wrapper_byte(bytes[cur]))
+            {
+                cur += 1;
+            }
+            if cur >= bytes.len() {
+                break;
+            }
+            let w_start = cur;
+            while cur < bytes.len() && bytes[cur].is_ascii_alphabetic() {
+                cur += 1;
+            }
+            if cur == w_start {
+                break;
+            }
+            if cur < bytes.len() && bytes[cur].is_ascii_alphanumeric() {
+                break;
+            }
+            if let Ok(raw_word) = std::str::from_utf8(&bytes[w_start..cur]) {
+                let lower = raw_word.to_ascii_lowercase();
+                if is_counting_noun_up_to_10(&lower) || (n <= 5 && is_counting_noun_up_to_5(&lower))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
+const ADC_FORBIDDEN_PHRASES: &[&str] = &[
+    "smite damage",
+    "primal smite",
+    "unleashed smite",
+    "companion treats",
+    "companion treat",
+    "camp cycling",
+    "opening clear",
+    "jungle clear",
+];
+
+const JUNGLE_FORBIDDEN_PHRASES: &[&str] = &[
+    "support synergy",
+    "level-2 wave crash",
+    "level 2 wave crash",
+    "doran's blade reset",
+    "doran\u{2019}s blade reset",
+];
+
+fn find_role_phrase_matches(text: &str, phrases: &[&str]) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut hits = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < lower.len() {
+        let mut best: Option<(usize, usize)> = None;
+        for &phrase in phrases {
+            let mut p_cursor = cursor;
+            while p_cursor < lower.len() {
+                let Some(rel) = lower[p_cursor..].find(phrase) else {
+                    break;
+                };
+                let idx = p_cursor + rel;
+                let end = idx + phrase.len();
+                let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+                let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+                if before_ok && after_ok {
+                    if best.is_none_or(|(best_idx, _)| idx < best_idx) {
+                        best = Some((idx, phrase.len()));
+                    }
+                    break;
+                }
+                let mut next = idx + 1;
+                while next < lower.len() && !lower.is_char_boundary(next) {
+                    next += 1;
+                }
+                p_cursor = next;
+            }
+        }
+        let Some((best_idx, best_len)) = best else {
+            break;
+        };
+        if let Some(slice) = text.get(best_idx..best_idx + best_len) {
+            hits.push(slice.to_string());
+        }
+        cursor = best_idx + best_len;
+    }
+    hits
 }
 
 /// Validates that an LLM response does not hallucinate metrics, timestamps,
 /// percentages, or gold deltas absent from the grounded JSON telemetry context.
 pub fn validate_grounded_ai_response(context: &str, response: &str) -> Result<(), Vec<String>> {
     let mut facts = GroundedFacts::default();
+    let mut parsed_context_role: Option<String> = None;
     if let Ok(parsed) = serde_json::from_str::<Value>(context) {
         facts.structured_json = true;
         collect_json_grounded_tokens(&parsed, "", &mut facts);
+        if let Some(role) = parsed.get("role").and_then(|v| v.as_str()) {
+            parsed_context_role = Some(role.trim().to_ascii_lowercase());
+        }
     } else {
         collect_numbers_from_str(context, "", &mut facts);
     }
 
     let mut ungrounded = Vec::new();
+    let mut seen_ungrounded = HashSet::new();
+    let mut push_ungrounded = |tok: String| {
+        if seen_ungrounded.insert(tok.clone()) {
+            ungrounded.push(tok);
+        }
+    };
+
+    if matches!(
+        parsed_context_role.as_deref(),
+        Some("bottom" | "bot" | "adc")
+    ) {
+        for m in find_role_phrase_matches(response, ADC_FORBIDDEN_PHRASES) {
+            push_ungrounded(format!("wrong-role:{m}"));
+        }
+    } else if matches!(parsed_context_role.as_deref(), Some("jungle")) {
+        for m in find_role_phrase_matches(response, JUNGLE_FORBIDDEN_PHRASES) {
+            push_ungrounded(format!("wrong-role:{m}"));
+        }
+    }
+
     for line in response.lines() {
         let stripped = strip_list_prefix(line);
         let normalized_line = normalize_comma_thousands(stripped);
@@ -441,7 +715,8 @@ pub fn validate_grounded_ai_response(context: &str, response: &str) -> Result<()
                 if token.is_empty() {
                     continue;
                 }
-                let (unit_kind, unit_label) = classify_unit_at(bytes, start + token.len());
+                let after_num = start + token.len();
+                let (unit_kind, unit_label) = classify_unit_at(bytes, after_num);
                 if !token.contains(':')
                     && !token.contains('.')
                     && !token.starts_with('+')
@@ -449,7 +724,7 @@ pub fn validate_grounded_ai_response(context: &str, response: &str) -> Result<()
                     && unit_kind == UnitKind::None
                 {
                     if let Ok(n) = token.parse::<i64>() {
-                        if (1..=3).contains(&n) {
+                        if is_exempt_plain_integer(bytes, start, after_num, n) {
                             continue;
                         }
                     }
@@ -493,7 +768,7 @@ pub fn validate_grounded_ai_response(context: &str, response: &str) -> Result<()
                             } else {
                                 pool.iter().any(|&g| {
                                     g.abs() >= 500.0
-                                        && (g.abs() / 1000.0).round() == f.abs()
+                                        && js_round(g.abs() / 1000.0) == f.abs()
                                         && (if explicit_sign {
                                             same_sign_or_zero(g, scaled)
                                         } else {
@@ -522,8 +797,8 @@ pub fn validate_grounded_ai_response(context: &str, response: &str) -> Result<()
                                     .any(|&g| matches_value(g, f, explicit_sign, 0.05))
                             } else {
                                 pool.iter().any(|&g| {
-                                    (g.round() == f
-                                        || (!explicit_sign && g < 0.0 && g.abs().round() == f))
+                                    (js_round(g) == f
+                                        || (!explicit_sign && g < 0.0 && js_round(g.abs()) == f))
                                         && if explicit_sign {
                                             same_sign_or_zero(g, f)
                                         } else {
@@ -534,8 +809,8 @@ pub fn validate_grounded_ai_response(context: &str, response: &str) -> Result<()
                         }
                         UnitKind::Minutes => {
                             if !explicit_sign
-                                && (f - f.round()).abs() <= 0.05
-                                && facts.time_min.contains(&(f.round() as i64))
+                                && (f - js_round(f)).abs() <= 0.05
+                                && facts.time_min.contains(&js_round_i64(f))
                             {
                                 true
                             } else if !facts.structured_json {
@@ -548,9 +823,9 @@ pub fn validate_grounded_ai_response(context: &str, response: &str) -> Result<()
                             }
                         }
                         UnitKind::Seconds => {
-                            let sec = f.round() as i64;
+                            let sec = js_round_i64(f);
                             if !explicit_sign
-                                && (f - f.round()).abs() <= 0.05
+                                && (f - js_round(f)).abs() <= 0.05
                                 && (facts.time_sec.contains(&sec)
                                     || sec
                                         .checked_sub(1)
@@ -615,7 +890,7 @@ pub fn validate_grounded_ai_response(context: &str, response: &str) -> Result<()
                 };
 
                 if !is_grounded {
-                    ungrounded.push(format!("{token}{unit_label}"));
+                    push_ungrounded(format!("{token}{unit_label}"));
                 }
             } else {
                 i += 1;
@@ -881,7 +1156,13 @@ async fn call_ai_provider(
                         .map_err(|e| AppError::AiCoach(e.to_string()))?;
                     let text = body["candidates"][0]["content"]["parts"][0]["text"]
                         .as_str()
-                        .unwrap_or("No coaching response generated.")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            AppError::AiCoach(
+                                "Gemini returned an empty coaching response.".to_string(),
+                            )
+                        })?
                         .to_string();
                     return Ok((model, text));
                 }
@@ -946,7 +1227,13 @@ async fn call_ai_provider(
                         .map_err(|e| AppError::AiCoach(e.to_string()))?;
                     let text = body["choices"][0]["message"]["content"]
                         .as_str()
-                        .unwrap_or("No coaching response generated.")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            AppError::AiCoach(
+                                "OpenAI returned an empty coaching response.".to_string(),
+                            )
+                        })?
                         .to_string();
                     return Ok((model, text));
                 }
@@ -1012,7 +1299,11 @@ async fn call_ai_provider(
                 .map_err(|e| AppError::AiCoach(e.to_string()))?;
             let text = body["response"]
                 .as_str()
-                .unwrap_or("No coaching response generated.")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::AiCoach("Ollama returned an empty coaching response.".to_string())
+                })?
                 .to_string();
             Ok((model, text))
         }
@@ -1022,25 +1313,81 @@ async fn call_ai_provider(
     }
 }
 
+pub fn build_debrief_system_prompt(context: &str) -> &'static str {
+    let parsed = serde_json::from_str::<Value>(context).ok();
+    let is_adc = parsed
+        .as_ref()
+        .and_then(|v| v.get("role"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|r| {
+            matches!(
+                r.trim().to_ascii_lowercase().as_str(),
+                "bottom" | "bot" | "adc"
+            )
+        });
+    let is_post_game = parsed
+        .as_ref()
+        .is_some_and(|v| v.get("kpis").is_some_and(|k| !k.is_null()));
+
+    match (is_adc, is_post_game) {
+        (true, true) => {
+            "You are a concise, constructive League of Legends ADC (bot lane) coach reviewing a completed match. Give 3 or 4 actionable '-' bullet points covering laning CS/min, positioning/deaths, damage share, and mid-game transitions. Format as plain '-' bullets with NO headings, NO numbered lists, and NO intro/outro counts. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context. Never invent or estimate levels, timers, benchmarks, statistics, or summoner names, and NEVER mention jungle concepts such as Smite, camp cycling, opening clear, or jungle clear; give qualitative advice without extra numbers."
+        }
+        (true, false) => {
+            "You are a concise, constructive League of Legends ADC (bot lane) coach briefing the player before or during a match. Give 3 or 4 actionable '-' bullet points covering the 2v2 lane plan, support synergy, threat windows, and teamfight positioning. Format as plain '-' bullets with NO headings, NO numbered lists, and NO intro/outro counts. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context. Never invent or estimate levels, timers, benchmarks, statistics, or summoner names, and NEVER mention jungle concepts such as Smite, camp cycling, opening clear, or jungle clear; give qualitative advice without extra numbers."
+        }
+        (false, true) => {
+            "You are a concise, constructive League of Legends jungle coach reviewing a completed match. Give 3 or 4 actionable '-' bullet points covering pathing, objectives, vision, and macro. Format as plain '-' bullets with NO headings, NO numbered lists, and NO intro/outro counts. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context. Never invent or estimate levels, timers, benchmarks, statistics, or summoner names; give qualitative advice without extra numbers."
+        }
+        (false, false) => {
+            "You are a concise, constructive League of Legends jungle coach briefing the player before or during a match. Give 3 or 4 actionable '-' bullet points covering first clear tempo, strong-side ganks, objective setup, and vision. Format as plain '-' bullets with NO headings, NO numbered lists, and NO intro/outro counts. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context. Never invent or estimate levels, timers, benchmarks, statistics, or summoner names; give qualitative advice without extra numbers."
+        }
+    }
+}
+
+async fn generate_ai_debrief_with_runner<F, Fut>(context: &str, mut runner: F) -> AppResult<String>
+where
+    F: FnMut(String, String) -> Fut,
+    Fut: std::future::Future<Output = AppResult<String>>,
+{
+    let system_prompt = build_debrief_system_prompt(context).to_string();
+    let first_reply = runner(system_prompt.clone(), context.to_string()).await?;
+
+    let Err(first_ungrounded) = validate_grounded_ai_response(context, &first_reply) else {
+        return Ok(first_reply);
+    };
+
+    let repair_prompt = format!(
+        "Original telemetry JSON:\n{context}\n\nYour previous draft:\n{first_reply}\n\nYour previous draft was rejected because it included ungrounded numbers or wrong-role terms: {}.\nRewrite the coaching response as 3 or 4 plain '-' bullet points using ONLY numbers/timestamps/percentages present in the original telemetry JSON above, or replace rejected figures with qualitative guidance. Do not add headings, numbered lists, or any new numbers.",
+        first_ungrounded.join(", ")
+    );
+
+    let second_reply = runner(system_prompt, repair_prompt).await?;
+    if let Err(second_ungrounded) = validate_grounded_ai_response(context, &second_reply) {
+        return Err(AppError::AiCoach(format!(
+            "AI Coach response rejected by numeric fact validator after self-correction — invented or ungrounded figures: {}",
+            second_ungrounded.join(", ")
+        )));
+    }
+
+    Ok(second_reply)
+}
+
 pub async fn generate_ai_debrief(
     client: &Client,
     config: &AiCoachConfig,
     api_key: Option<String>,
     context: &str,
 ) -> AppResult<String> {
-    let system_prompt = "You are a concise, constructive League of Legends jungle coach. Give 3-4 actionable bullet points focusing on pathing, objectives, vision, and macro. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context. Never invent or estimate unprovided statistics or summoner names.";
-
-    let (_model, raw_text) =
-        call_ai_provider(client, config, api_key, system_prompt, context, None).await?;
-
-    if let Err(ungrounded) = validate_grounded_ai_response(context, &raw_text) {
-        return Err(AppError::AiCoach(format!(
-            "AI Coach response rejected by numeric fact validator — invented or ungrounded figures: {}",
-            ungrounded.join(", ")
-        )));
-    }
-
-    Ok(raw_text)
+    generate_ai_debrief_with_runner(context, |sys_prompt, user_prompt| {
+        let key = api_key.clone();
+        async move {
+            let (_model, raw_text) =
+                call_ai_provider(client, config, key, &sys_prompt, &user_prompt, None).await?;
+            Ok(raw_text)
+        }
+    })
+    .await
 }
 
 pub async fn test_ai_connection(
@@ -1279,5 +1626,99 @@ __4.__ Past S14 / patch16.23, 1:02:15 (total 1,234,567) keeps vision near 3.2.";
         assert!(!not_found.retryable);
         assert!(not_found.message.contains("HTTP 404"));
         assert!(not_found.message.contains("preset"));
+    }
+
+    #[test]
+    fn passes_shared_cross_language_validator_corpus() {
+        let raw = include_str!("../../src/data/aiFactValidatorCases.json");
+        let cases: Vec<Value> = serde_json::from_str(raw).expect("valid validator corpus JSON");
+        for tc in cases {
+            let id = tc["id"].as_str().unwrap_or("unknown");
+            let ctx = tc["context"].to_string();
+            let response = tc["response"].as_str().expect("response string");
+            let expected_valid = tc["valid"].as_bool().expect("valid bool");
+            let actual = validate_grounded_ai_response(&ctx, response);
+            assert_eq!(actual.is_ok(), expected_valid, "case {id}: {actual:?}");
+            if !expected_valid {
+                if let Some(expected_tokens) = tc.get("expectedTokens").and_then(|v| v.as_array()) {
+                    let expected_vec: Vec<String> = expected_tokens
+                        .iter()
+                        .map(|v| v.as_str().expect("token string").to_string())
+                        .collect();
+                    assert_eq!(actual.unwrap_err(), expected_vec, "case {id} tokens");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selects_role_and_mode_specific_debrief_system_prompts() {
+        let jg_post = build_debrief_system_prompt(r#"{"role":"jungle","kpis":{"csPerMin":6.4}}"#);
+        assert!(jg_post.contains("jungle coach reviewing a completed match"));
+
+        let adc_post = build_debrief_system_prompt(r#"{"role":"bottom","kpis":{"csPerMin":7.5}}"#);
+        assert!(adc_post.contains("ADC (bot lane) coach reviewing a completed match"));
+        assert!(adc_post.contains("NEVER mention jungle concepts"));
+
+        let jg_wincon =
+            build_debrief_system_prompt(r#"{"role":"jungle","primaryWinCondition":"Scale"}"#);
+        assert!(jg_wincon.contains("jungle coach briefing"));
+
+        let adc_wincon =
+            build_debrief_system_prompt(r#"{"role":"adc","primaryWinCondition":"Lv2 all-in"}"#);
+        assert!(adc_wincon.contains("ADC (bot lane) coach briefing"));
+        assert!(adc_wincon.contains("NEVER mention jungle concepts"));
+    }
+
+    #[tokio::test]
+    async fn self_correction_retry_recovers_valid_reply_and_fails_closed_when_still_ungrounded() {
+        let ctx = r#"{"role":"jungle","kpis":{"csPerMin":6.4}}"#;
+
+        // 1. Valid on first attempt -> single call only
+        let mut calls_ok = 0usize;
+        let ok_res = generate_ai_debrief_with_runner(ctx, |_, _| {
+            calls_ok += 1;
+            async { Ok("- Maintain your 6.4 CS/min mid-game.".to_string()) }
+        })
+        .await
+        .expect("grounded first reply should succeed");
+        assert_eq!(calls_ok, 1);
+        assert!(ok_res.contains("6.4 CS/min"));
+
+        // 2. Ungrounded first attempt (12 kills) -> exactly 1 repair call -> succeeds
+        let mut calls_repair = 0usize;
+        let mut saw_repair_context = false;
+        let repaired = generate_ai_debrief_with_runner(ctx, |_, user_prompt| {
+            calls_repair += 1;
+            let current = calls_repair;
+            if current == 2 && user_prompt.contains("12 kills") {
+                saw_repair_context = true;
+            }
+            async move {
+                if current == 1 {
+                    Ok("- Secured 12 kills with 6.4 CS/min.".to_string())
+                } else {
+                    Ok("- Keep hitting 6.4 CS/min into objectives.".to_string())
+                }
+            }
+        })
+        .await
+        .expect("repaired reply should succeed");
+        assert_eq!(calls_repair, 2);
+        assert!(saw_repair_context);
+        assert!(repaired.contains("6.4 CS/min"));
+
+        // 3. Second attempt still cites draft number -> must fail closed (draft never grounds itself)
+        let mut calls_fail = 0usize;
+        let err = generate_ai_debrief_with_runner(ctx, |_, _| {
+            calls_fail += 1;
+            async { Ok("- Secured 12 kills with 6.4 CS/min.".to_string()) }
+        })
+        .await
+        .expect_err("double ungrounded reply must fail closed");
+        assert_eq!(calls_fail, 2);
+        let msg = err.to_string();
+        assert!(msg.contains("after self-correction"));
+        assert!(msg.contains("12 kills"));
     }
 }
