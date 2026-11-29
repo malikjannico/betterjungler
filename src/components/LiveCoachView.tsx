@@ -112,15 +112,17 @@ export function LiveCoachView({
 
   if (!liveData) {
     return (
-      <EmptyState
-        icon={Activity}
-        title={phase === 'loading' ? 'Match loading · coach starts at 0:00' : 'Live In-Game Coach'}
-        description={
-          phase === 'loading'
-            ? 'Your match is loading. Objective timers, role-aware cues, and adaptive itemization activate automatically at 0:00.'
-            : 'Connects automatically via Riot Live Client Data (127.0.0.1:2999) when your match begins — zero setup needed.'
-        }
-      />
+      <div className="pt-2">
+        <EmptyState
+          icon={Activity}
+          title={phase === 'loading' ? 'Match loading · coach starts at 0:00' : 'Live In-Game Coach'}
+          description={
+            phase === 'loading'
+              ? 'Your match is loading. Objective timers, role-aware cues, and adaptive itemization activate automatically at 0:00.'
+              : 'Connects automatically via Riot Live Client Data (127.0.0.1:2999) when your match begins — zero setup needed.'
+          }
+        />
+      </div>
     );
   }
 
@@ -133,7 +135,7 @@ export function LiveCoachView({
     effectiveRole === 'jungle' ? computeSmiteProgression(liveData, thresholds) : null;
 
   return (
-    <div className="m3-view-enter space-y-4">
+    <div className="m3-view-enter space-y-4 pt-2">
       <RoleBanner role={effectiveRole} />
 
       <div className="grid gap-4 lg:grid-cols-[minmax(240px,300px)_1fr]">

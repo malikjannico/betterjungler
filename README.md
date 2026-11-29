@@ -1,6 +1,6 @@
 # BetterJungler
 
-[![Release v2.2.0](https://img.shields.io/github/v/release/malikjannico/betterjungler?label=release)](https://github.com/malikjannico/betterjungler/releases/latest)
+[![Release v2.3.0](https://img.shields.io/github/v/release/malikjannico/betterjungler?label=release)](https://github.com/malikjannico/betterjungler/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)](https://github.com/malikjannico/betterjungler/releases/latest)
 [![Stack](https://img.shields.io/badge/stack-Tauri%20v2%20%C2%B7%20React%2019%20%C2%B7%20Rust-10b981)](#architecture--tech-stack)
 [![Riot Compliant](https://img.shields.io/badge/Riot%20Policy-Compliant-1b2838)](docs/RIOT_COMPLIANCE.md)
@@ -26,7 +26,7 @@
 
 ### Option A: Windows Installer or In-App Update (Recommended)
 
-1. Download the latest per-user Windows NSIS installer (`BetterJungler_2.2.0_x64-setup.exe`) from [**GitHub Releases**](https://github.com/malikjannico/betterjungler/releases/latest).
+1. Download the latest per-user Windows NSIS installer (`BetterJungler_2.3.0_x64-setup.exe`) from [**GitHub Releases**](https://github.com/malikjannico/betterjungler/releases/latest).
 2. If you already have `v2.0.0+` installed, open **Settings → Updates & About → Check for Updates** to verify the Ed25519 signature and update cleanly while idle.
 3. For unsigned personal releases prior to Authenticode code signing, if Windows SmartScreen prompts, click **More info → Run anyway**.
 
@@ -95,7 +95,7 @@ betterjungler/
 ├── packaging/winget/           # Winget 1.6 installer, version & locale manifests
 ├── scripts/                    # Version check, changelog extractor, icon generator, winget & pack signing tools
 ├── docs/                       # Architecture, PRD, Riot Compliance, Release & ADRs
-└── CHANGELOG.md                # Full release history (v1.0.0 – v2.2.0)
+└── CHANGELOG.md                # Full release history (v1.0.0 – v2.3.0)
 ```
 
 ---
@@ -142,7 +142,7 @@ node scripts/sign-patch-pack.mjs --write --key-file="$env:USERPROFILE\.betterjun
 | [`docs/RECORDER_AND_REPLAY_SPIKE.md`](docs/RECORDER_AND_REPLAY_SPIKE.md) | Windows Graphics Capture H.264 GPU pipeline & Riot `.rofl` Replay API implementation |
 | [`docs/adr/`](docs/adr/0001-tauri-v2-desktop-overlay.md) | Architecture Decision Records (`0001`–`0004`) |
 | [`proxy/README.md`](proxy/README.md) | Cloudflare Worker Riot API proxy setup & allowlist guarantees |
-| [`CHANGELOG.md`](CHANGELOG.md) | Versioned release notes (`v1.0.0` through `v2.2.0`) |
+| [`CHANGELOG.md`](CHANGELOG.md) | Versioned release notes (`v1.0.0` through `v2.3.0`) |
 
 ---
 

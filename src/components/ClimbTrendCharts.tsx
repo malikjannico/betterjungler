@@ -8,7 +8,7 @@ import {
 } from '../domain/trendAnalyticsEngine';
 import type { LpHistoryPoint } from '../types/coaching';
 import type { MatchV5Detail, SummonerProfileSummary } from '../types/riot';
-import { GlassSurface } from './GlassSurface';
+import { M3Card, M3Chip } from './m3';
 import { OfficialRiftMapBase } from './OfficialRiftMapBase';
 
 interface ClimbTrendChartsProps {
@@ -54,11 +54,11 @@ export function ClimbTrendCharts({
     [latestAbsLp, targetDivision]
   );
 
-  const width = 440;
-  const height = 160;
-  const padLeft = 56;
-  const padRight = 18;
-  const padY = 18;
+  const width = 480;
+  const height = 190;
+  const padLeft = 68;
+  const padRight = 16;
+  const padY = 20;
 
   // Include nearby target division cleanly when within ~250 LP so target line appears on chart
   const baseMin = lpSummary.minAbsLp;
@@ -85,8 +85,9 @@ export function ClimbTrendCharts({
 
   const lpCoords = lpHistory.map((pt, idx) => {
     const x =
-      padLeft +
-      (idx / Math.max(1, lpHistory.length - 1)) * (width - padLeft - padRight);
+      lpHistory.length === 1
+        ? (padLeft + width - padRight) / 2
+        : padLeft + (idx / Math.max(1, lpHistory.length - 1)) * (width - padLeft - padRight);
     const y = yForLp(pt.absoluteLp);
     return { x, y, pt };
   });
@@ -101,41 +102,61 @@ export function ClimbTrendCharts({
     ? `${formatTitleDivision(summonerProfile.tier, summonerProfile.rank)} · ${summonerProfile.leaguePoints} LP`
     : lpSummary.currentLabel;
 
+  const zoneEntries = useMemo(
+    () =>
+      (Object.entries(heatmap.zoneCounts) as Array<[string, number]>)
+        .filter(([, count]) => count > 0)
+        .sort((a, b) => b[1] - a[1]),
+    [heatmap.zoneCounts]
+  );
+  const maxZoneCount = zoneEntries[0]?.[1] ?? 1;
+
   return (
-    <div className="grid gap-4 lg:grid-cols-[1.3fr_1fr]">
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
       {/* LP Climb Progression Chart */}
-      <GlassSurface className="p-5">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold text-white">
-            LP Climb Progression ({lpHistory.length} games)
-          </h3>
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+      <M3Card variant="hero" as="section" aria-label="LP Climb Progression" className="flex min-w-0 flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">
+              LP Climb Progression
+            </h3>
+            <M3Chip size="sm" tone="plain" className="num">
+              {lpHistory.length} {lpHistory.length === 1 ? 'game' : 'games'}
+            </M3Chip>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
             <span
-              className={`tabular-nums font-bold ${
-                lpSummary.netLpChange >= 0 ? 'text-emerald-300' : 'text-rose-300'
+              className={`num font-bold ${
+                lpSummary.netLpChange >= 0
+                  ? 'text-[var(--md-ext-success)]'
+                  : 'text-[var(--md-sys-color-error)]'
               }`}
             >
               {lpSummary.netLpChange >= 0 ? '+' : ''}
               {lpSummary.netLpChange} LP
             </span>
-            <span className="text-slate-400">· {lpSummary.streakText}</span>
+            <span className="m3-muted">· {lpSummary.streakText}</span>
           </div>
         </div>
 
         {targetProgress && (
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[11px]">
-            <div className="flex flex-wrap items-center gap-1.5 text-slate-200">
-              <span className="text-slate-400">Current:</span>
-              <span className="font-semibold text-white">{currentRankHeader}</span>
-              <span className="text-slate-500">→</span>
-              <span className="text-slate-400">Goal:</span>
-              <span className="font-semibold text-emerald-300">{targetProgress.targetLabel}</span>
+          <div className="flex flex-col gap-2 rounded-[14px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]">
+              <span className="m3-muted">Current:</span>
+              <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
+                {currentRankHeader}
+              </span>
+              <span className="m3-faint">→</span>
+              <span className="m3-muted">Goal:</span>
+              <span className="font-semibold text-[var(--md-ext-success)]">
+                {targetProgress.targetLabel}
+              </span>
             </div>
             <span
-              className={`tabular-nums rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              className={`num w-fit shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                 targetProgress.goalReached
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : 'bg-sky-500/15 text-sky-200'
+                  ? 'bg-[var(--md-ext-success-container)] text-[var(--md-ext-on-success-container)]'
+                  : 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
               }`}
             >
               {targetProgress.goalReached
@@ -145,168 +166,219 @@ export function ClimbTrendCharts({
           </div>
         )}
 
-        <div className="lg-inset p-2">
+        <div className="rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/45 bg-[var(--md-sys-color-surface-container-lowest)] p-2.5">
+          {lpHistory.length === 0 ? (
+            <div className="flex h-[160px] items-center justify-center px-4 text-center">
+              <p className="m3-body-s m3-muted">
+                Sync ranked matches or connect League Client to track division LP progression.
+              </p>
+            </div>
+          ) : (
+            <svg
+              viewBox={`0 0 ${width} ${height}`}
+              role="img"
+              aria-label="LP Progression Chart"
+              className="block h-auto w-full"
+            >
+              <defs>
+                <linearGradient id={lpGradId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.26" />
+                  <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
+                </linearGradient>
+              </defs>
+
+              {/* Horizontal Division Threshold Lines */}
+              {visibleDivisions.map((div) => {
+                const y = yForLp(div.baseLp);
+                const isTargetLine = targetProgress?.targetAbsLp === div.baseLp;
+                return (
+                  <g key={div.baseLp}>
+                    <line
+                      x1={padLeft}
+                      y1={y}
+                      x2={width - padRight}
+                      y2={y}
+                      stroke={isTargetLine ? '#34d399' : '#94a3b8'}
+                      strokeOpacity={isTargetLine ? 0.72 : 0.22}
+                      strokeWidth={isTargetLine ? 1.6 : 1}
+                      strokeDasharray={isTargetLine ? '6 3' : '3 4'}
+                    />
+                    <text
+                      x={padLeft - 8}
+                      y={y + 3.5}
+                      textAnchor="end"
+                      fontSize="10.5"
+                      fontWeight={isTargetLine ? '700' : '500'}
+                      fill={isTargetLine ? '#8fd8a0' : '#94a3b8'}
+                    >
+                      {div.shortLabel}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {lpArea && <polygon points={lpArea} fill={`url(#${lpGradId})`} />}
+              {lpCoords.length > 1 && (
+                <polyline
+                  points={lpPolyline}
+                  fill="none"
+                  stroke="#e2e8f0"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+              {lpCoords.map((c, idx) => (
+                <circle
+                  key={`${c.pt.timestamp}-${idx}`}
+                  cx={c.x}
+                  cy={c.y}
+                  r="4.5"
+                  stroke="#0c0e13"
+                  strokeWidth="1.2"
+                  fill={
+                    c.pt.win === true
+                      ? '#34d399'
+                      : c.pt.win === false
+                        ? '#fb7185'
+                        : '#94a3b8'
+                  }
+                >
+                  <title>{`${c.pt.tier} ${c.pt.rank} · ${c.pt.leaguePoints} LP`}</title>
+                </circle>
+              ))}
+            </svg>
+          )}
+        </div>
+
+        <div className="mt-auto flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-0.5 w-3 border-t-2 border-dashed border-[#34d399]" />
+            Target division boundary
+          </span>
+          <span className="inline-flex items-center gap-3">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-[#34d399]" /> Win
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-[#fb7185]" /> Loss
+            </span>
+          </span>
+        </div>
+      </M3Card>
+
+      {/* Multi-Game Death Heatmap on Official map11.png */}
+      <M3Card variant="hero" as="section" aria-label="Multi-Game Death Heatmap" className="flex min-w-0 flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">
+            Multi-Game Death Heatmap
+          </h3>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <M3Chip size="sm" tone="plain" className="num">
+              {heatmap.totalDeaths} deaths
+            </M3Chip>
+            <M3Chip
+              size="sm"
+              tone={heatmap.preObjectiveDeaths > 0 ? 'error' : 'success'}
+              className="num"
+            >
+              {heatmap.preObjectiveDeaths} Pre-Obj
+            </M3Chip>
+          </div>
+        </div>
+
+        <div className="mx-auto aspect-square w-full max-w-[232px] overflow-hidden rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[#080b11] p-1">
           <svg
-            viewBox={`0 0 ${width} ${height}`}
+            viewBox="0 0 1000 1000"
             role="img"
-            aria-label="LP Progression Chart"
-            className="w-full rounded-[10px]"
+            aria-label="Multi-Game Death Heatmap"
+            className="h-full w-full rounded-[12px]"
           >
             <defs>
-              <linearGradient id={lpGradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.22" />
-                <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.01" />
-              </linearGradient>
+              <radialGradient id={heatPreId}>
+                <stop offset="0%" stopColor="#ef4444" stopOpacity="0.88" />
+                <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
+              </radialGradient>
+              <radialGradient id={heatStdId}>
+                <stop offset="0%" stopColor="#fb7185" stopOpacity="0.72" />
+                <stop offset="100%" stopColor="#fb7185" stopOpacity="0" />
+              </radialGradient>
             </defs>
 
-            {/* Horizontal Division Threshold Lines */}
-            {visibleDivisions.map((div) => {
-              const y = yForLp(div.baseLp);
-              const isTargetLine = targetProgress?.targetAbsLp === div.baseLp;
-              return (
-                <g key={div.baseLp}>
-                  <line
-                    x1={padLeft}
-                    y1={y}
-                    x2={width - padRight}
-                    y2={y}
-                    stroke={isTargetLine ? '#34d399' : '#94a3b8'}
-                    strokeOpacity={isTargetLine ? 0.65 : 0.22}
-                    strokeWidth={isTargetLine ? 1.4 : 1}
-                    strokeDasharray={isTargetLine ? '5 3' : '3 4'}
-                  />
-                  <text
-                    x={padLeft - 6}
-                    y={y + 3}
-                    textAnchor="end"
-                    fontSize="9"
-                    fontWeight={isTargetLine ? '700' : '500'}
-                    fill={isTargetLine ? '#6ee7b7' : '#94a3b8'}
-                  >
-                    {div.shortLabel}
-                  </text>
-                </g>
-              );
-            })}
+            <OfficialRiftMapBase patchVersion={patchVersion} />
 
-            {lpArea && <polygon points={lpArea} fill={`url(#${lpGradId})`} />}
-            {lpCoords.length > 1 && (
-              <polyline
-                points={lpPolyline}
-                fill="none"
-                stroke="#e2e8f0"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            )}
-            {lpCoords.map((c, idx) => (
-              <circle
-                key={`${c.pt.timestamp}-${idx}`}
-                cx={c.x}
-                cy={c.y}
-                r="4"
-                fill={
-                  c.pt.win === true
-                    ? '#34d399'
-                    : c.pt.win === false
-                      ? '#fb7185'
-                      : '#94a3b8'
-                }
-              >
-                <title>
-                  {`${c.pt.tier} ${c.pt.rank} · ${c.pt.leaguePoints} LP`}
-                </title>
-              </circle>
+            {heatmap.points.map((pt) => (
+              <g key={pt.id}>
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={pt.isPreObjective ? 96 : 72}
+                  fill={pt.isPreObjective ? `url(#${heatPreId})` : `url(#${heatStdId})`}
+                />
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r="12"
+                  fill={pt.isPreObjective ? '#ef4444' : '#fb7185'}
+                  stroke="#06090f"
+                  strokeWidth="4"
+                />
+              </g>
             ))}
           </svg>
         </div>
 
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-          <span>Green line = Target division boundary</span>
-          <span>Emerald dot = Win · Coral dot = Loss</span>
-        </div>
-      </GlassSurface>
-
-      {/* Multi-Game Death Heatmap on Official map11.png */}
-      <GlassSurface className="p-5">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold text-white">
-            Multi-Game Death Heatmap ({heatmap.totalDeaths})
-          </h3>
-          <span className="text-[11px] font-semibold text-rose-300">
-            {heatmap.preObjectiveDeaths} Pre-Obj
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+          <span>
+            Hotspot:{' '}
+            <strong className="font-semibold text-[var(--md-sys-color-on-surface)]">
+              {heatmap.topDangerZone ?? 'Balanced'}
+            </strong>
+          </span>
+          <span className="inline-flex items-center gap-3">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-[#ef4444]" /> Pre-Obj
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-[#fb7185]" /> Other
+            </span>
           </span>
         </div>
 
-        <div className="grid grid-cols-[150px_1fr] items-center gap-3.5">
-          <div className="lg-inset p-1.5">
-            <svg
-              viewBox="0 0 1000 1000"
-              role="img"
-              aria-label="Multi-Game Death Heatmap"
-              className="aspect-square w-full rounded-[9px]"
-            >
-              <defs>
-                <radialGradient id={heatPreId}>
-                  <stop offset="0%" stopColor="#ef4444" stopOpacity="0.82" />
-                  <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
-                </radialGradient>
-                <radialGradient id={heatStdId}>
-                  <stop offset="0%" stopColor="#fb7185" stopOpacity="0.68" />
-                  <stop offset="100%" stopColor="#fb7185" stopOpacity="0" />
-                </radialGradient>
-              </defs>
-
-              <OfficialRiftMapBase patchVersion={patchVersion} />
-
-              {heatmap.points.map((pt) => (
-                <g key={pt.id}>
-                  <circle
-                    cx={pt.x}
-                    cy={pt.y}
-                    r={pt.isPreObjective ? 92 : 70}
-                    fill={pt.isPreObjective ? `url(#${heatPreId})` : `url(#${heatStdId})`}
-                  />
-                  <circle
-                    cx={pt.x}
-                    cy={pt.y}
-                    r="11"
-                    fill={pt.isPreObjective ? '#ef4444' : '#fb7185'}
-                    stroke="#06090f"
-                    strokeWidth="4"
-                  />
-                </g>
-              ))}
-            </svg>
-          </div>
-
-          <div className="space-y-1.5 text-xs">
-            <div className="t-caption text-white/[0.62]">
-              Hotspot:{' '}
-              <span className="font-semibold text-white">
-                {heatmap.topDangerZone ?? 'Balanced'}
-              </span>
-            </div>
-            {(
-              Object.entries(heatmap.zoneCounts) as Array<[string, number]>
-            )
-              .filter(([, count]) => count > 0)
-              .sort((a, b) => b[1] - a[1])
-              .map(([zone, count]) => (
+        {/* Death Counts Breakdown Below Map */}
+        {zoneEntries.length > 0 ? (
+          <div className="grid grid-cols-2 gap-1.5" aria-label="Deaths by map zone">
+            {zoneEntries.map(([zone, count]) => {
+              const barPct = Math.max(12, Math.round((count / maxZoneCount) * 100));
+              return (
                 <div
                   key={zone}
-                  className="lg-inset flex items-center justify-between px-2.5 py-1 text-[11px]"
+                  className="rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-lowest)] px-2.5 py-2"
                 >
-                  <span className="text-slate-300">{zone}</span>
-                  <span className="tabular-nums font-bold text-rose-300">
-                    {count}
-                  </span>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="truncate text-[var(--md-sys-color-on-surface-variant)]">
+                      {zone}
+                    </span>
+                    <span className="num shrink-0 font-bold text-[var(--md-sys-color-error)]">
+                      {count}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-high)]">
+                    <div
+                      className="h-full rounded-full bg-[#fb7185]"
+                      style={{ width: `${barPct}%` }}
+                    />
+                  </div>
                 </div>
-              ))}
+              );
+            })}
           </div>
-        </div>
-      </GlassSurface>
+        ) : (
+          <p className="m3-body-s m3-muted text-center">
+            No deaths recorded in your recent games.
+          </p>
+        )}
+      </M3Card>
     </div>
   );
 }

@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -10,7 +12,15 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AppError, AppResult};
 
 pub const BETTERJUNGLER_PACK_PUBLIC_KEY_B64: &str = "Baft49B+jTbKBNsdoqgDdbO7pPHC3YvUH/j6N5+yrYg=";
+/// Trusted Ed25519 verifying keys (supports staged key rotation across binary releases).
+pub const BETTERJUNGLER_TRUSTED_PACK_PUBLIC_KEYS_B64: &[&str] =
+    &[BETTERJUNGLER_PACK_PUBLIC_KEY_B64];
+pub const REMOTE_PACK_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/malikjannico/betterjungler/main/knowledge/latest.json";
+/// `riot_web_client` disables HTTP redirects, so only non-redirecting raw GitHub hosts are allowed.
+const ALLOWED_REMOTE_PACK_HOSTS: &[&str] = &["raw.githubusercontent.com"];
 pub const MAX_PACK_BYTES: usize = 512 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = 32 * 1024;
 const ACTIVE_KNOWLEDGE_FILENAME: &str = "knowledge-active.json";
 const EMBEDDED_KNOWLEDGE_PACK: &str = include_str!("../../knowledge/16.23.1.json");
 const EMBEDDED_META_PACK: &str = include_str!("../../knowledge/meta-16.23.1.json");
@@ -64,6 +74,33 @@ pub struct KnowledgePackPayload {
     pub meta_tier_overrides: Vec<ChampionTierOverride>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_benchmarks: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_item_ids: Option<Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_remap: Option<HashMap<String, i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub champion_overrides: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePackManifest {
+    pub schema_version: u32,
+    pub latest_patch: String,
+    pub issued_at: String,
+    pub pack_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_app_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePatchPackSyncResult {
+    pub status: ActivePatchPackStatus,
+    pub updated: bool,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -360,20 +397,164 @@ pub fn load_active_patch_pack_with_key(
     })
 }
 
-pub fn load_active_patch_pack(pack_dir: &Path) -> AppResult<ActivePatchPackStatus> {
-    let pub_key = decode_pinned_public_key(BETTERJUNGLER_PACK_PUBLIC_KEY_B64)?;
-    load_active_patch_pack_with_key(pack_dir, &pub_key)
+pub fn decode_trusted_public_keys(keys_b64: &[&str]) -> AppResult<Vec<[u8; 32]>> {
+    let mut keys = Vec::with_capacity(keys_b64.len());
+    for raw in keys_b64 {
+        keys.push(decode_pinned_public_key(raw)?);
+    }
+    if keys.is_empty() {
+        return Err(AppError::SecurityPolicy(
+            "No trusted Ed25519 patch-pack verifying keys configured".to_string(),
+        ));
+    }
+    Ok(keys)
 }
 
-pub fn install_signed_patch_pack_with_key(
+pub fn validate_remote_pack_url(raw_url: &str) -> AppResult<url::Url> {
+    let parsed = url::Url::parse(raw_url.trim())
+        .map_err(|e| AppError::SecurityPolicy(format!("Invalid remote patch pack URL: {e}")))?;
+    if parsed.scheme() != "https" {
+        return Err(AppError::SecurityPolicy(
+            "Remote patch pack URL must use HTTPS".to_string(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::SecurityPolicy(
+            "Remote patch pack URL cannot include credentials".to_string(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !ALLOWED_REMOTE_PACK_HOSTS
+        .iter()
+        .any(|allowed| *allowed == host)
+    {
+        return Err(AppError::SecurityPolicy(format!(
+            "Remote patch pack host '{host}' is not in the trusted GitHub allowlist"
+        )));
+    }
+    if !parsed.path().starts_with("/malikjannico/betterjungler/") || parsed.path().contains("..") {
+        return Err(AppError::SecurityPolicy(
+            "Remote patch pack URL path must stay within /malikjannico/betterjungler/".to_string(),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn parse_semver_triplet(raw: &str) -> Option<(u64, u64, u64)> {
+    let clean = raw.trim().trim_start_matches('v');
+    let core = clean.split('-').next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+pub fn is_app_version_compatible(current_app_version: &str, min_app_version: Option<&str>) -> bool {
+    let Some(min_raw) = min_app_version.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let (Some(cur), Some(min)) = (
+        parse_semver_triplet(current_app_version),
+        parse_semver_triplet(min_raw),
+    ) else {
+        return false;
+    };
+    cur >= min
+}
+
+pub fn verify_envelope_with_any_key(
+    env: &SignedPackEnvelope,
+    expected_kind: &str,
+    trusted_keys: &[[u8; 32]],
+) -> AppResult<()> {
+    let mut last_err = None;
+    for key in trusted_keys {
+        match verify_envelope_with_key(env, expected_kind, key) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        AppError::SecurityPolicy("Ed25519 signature verification failed".to_string())
+    }))
+}
+
+pub fn verify_and_decode_knowledge_pack_with_keys(
+    raw_json: &str,
+    trusted_keys: &[[u8; 32]],
+) -> AppResult<(SignedPackEnvelope, KnowledgePackPayload)> {
+    if raw_json.len() > MAX_PACK_BYTES {
+        return Err(AppError::SecurityPolicy(
+            "Patch pack exceeds 512 KB maximum size limit".to_string(),
+        ));
+    }
+    let env: SignedPackEnvelope = serde_json::from_str(raw_json)
+        .map_err(|e| AppError::SecurityPolicy(format!("Malformed signed pack JSON: {e}")))?;
+    verify_envelope_with_any_key(&env, "knowledge", trusted_keys)?;
+    let payload: KnowledgePackPayload = serde_json::from_str(&env.payload_json)
+        .map_err(|e| AppError::SecurityPolicy(format!("Malformed knowledge pack payload: {e}")))?;
+    validate_knowledge_payload(&payload)?;
+    Ok((env, payload))
+}
+
+pub fn load_active_patch_pack_with_keys(
+    pack_dir: &Path,
+    trusted_keys: &[[u8; 32]],
+) -> AppResult<ActivePatchPackStatus> {
+    let first_key = trusted_keys.first().ok_or_else(|| {
+        AppError::SecurityPolicy("No trusted Ed25519 patch-pack verifying keys".to_string())
+    })?;
+    let mut status = load_active_patch_pack_with_key(pack_dir, first_key)?;
+    if status.source == "embedded_fallback" && trusted_keys.len() > 1 {
+        let hot_path = pack_dir.join(ACTIVE_KNOWLEDGE_FILENAME);
+        if let Ok(raw) = fs::read_to_string(&hot_path) {
+            if let Ok((env, payload)) =
+                verify_and_decode_knowledge_pack_with_keys(&raw, trusted_keys)
+            {
+                if ensure_not_older(&env.issued_at, &status.issued_at).is_ok() {
+                    status = ActivePatchPackStatus {
+                        patch: env.patch,
+                        issued_at: env.issued_at,
+                        verified: true,
+                        meta_verified: status.meta_verified,
+                        source: "hot_swapped".to_string(),
+                        fallback_reason: None,
+                        payload,
+                    };
+                }
+            }
+        }
+    }
+    Ok(status)
+}
+
+pub fn load_active_patch_pack(pack_dir: &Path) -> AppResult<ActivePatchPackStatus> {
+    let pub_keys = decode_trusted_public_keys(BETTERJUNGLER_TRUSTED_PACK_PUBLIC_KEYS_B64)?;
+    load_active_patch_pack_with_keys(pack_dir, &pub_keys)
+}
+
+pub fn install_signed_patch_pack_with_keys(
     pack_dir: &Path,
     envelope_json: &str,
-    public_key_bytes: &[u8; 32],
+    trusted_keys: &[[u8; 32]],
+    current_app_version: Option<&str>,
 ) -> AppResult<ActivePatchPackStatus> {
-    let (env, payload) =
-        verify_and_decode_knowledge_pack_with_key(envelope_json, public_key_bytes)?;
-    let current = load_active_patch_pack_with_key(pack_dir, public_key_bytes)?;
-    ensure_not_older(&env.issued_at, &current.issued_at)?;
+    let (env, payload) = verify_and_decode_knowledge_pack_with_keys(envelope_json, trusted_keys)?;
+    if let Some(app_ver) = current_app_version {
+        if !is_app_version_compatible(app_ver, payload.min_app_version.as_deref()) {
+            return Err(AppError::SecurityPolicy(format!(
+                "Patch pack {} requires BetterJungler v{} or newer",
+                env.patch,
+                payload.min_app_version.as_deref().unwrap_or_default()
+            )));
+        }
+    }
+    let baseline = load_active_patch_pack_with_keys(pack_dir, trusted_keys)?;
+    ensure_not_older(&env.issued_at, &baseline.issued_at)?;
 
     fs::create_dir_all(pack_dir).map_err(|e| AppError::Storage(e.to_string()))?;
     let target_path = pack_dir.join(ACTIVE_KNOWLEDGE_FILENAME);
@@ -395,19 +576,169 @@ pub fn install_signed_patch_pack_with_key(
         patch: env.patch,
         issued_at: env.issued_at,
         verified: true,
-        meta_verified: current.meta_verified,
+        meta_verified: baseline.meta_verified,
         source: "hot_swapped".to_string(),
         fallback_reason: None,
         payload,
     })
 }
 
+#[cfg(test)]
+pub fn install_signed_patch_pack_with_key(
+    pack_dir: &Path,
+    envelope_json: &str,
+    public_key_bytes: &[u8; 32],
+) -> AppResult<ActivePatchPackStatus> {
+    install_signed_patch_pack_with_keys(pack_dir, envelope_json, &[*public_key_bytes], None)
+}
+
 pub fn install_signed_patch_pack(
     pack_dir: &Path,
     envelope_json: &str,
 ) -> AppResult<ActivePatchPackStatus> {
-    let pub_key = decode_pinned_public_key(BETTERJUNGLER_PACK_PUBLIC_KEY_B64)?;
-    install_signed_patch_pack_with_key(pack_dir, envelope_json, &pub_key)
+    let pub_keys = decode_trusted_public_keys(BETTERJUNGLER_TRUSTED_PACK_PUBLIC_KEYS_B64)?;
+    install_signed_patch_pack_with_keys(
+        pack_dir,
+        envelope_json,
+        &pub_keys,
+        Some(env!("CARGO_PKG_VERSION")),
+    )
+}
+
+async fn fetch_bounded_text(
+    client: &reqwest::Client,
+    url: &url::Url,
+    max_bytes: usize,
+) -> AppResult<String> {
+    let mut response = client
+        .get(url.as_str())
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| AppError::RiotApi(format!("Remote patch pack request failed: {e}")))?;
+    if !response.status().is_success() {
+        return Err(AppError::RiotApi(format!(
+            "Remote patch pack endpoint returned HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    if let Some(len) = response.content_length() {
+        if len > max_bytes as u64 {
+            return Err(AppError::SecurityPolicy(format!(
+                "Remote patch pack Content-Length ({len} bytes) exceeded {max_bytes} byte limit"
+            )));
+        }
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| AppError::RiotApi(format!("Unable to read remote patch pack body: {e}")))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AppError::SecurityPolicy(format!(
+                "Remote patch pack response exceeded {max_bytes} byte limit"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|e| {
+        AppError::SecurityPolicy(format!("Remote patch pack was not valid UTF-8: {e}"))
+    })
+}
+
+pub async fn fetch_and_install_remote_patch_pack(
+    client: &reqwest::Client,
+    pack_dir: &Path,
+    manifest_url: &str,
+    current_app_version: &str,
+) -> AppResult<RemotePatchPackSyncResult> {
+    let current = load_active_patch_pack(pack_dir)?;
+    let parsed_manifest_url = validate_remote_pack_url(manifest_url)?;
+    let manifest_raw = fetch_bounded_text(client, &parsed_manifest_url, MAX_MANIFEST_BYTES).await?;
+    let manifest: RemotePackManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
+        AppError::SecurityPolicy(format!("Malformed remote patch pack manifest: {e}"))
+    })?;
+
+    if manifest.schema_version != 1 {
+        return Ok(RemotePatchPackSyncResult {
+            status: current,
+            updated: false,
+            message: format!(
+                "Remote patch pack schema v{} requires a newer app update.",
+                manifest.schema_version
+            ),
+        });
+    }
+
+    if !is_app_version_compatible(current_app_version, manifest.min_app_version.as_deref()) {
+        return Ok(RemotePatchPackSyncResult {
+            status: current,
+            updated: false,
+            message: format!(
+                "Remote patch pack {} requires app v{} or newer.",
+                manifest.latest_patch,
+                manifest.min_app_version.unwrap_or_default()
+            ),
+        });
+    }
+
+    let manifest_dt = DateTime::parse_from_rfc3339(manifest.issued_at.trim()).map_err(|_| {
+        AppError::SecurityPolicy("Remote pack manifest issuedAt is not valid RFC3339".into())
+    })?;
+    let current_dt = DateTime::parse_from_rfc3339(current.issued_at.trim()).map_err(|_| {
+        AppError::SecurityPolicy("Active patch pack issuedAt is not valid RFC3339".into())
+    })?;
+
+    if manifest_dt <= current_dt {
+        let patch_name = current.patch.clone();
+        return Ok(RemotePatchPackSyncResult {
+            status: current,
+            updated: false,
+            message: format!("Already on latest signed patch pack ({patch_name})."),
+        });
+    }
+
+    let parsed_pack_url = validate_remote_pack_url(&manifest.pack_url)?;
+    let envelope_json = fetch_bounded_text(client, &parsed_pack_url, MAX_PACK_BYTES).await?;
+
+    let pub_keys = decode_trusted_public_keys(BETTERJUNGLER_TRUSTED_PACK_PUBLIC_KEYS_B64)?;
+    let (env, payload) = verify_and_decode_knowledge_pack_with_keys(&envelope_json, &pub_keys)?;
+    let env_dt = DateTime::parse_from_rfc3339(env.issued_at.trim()).map_err(|_| {
+        AppError::SecurityPolicy("Signed pack envelope issuedAt is not valid RFC3339".into())
+    })?;
+    if env_dt <= current_dt {
+        let patch_name = current.patch.clone();
+        return Ok(RemotePatchPackSyncResult {
+            status: current,
+            updated: false,
+            message: format!("Already on latest signed patch pack ({patch_name})."),
+        });
+    }
+    if !is_app_version_compatible(current_app_version, payload.min_app_version.as_deref()) {
+        return Ok(RemotePatchPackSyncResult {
+            status: current,
+            updated: false,
+            message: format!(
+                "Remote patch pack {} requires app v{} or newer.",
+                env.patch,
+                payload.min_app_version.unwrap_or_default()
+            ),
+        });
+    }
+
+    let installed = install_signed_patch_pack_with_keys(
+        pack_dir,
+        &envelope_json,
+        &pub_keys,
+        Some(current_app_version),
+    )?;
+    let patch_name = installed.patch.clone();
+    Ok(RemotePatchPackSyncResult {
+        status: installed,
+        updated: true,
+        message: format!("Updated to verified signed patch pack {patch_name}."),
+    })
 }
 
 #[cfg(test)]
@@ -573,5 +904,110 @@ mod tests {
         shifted.patch = "16.23.1:2026-11-27T00".to_string();
         shifted.issued_at = "00:00Z".to_string();
         assert!(verify_envelope_with_key(&shifted, "knowledge", &pub_bytes).is_err());
+    }
+
+    #[test]
+    fn validates_remote_pack_url_allowlist() {
+        assert!(validate_remote_pack_url(REMOTE_PACK_MANIFEST_URL).is_ok());
+        assert!(validate_remote_pack_url(
+            "https://raw.githubusercontent.com/malikjannico/betterjungler/main/knowledge/16.24.1.json"
+        )
+        .is_ok());
+        assert!(validate_remote_pack_url("http://raw.githubusercontent.com/foo/bar.json").is_err());
+        assert!(validate_remote_pack_url(
+            "https://github.com/malikjannico/betterjungler/releases/download/v2.2.0/latest.json"
+        )
+        .is_err());
+        assert!(validate_remote_pack_url("https://evil.example.com/16.24.1.json").is_err());
+        assert!(validate_remote_pack_url(
+            "https://raw.githubusercontent.com/evil/repo/main/latest.json"
+        )
+        .is_err());
+        assert!(validate_remote_pack_url(
+            "https://user:pass@raw.githubusercontent.com/malikjannico/betterjungler/main/knowledge/latest.json"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn checks_min_app_version_compatibility() {
+        assert!(is_app_version_compatible("2.2.0", None));
+        assert!(is_app_version_compatible("2.2.0", Some("2.2.0")));
+        assert!(is_app_version_compatible("2.3.0", Some("2.2.0")));
+        assert!(!is_app_version_compatible("2.1.0", Some("2.2.0")));
+        assert!(!is_app_version_compatible("2.2.0", Some("3.0.0")));
+        assert!(!is_app_version_compatible("2.2.0", Some("invalid")));
+    }
+
+    #[test]
+    fn payload_round_trip_with_champion_overrides_and_legacy_16_23_1() {
+        let with_overrides = serde_json::json!({
+            "objectiveTimings": {
+                "scuttleInitialSec": 175,
+                "dragonFirstSpawnSec": 300,
+                "dragonRespawnSec": 300,
+                "elderRespawnSec": 360,
+                "voidgrubsSpawnSec": 480,
+                "voidgrubsDespawnSec": 885,
+                "heraldSpawnSec": 900,
+                "heraldDespawnSec": 1185,
+                "baronSpawnSec": 1200,
+                "baronRespawnSec": 360
+            },
+            "smiteThresholds": {
+                "baseDamage": 600,
+                "unleashedDamage": 1000,
+                "primalDamage": 1400,
+                "unleashedStacks": 20,
+                "primalStacks": 35
+            },
+            "metaTierOverrides": [],
+            "minAppVersion": "2.2.0",
+            "removedItemIds": [6672],
+            "itemRemap": { "3094": 3046 },
+            "championOverrides": {
+                "222": {
+                    "coreItemIds": [3032, 3031],
+                    "notes": "Yun Tal rush on Patch 16.24"
+                }
+            },
+            "unknownFutureField": { "enabled": true }
+        });
+        let parsed: KnowledgePackPayload =
+            serde_json::from_value(with_overrides).expect("forward-compatible deserialize");
+        assert_eq!(parsed.min_app_version.as_deref(), Some("2.2.0"));
+        assert_eq!(parsed.removed_item_ids.as_deref(), Some(&[6672][..]));
+        assert_eq!(
+            parsed
+                .item_remap
+                .as_ref()
+                .and_then(|m| m.get("3094"))
+                .copied(),
+            Some(3046)
+        );
+        assert!(parsed.champion_overrides.is_some());
+        validate_knowledge_payload(&parsed).expect("payload with overrides validates");
+    }
+
+    #[test]
+    fn verify_envelope_with_trusted_key_rotation_list() {
+        let old_key = SigningKey::from_bytes(&[1_u8; 32]);
+        let new_key = SigningKey::from_bytes(&[2_u8; 32]);
+        let untrusted_key = SigningKey::from_bytes(&[3_u8; 32]);
+        let trusted = [
+            old_key.verifying_key().to_bytes(),
+            new_key.verifying_key().to_bytes(),
+        ];
+
+        let signed_by_new = sign_test_envelope(&new_key, "16.25.1", "2026-12-10T00:00:00Z", 300);
+        let (_, payload) = verify_and_decode_knowledge_pack_with_keys(&signed_by_new, &trusted)
+            .expect("second key in rotation list verifies");
+        assert_eq!(payload.objective_timings.dragon_first_spawn_sec, 300);
+
+        let signed_by_untrusted =
+            sign_test_envelope(&untrusted_key, "16.25.1", "2026-12-10T00:00:00Z", 300);
+        assert!(
+            verify_and_decode_knowledge_pack_with_keys(&signed_by_untrusted, &trusted).is_err()
+        );
     }
 }

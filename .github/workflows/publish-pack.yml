@@ -1,0 +1,38 @@
+name: Validate Signed Patch Packs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'knowledge/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'knowledge/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-packs:
+    name: Verify Ed25519 Signed Patch Packs
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node scripts/check-ddragon-patch.mjs --offline
+      - run: npm run test
+      - run: npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - working-directory: src-tauri
+        run: cargo test --workspace patch_pack::tests

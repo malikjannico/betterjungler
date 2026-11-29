@@ -483,21 +483,23 @@ export function WinConditionView({
     const isDrafting = emptyReason === 'draft_in_progress' && draftProgress;
     const wantsAdc = role === 'bottom';
     return (
-      <EmptyState
-        icon={MapIcon}
-        title={
-          isDrafting
-            ? `Draft in progress · ${draftProgress.locked}/${draftProgress.total} picks locked`
-            : 'Win Plan & Map unlock once draft completes'
-        }
-        description={
-          isDrafting
-            ? wantsAdc
-              ? 'Your 2v2 bot matchup, level-2 wave plan, enemy jungler gank windows, and bot-lane vision targets lock in as soon as all 10 champions are confirmed.'
-              : `Your custom jungle route (Clear 1 from ${fmtClock(CAMP_SPAWN_SEC)}, ${fmtClock(objectiveTimings.scuttleInitialSec)} Scuttle), strong-side callout, and Season 2026 ward targets lock in as soon as all 10 champions are confirmed.`
-            : `Enter Champion Select and lock all 10 champions (or start a match) to generate a draft-specific Win Plan and ${wantsAdc ? 'bot-lane game plan' : 'jungle route sequence'}.`
-        }
-      />
+      <div className="pt-2">
+        <EmptyState
+          icon={MapIcon}
+          title={
+            isDrafting
+              ? `Draft in progress · ${draftProgress.locked}/${draftProgress.total} picks locked`
+              : 'Win Plan & Map unlock once draft completes'
+          }
+          description={
+            isDrafting
+              ? wantsAdc
+                ? 'Your 2v2 bot matchup, level-2 wave plan, enemy jungler gank windows, and bot-lane vision targets lock in as soon as all 10 champions are confirmed.'
+                : `Your custom jungle route (Clear 1 from ${fmtClock(CAMP_SPAWN_SEC)}, ${fmtClock(objectiveTimings.scuttleInitialSec)} Scuttle), strong-side callout, and Season 2026 ward targets lock in as soon as all 10 champions are confirmed.`
+              : `Enter Champion Select and lock all 10 champions (or start a match) to generate a draft-specific Win Plan and ${wantsAdc ? 'bot-lane game plan' : 'jungle route sequence'}.`
+          }
+        />
+      </div>
     );
   }
 
@@ -628,7 +630,7 @@ export function WinConditionView({
       : undefined;
 
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 pt-2">
         {header}
         <ObjectiveTrack marks={adcMarks} highlight={highlight} />
 
@@ -973,7 +975,7 @@ export function WinConditionView({
   const invadeRisk = jp.enemyJunglePlaybook.invadeRisk;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pt-2">
       {header}
       <ObjectiveTrack marks={baseMarks} highlight={[CAMP_SPAWN_SEC, scuttleSec]} />
 

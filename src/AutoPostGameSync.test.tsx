@@ -83,6 +83,8 @@ vi.mock('./services/tauriBridge', () => ({
   getCachedMatches: vi.fn().mockResolvedValue([DEMO_POST_GAME_MATCHES[1]!]),
   getActivePatchPack: vi.fn().mockResolvedValue(null),
   installSignedPatchPack: vi.fn(),
+  checkAndUpdatePatchPack: vi.fn().mockResolvedValue(null),
+  subscribePatchPackUpdated: vi.fn().mockResolvedValue(() => {}),
   loadLpHistory: vi.fn().mockResolvedValue([]),
   subscribeGameState: vi.fn().mockImplementation(async (onGame: (s: AppRuntimeState) => void) => {
     emitGameStateRef.current = onGame;

@@ -5,6 +5,7 @@ import { ChampSelectView } from './ChampSelectView';
 
 vi.mock('../services/ddragonService', () => ({
   getChampionIconUrl: (key: string) => `https://example.invalid/${key}.png`,
+  getItemIconUrl: (id: number) => `https://example.invalid/item/${id}.png`,
 }));
 
 describe('ChampSelectView', () => {
@@ -21,6 +22,19 @@ describe('ChampSelectView', () => {
     expect(screen.getByText(/Champion Pool & Rune Planner/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('option', { name: /Nocturne/i }));
     expect(screen.getByText(/Nocturne — Optimal Setup/i)).toBeInTheDocument();
+    expect(screen.getByText(/Core Build & Boots/i)).toBeInTheDocument();
+    expect(screen.getByText(/Strong Into/i)).toBeInTheDocument();
+    expect(screen.getByText(/Team Synergies & Clear Plan/i)).toBeInTheDocument();
+    expect(screen.getByText(/Skill Max:/i)).toBeInTheDocument();
+
+    // Switching to ADC in out-of-lobby planner shows full ADC pool (>18 champs), builds, support synergies & matchups
+    fireEvent.click(screen.getByRole('button', { name: /^ADC$/i }));
+    expect(screen.getByRole('option', { name: /Twitch/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: /Kai'Sa/i }));
+    expect(screen.getByText(/Kai'Sa — Optimal Setup/i)).toBeInTheDocument();
+    expect(screen.getByText(/Support Synergies & Lane Identity/i)).toBeInTheDocument();
+    expect(screen.getByText(/Lv 2 All-In/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Jungle$/i }));
 
     // 2. Hover Master Yi (11) as assigned Top (off-role) -> auto-follows Yi and displays unified Draft card
     const sessionYiOffRole = {

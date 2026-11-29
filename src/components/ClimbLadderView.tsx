@@ -27,6 +27,8 @@ import {
   KPI_META,
   MIN_GOAL_COMPLETION_GAMES,
   evaluateDivisionProgress,
+  formatDivisionTitle,
+  formatGoalTitle,
   isGoalTargetMet,
   isSessionTilting,
   syncGoalsWithRollingProgress,
@@ -541,7 +543,7 @@ export function ClimbLadderView({
       ? adcOffRoleExcludedCount > 0 && accountReady
       : emptyReason === 'only_off_role_matches';
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 pt-2">
         {header}
 
         {summonerProfile && (
@@ -661,9 +663,11 @@ export function ClimbLadderView({
   const rankLine = summonerProfile
     ? formatRankLine(summonerProfile.tier, summonerProfile.rank, null)
     : null;
+  const targetDivisionTitle = formatDivisionTitle(targetDivision);
+  const roleTierTitle = formatDivisionTitle(roleTier);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pt-2">
       {header}
 
       {sessionTilting && (
@@ -702,69 +706,84 @@ export function ClimbLadderView({
           aria-label="Division pace"
           className="flex flex-col gap-3 bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]"
         >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="m3-label-l flex items-center gap-1.5 uppercase tracking-wide">
-                <TrendingUp className="h-4 w-4" />
-                Division pace → {targetDivision}
-              </div>
-              {summonerProfile ? (
-                <div className="mt-1 flex items-baseline gap-2">
-                  <span className="m3-display num">{summonerProfile.leaguePoints}</span>
-                  <span className="m3-title-m">LP · {rankLine}</span>
-                </div>
-              ) : (
-                <div className="m3-headline-s mt-1">{roleTier} benchmark</div>
-              )}
+          <div className="flex items-center justify-between gap-2">
+            <div className="m3-label-l flex items-center gap-1.5 uppercase tracking-wide">
+              <TrendingUp className="h-4 w-4" />
+              Division Pace
             </div>
             <M3Chip size="sm" tone="primary">
               {isAdc ? 'ADC' : 'Jungle'}
             </M3Chip>
           </div>
 
+          <div>
+            {summonerProfile ? (
+              <div className="m3-headline-s num">
+                {rankLine} · {summonerProfile.leaguePoints} LP
+              </div>
+            ) : (
+              <div className="m3-headline-s">Climbing toward {targetDivisionTitle}</div>
+            )}
+            <p className="m3-body-s mt-0.5 opacity-85">
+              {summonerProfile ? (
+                <>
+                  Target: <b className="font-semibold">{targetDivisionTitle}</b> · Based on your last{' '}
+                  <b className="num font-semibold">{roleMatchCount}</b> ranked {roleNoun}{' '}
+                  {roleMatchCount === 1 ? 'game' : 'games'}
+                </>
+              ) : (
+                <>
+                  Comparing your last <b className="num font-semibold">{roleMatchCount}</b> ranked{' '}
+                  {roleNoun} {roleMatchCount === 1 ? 'game' : 'games'} against {roleTierTitle}{' '}
+                  targets
+                </>
+              )}
+              {roleMatchCount < MIN_GOAL_COMPLETION_GAMES && (
+                <span>
+                  {' '}
+                  · {roleMatchCount}/{MIN_GOAL_COMPLETION_GAMES} games to lock goals
+                </span>
+              )}
+              {roleExcluded > 0 && (
+                <span>
+                  {' '}
+                  · {roleExcluded} off-role excluded
+                </span>
+              )}
+            </p>
+          </div>
+
           <div className="space-y-1">
             <LinearProgress
               pct={readinessPct}
               color="var(--md-sys-color-primary)"
-              label={`${readinessPct}% ready for ${roleTier}`}
+              label={`${readinessPct}% of ${roleTierTitle} KPI targets met`}
             />
             <div className="m3-label-m num flex justify-between">
-              <span>{readinessPct}% KPI readiness</span>
-              <span>{roleTier}</span>
+              <span>
+                {readinessPct}% of {roleTierTitle} KPI targets met
+              </span>
+              <span>{roleTierTitle} Benchmark</span>
             </div>
           </div>
 
-          <p className="m3-body-m">
-            Rolling last <b className="num font-bold">{roleMatchCount}</b> ranked {roleNoun}{' '}
-            {roleMatchCount === 1 ? 'match' : 'matches'} at{' '}
-            <b className="num font-bold">{roleWinRate}% WR</b>
-            {roleMatchCount < MIN_GOAL_COMPLETION_GAMES && (
-              <span>
-                {' '}
-                · {roleMatchCount}/{MIN_GOAL_COMPLETION_GAMES} games toward reliable goal lock-in
-              </span>
-            )}
-            {roleExcluded > 0 && (
-              <span>
-                {' '}
-                · {roleExcluded} off-role game{roleExcluded === 1 ? '' : 's'} excluded
-              </span>
-            )}
-          </p>
-
           <div className="mt-auto grid grid-cols-3 gap-2">
             <div className="rounded-[16px] bg-[rgba(12,14,19,0.28)] px-3 py-2">
-              <div className="m3-label-m">Games</div>
+              <div className="m3-label-m">Recent Games</div>
               <div className="m3-title-l num">{roleMatchCount}</div>
             </div>
             <div className="rounded-[16px] bg-[rgba(12,14,19,0.28)] px-3 py-2">
-              <div className="m3-label-m">Win rate</div>
+              <div className="m3-label-m">Role Win Rate</div>
               <div className="m3-title-l num">{roleWinRate}%</div>
             </div>
             <div className="rounded-[16px] bg-[rgba(12,14,19,0.28)] px-3 py-2">
-              <div className="m3-label-m">Record</div>
+              <div className="m3-label-m">
+                {summonerProfile ? 'Season Record' : 'KPI Readiness'}
+              </div>
               <div className="m3-title-l num">
-                {summonerProfile ? `${summonerProfile.wins}W ${summonerProfile.losses}L` : '—'}
+                {summonerProfile
+                  ? `${summonerProfile.wins}W ${summonerProfile.losses}L`
+                  : `${readinessPct}%`}
               </div>
             </div>
           </div>
@@ -790,7 +809,9 @@ export function ClimbLadderView({
 
           {focusGoal ? (
             <>
-              <div className="m3-title-l">{focusGoal.title}</div>
+              <div className="m3-title-l text-balance leading-snug">
+                {formatGoalTitle(focusGoal.title)}
+              </div>
               <div className="space-y-1">
                 <LinearProgress
                   pct={focusPct}
@@ -855,16 +876,17 @@ export function ClimbLadderView({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">
-              {isAdc ? 'ADC' : 'Jungle'} KPIs vs {roleTier} benchmark
+              {isAdc ? 'ADC' : 'Jungle'} KPIs vs {roleTierTitle} Benchmark
             </h3>
             <p className="m3-body-s mt-0.5 text-[var(--md-sys-color-on-surface-variant)]">
-              You = rolling average of last {roleMatchCount} games · Baseline = shrunk EWM with IQR
+              You = rolling average of last {roleMatchCount} {roleNoun} games · Recent Trend =
+              recency-weighted average (EWM) &amp; typical middle-50% range (IQR)
             </p>
           </div>
           {isAdc ? (
             adcEvaluation.isProvisional && (
               <M3Chip size="sm" tone="warning" icon={<AlertTriangle className="h-3.5 w-3.5" />}>
-                Provisional benchmarks
+                Provisional Benchmarks
               </M3Chip>
             )
           ) : (
@@ -880,7 +902,12 @@ export function ClimbLadderView({
               <tr className="m3-label-m uppercase tracking-wide text-[var(--md-sys-color-outline)]">
                 <th className="px-2.5 pb-1 font-semibold">Metric</th>
                 <th className="px-2.5 pb-1 font-semibold">You</th>
-                <th className="px-2.5 pb-1 font-semibold">Baseline</th>
+                <th
+                  className="px-2.5 pb-1 font-semibold"
+                  title="EWM = Exponentially Weighted Moving average (weights your newest games higher). IQR = middle 50% range (25th to 75th percentile)."
+                >
+                  Recent Trend
+                </th>
                 <th className="px-2.5 pb-1 font-semibold">Target</th>
                 <th className="w-[22%] px-2.5 pb-1 font-semibold">Progress</th>
                 <th className="px-2.5 pb-1 text-right font-semibold">Status</th>
@@ -904,13 +931,22 @@ export function ClimbLadderView({
                         </span>
                       )}
                     </td>
-                    <td className="m3-label-m num px-2.5 py-2 whitespace-nowrap text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]">
+                    <td
+                      title={
+                        row.baseline
+                          ? `Weighted recent average (EWM): ${row.baseline.shrunkBaseline}${row.unit}. Typical middle-50% range (IQR): ${row.baseline.p25}–${row.baseline.p75}${row.unit}.`
+                          : 'Sync at least 2 ranked matches in this role to compute trend baseline.'
+                      }
+                      className="m3-label-m num px-2.5 py-2 whitespace-nowrap text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]"
+                    >
                       {row.baseline ? (
                         <>
-                          EWM {row.baseline.shrunkBaseline}
-                          {row.unit}
+                          <span>
+                            {row.baseline.shrunkBaseline}
+                            {row.unit}
+                          </span>
                           <div className="m3-faint">
-                            IQR {row.baseline.p25}–{row.baseline.p75}
+                            Typical {row.baseline.p25}–{row.baseline.p75}
                           </div>
                         </>
                       ) : (
@@ -939,6 +975,15 @@ export function ClimbLadderView({
             </tbody>
           </table>
         </div>
+
+        <p className="m3-body-s border-t border-[var(--md-sys-color-outline-variant)]/60 pt-2.5 text-[var(--md-sys-color-outline)]">
+          <strong className="font-semibold text-[var(--md-sys-color-on-surface-variant)]">
+            Glossary:
+          </strong>{' '}
+          <strong>Recent Trend (EWM)</strong> weights your newest games more heavily than older ones ·{' '}
+          <strong>Typical Range (IQR)</strong> shows your middle 50% of performances (25th–75th
+          percentile).
+        </p>
       </M3Card>
 
       {/* Stamina / Tilt & Confidence — role-isolated personal learning */}
@@ -966,12 +1011,12 @@ export function ClimbLadderView({
                 return (
                   <M3ListItem
                     key={sg.id}
-                    className="rounded-[16px] bg-[var(--md-sys-color-surface-container-high)]"
-                    title={sg.title}
+                    className="rounded-[16px] bg-[var(--md-sys-color-surface-container-high)] [&_.m3-list-item__title]:whitespace-normal [&_.m3-list-item__title]:leading-snug [&_.m3-list-item__title]:text-balance"
+                    title={formatGoalTitle(sg.title)}
                     description={
                       <span className="num">
-                        Current: {sg.currentValue}
-                        {sg.unit} → Target: {sg.targetValue}
+                        Now {sg.currentValue}
+                        {sg.unit} → Target {sg.lowerIsBetter ? '≤' : '≥'} {sg.targetValue}
                         {sg.unit}
                       </span>
                     }
@@ -993,7 +1038,7 @@ export function ClimbLadderView({
             <p className="m3-body-m text-[var(--md-ext-success)]">
               {roleMatchCount === 0
                 ? `Sync ${roleNoun} games to get recommended goals.`
-                : `All ${isAdc ? 'ADC' : 'Jungle'} KPIs meet ${roleTier} benchmarks — consider raising your Target Division in Settings.`}
+                : `All ${isAdc ? 'ADC' : 'Jungle'} KPIs meet ${roleTierTitle} benchmarks — consider raising your Target Division in Settings.`}
             </p>
           )}
 
@@ -1097,13 +1142,13 @@ export function ClimbLadderView({
                         <span className="min-w-0">
                           <span className="flex flex-wrap items-center gap-1.5">
                             <span
-                              className={`m3-title-s truncate ${
+                              className={`m3-title-s text-balance leading-snug ${
                                 completed
                                   ? 'text-[var(--md-sys-color-outline)] line-through'
                                   : 'text-[var(--md-sys-color-on-surface)]'
                               }`}
                             >
-                              {goal.title}
+                              {formatGoalTitle(goal.title)}
                             </span>
                             <M3Chip size="sm" tone="plain">
                               {goalRole(goal) === 'bottom' ? 'ADC' : 'Jungle'}
@@ -1114,8 +1159,10 @@ export function ClimbLadderView({
                               </M3Chip>
                             )}
                           </span>
-                          <span className="m3-label-m num block text-[var(--md-sys-color-on-surface-variant)]">
-                            Current: {goal.currentValue} · Target: {goal.targetValue}
+                          <span className="m3-label-m num mt-0.5 block text-[var(--md-sys-color-on-surface-variant)]">
+                            Now {goal.currentValue}
+                            {goal.unit} · Target {goal.lowerIsBetter ? '≤' : '≥'} {goal.targetValue}
+                            {goal.unit}
                           </span>
                         </span>
                       </button>

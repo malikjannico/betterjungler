@@ -22,6 +22,7 @@ import type {
   RecordingRecord,
   RecordingRuntimeStatus,
   RecordingSettings,
+  RemotePatchPackSyncResult,
   ReplaySeekResult,
   RunePageSpec,
   SqlPersonalLearningSummary,
@@ -733,4 +734,11 @@ export async function installSignedPatchPack(
   return invokeTauri<ActivePatchPackStatus>('install_signed_patch_pack', {
     envelopeJson,
   });
+}
+
+export async function checkAndUpdatePatchPack(): Promise<RemotePatchPackSyncResult | null> {
+  if (!isTauriEnvironment()) {
+    return null;
+  }
+  return invokeTauri<RemotePatchPackSyncResult>('check_and_update_patch_pack');
 }

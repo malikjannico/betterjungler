@@ -317,6 +317,14 @@ export interface AdcDivisionBenchmark {
   killParticipationPct: number;
 }
 
+export interface ChampionPackOverride {
+  coreItemIds?: number[];
+  situationalItemIds?: number[];
+  bootItemId?: number;
+  skillMaxOrder?: [string, string, string];
+  notes?: string;
+}
+
 export interface KnowledgePackPayload {
   objectiveTimings: ObjectiveTimingsConfig;
   smiteThresholds: SmiteThresholdsConfig;
@@ -324,6 +332,10 @@ export interface KnowledgePackPayload {
   roleBenchmarks?: {
     bottom?: Record<string, AdcDivisionBenchmark>;
   };
+  minAppVersion?: string;
+  removedItemIds?: number[];
+  itemRemap?: Record<string, number>;
+  championOverrides?: Record<string, ChampionPackOverride>;
 }
 
 export interface ActivePatchPackStatus {
@@ -334,6 +346,12 @@ export interface ActivePatchPackStatus {
   source: 'embedded' | 'hot_swapped' | 'embedded_fallback' | string;
   fallbackReason: string | null;
   payload: KnowledgePackPayload;
+}
+
+export interface RemotePatchPackSyncResult {
+  status: ActivePatchPackStatus;
+  updated: boolean;
+  message: string;
 }
 
 /**
@@ -550,12 +568,16 @@ export interface DdragonItemLite {
   id: number;
   name: string;
   cost: number;
+  /** False when retired/disabled on Summoner's Rift (map 11) or removed from shop. */
+  availableOnRift?: boolean;
 }
 
 export interface DdragonHydratedCatalog {
   patch: string;
   championsById: Record<number, DdragonChampionLite>;
   itemsById: Record<number, DdragonItemLite>;
+  runeIds?: number[];
+  runeNamesById?: Record<number, string>;
 }
 
 export type ActiveTab =

@@ -38,23 +38,51 @@ interface ReplayModeProps {
   roleLabel?: 'jungle' | 'bottom' | 'off_role';
 }
 
-const MAX_CONTIGUOUS_STEP_DIST = 260;
+function isInFountain(pt: NormalizedMapPoint): boolean {
+  return (pt.x <= 150 && pt.y >= 850) || (pt.x >= 850 && pt.y <= 150);
+}
 
 /**
- * Splits a trail into contiguous movement segments (breaking on fountain recalls / Teleports)
- * and renders smooth quadratic Bezier SVG curves through midpoints.
+ * Riot Match-V5 samples position once per minute, so normal jungle rotations move 300–580 SVG
+ * units in 60s. Only break the solid path on genuine recalls, respawns, or Teleports so jungle
+ * routes stay continuously connected instead of showing artificial gaps.
  */
-function buildSmoothPathSegments(points: NormalizedMapPoint[]): string[] {
-  if (points.length < 2) return [];
+function isRecallOrTeleportJump(prev: NormalizedMapPoint, pt: NormalizedMapPoint): boolean {
+  const dist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
+  if (dist > 680) return true;
+  return dist > 380 && (isInFountain(prev) || isInFountain(pt));
+}
+
+function buildSmoothCurvePath(pts: NormalizedMapPoint[]): string {
+  if (pts.length === 2) {
+    return `M ${pts[0]!.x.toFixed(1)} ${pts[0]!.y.toFixed(1)} L ${pts[1]!.x.toFixed(1)} ${pts[1]!.y.toFixed(1)}`;
+  }
+  let d = `M ${pts[0]!.x.toFixed(1)} ${pts[0]!.y.toFixed(1)}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const midX = (pts[i]!.x + pts[i + 1]!.x) / 2;
+    const midY = (pts[i]!.y + pts[i + 1]!.y) / 2;
+    d += ` Q ${pts[i]!.x.toFixed(1)} ${pts[i]!.y.toFixed(1)} ${midX.toFixed(1)} ${midY.toFixed(1)}`;
+  }
+  const last = pts[pts.length - 1]!;
+  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+  return d;
+}
+
+function buildJunglePathGeometry(points: NormalizedMapPoint[]): {
+  walkSegments: string[];
+  jumpLinks: Array<{ from: NormalizedMapPoint; to: NormalizedMapPoint }>;
+} {
+  if (points.length < 2) return { walkSegments: [], jumpLinks: [] };
   const groups: NormalizedMapPoint[][] = [];
+  const jumpLinks: Array<{ from: NormalizedMapPoint; to: NormalizedMapPoint }> = [];
   let current: NormalizedMapPoint[] = [points[0]!];
 
   for (let i = 1; i < points.length; i++) {
     const prev = points[i - 1]!;
     const pt = points[i]!;
-    const dist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
-    if (dist > MAX_CONTIGUOUS_STEP_DIST) {
+    if (isRecallOrTeleportJump(prev, pt)) {
       if (current.length >= 2) groups.push(current);
+      jumpLinks.push({ from: prev, to: pt });
       current = [pt];
     } else {
       current.push(pt);
@@ -62,20 +90,10 @@ function buildSmoothPathSegments(points: NormalizedMapPoint[]): string[] {
   }
   if (current.length >= 2) groups.push(current);
 
-  return groups.map((pts) => {
-    if (pts.length === 2) {
-      return `M ${pts[0]!.x.toFixed(1)} ${pts[0]!.y.toFixed(1)} L ${pts[1]!.x.toFixed(1)} ${pts[1]!.y.toFixed(1)}`;
-    }
-    let d = `M ${pts[0]!.x.toFixed(1)} ${pts[0]!.y.toFixed(1)}`;
-    for (let i = 1; i < pts.length - 1; i++) {
-      const midX = (pts[i]!.x + pts[i + 1]!.x) / 2;
-      const midY = (pts[i]!.y + pts[i + 1]!.y) / 2;
-      d += ` Q ${pts[i]!.x.toFixed(1)} ${pts[i]!.y.toFixed(1)} ${midX.toFixed(1)} ${midY.toFixed(1)}`;
-    }
-    const last = pts[pts.length - 1]!;
-    d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
-    return d;
-  });
+  return {
+    walkSegments: groups.map(buildSmoothCurvePath),
+    jumpLinks,
+  };
 }
 
 export type RiftMapProps = RouteModeProps | ReplayModeProps;
@@ -462,26 +480,30 @@ function ReplayRiftMap({
     visibleMarkers[visibleMarkers.length - 1] ??
     null;
 
-  const smoothPlayerSegments = useMemo(() => buildSmoothPathSegments(visiblePath), [visiblePath]);
-  const smoothEnemySegments = useMemo(
-    () => buildSmoothPathSegments(visibleEnemyPath),
-    [visibleEnemyPath]
+  const isJungleReplay = roleLabel === 'jungle';
+  const playerPathGeom = useMemo(
+    () => (isJungleReplay ? buildJunglePathGeometry(visiblePath) : { walkSegments: [], jumpLinks: [] }),
+    [isJungleReplay, visiblePath]
   );
-  const currentPos = visiblePath[visiblePath.length - 1] ?? null;
-  const currentEnemyPos = visibleEnemyPath[visibleEnemyPath.length - 1] ?? null;
+  const enemyPathGeom = useMemo(
+    () =>
+      isJungleReplay
+        ? buildJunglePathGeometry(visibleEnemyPath)
+        : { walkSegments: [], jumpLinks: [] },
+    [isJungleReplay, visibleEnemyPath]
+  );
+  const currentPos = isJungleReplay ? (visiblePath[visiblePath.length - 1] ?? null) : null;
+  const currentEnemyPos = isJungleReplay
+    ? (visibleEnemyPath[visibleEnemyPath.length - 1] ?? null)
+    : null;
 
   const replayHeading =
     roleLabel === 'bottom'
-      ? 'Bot Lane Path & Timeline Replay'
+      ? 'Bot Lane Timeline Replay'
       : roleLabel === 'off_role'
-        ? 'Match Path & Timeline Replay'
+        ? 'Match Timeline Replay'
         : 'Jungle Path & Timeline Replay';
-  const enemyGhostLabel =
-    roleLabel === 'bottom'
-      ? 'Enemy ADC Ghost'
-      : roleLabel === 'off_role'
-        ? 'Lane Opponent Ghost'
-        : 'Enemy Jungler Ghost';
+  const enemyGhostLabel = 'Enemy Jungler Ghost';
 
   return (
     <GlassSurface className="p-4">
@@ -491,19 +513,21 @@ function ReplayRiftMap({
         </h3>
 
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <button
-            type="button"
-            aria-pressed={showPath}
-            onClick={() => setShowPath((v) => !v)}
-            className={`rounded-full border px-2.5 py-0.5 font-medium transition motion-reduce:transition-none ${
-              showPath
-                ? 'border-white/25 bg-white/12 text-white'
-                : 'border-white/10 bg-white/[0.04] text-slate-400'
-            }`}
-          >
-            Path Trail
-          </button>
-          {enemyPathPoints.length > 1 && (
+          {isJungleReplay && (
+            <button
+              type="button"
+              aria-pressed={showPath}
+              onClick={() => setShowPath((v) => !v)}
+              className={`rounded-full border px-2.5 py-0.5 font-medium transition motion-reduce:transition-none ${
+                showPath
+                  ? 'border-white/25 bg-white/12 text-white'
+                  : 'border-white/10 bg-white/[0.04] text-slate-400'
+              }`}
+            >
+              Path Trail
+            </button>
+          )}
+          {isJungleReplay && enemyPathPoints.length > 1 && (
             <button
               type="button"
               aria-pressed={showEnemyGhost}
@@ -572,14 +596,33 @@ function ReplayRiftMap({
           >
             <OfficialRiftMapBase patchVersion={patchVersion} />
 
-            {showEnemyGhost &&
-              smoothEnemySegments.map((d, segIdx) => (
+            {isJungleReplay &&
+              showEnemyGhost &&
+              enemyPathGeom.jumpLinks.map((jump, jIdx) => (
+                <line
+                  key={`enemy-jump-${jIdx}`}
+                  x1={jump.from.x}
+                  y1={jump.from.y}
+                  x2={jump.to.x}
+                  y2={jump.to.y}
+                  stroke={RIFT_PALETTE.enemyGhostStroke}
+                  strokeOpacity={0.22}
+                  strokeWidth="1.4"
+                  vectorEffect="non-scaling-stroke"
+                  strokeDasharray="2 6"
+                  strokeLinecap="round"
+                />
+              ))}
+
+            {isJungleReplay &&
+              showEnemyGhost &&
+              enemyPathGeom.walkSegments.map((d, segIdx) => (
                 <path
                   key={`enemy-seg-${segIdx}`}
                   d={d}
                   fill="none"
                   stroke={RIFT_PALETTE.enemyGhostStroke}
-                  strokeOpacity={0.35 + ((segIdx + 1) / smoothEnemySegments.length) * 0.45}
+                  strokeOpacity={0.35 + ((segIdx + 1) / enemyPathGeom.walkSegments.length) * 0.45}
                   strokeWidth="2.4"
                   vectorEffect="non-scaling-stroke"
                   strokeDasharray="6 5"
@@ -588,7 +631,7 @@ function ReplayRiftMap({
                 />
               ))}
 
-            {showEnemyGhost && currentEnemyPos && (
+            {isJungleReplay && showEnemyGhost && currentEnemyPos && (
               <circle
                 cx={currentEnemyPos.x}
                 cy={currentEnemyPos.y}
@@ -599,9 +642,28 @@ function ReplayRiftMap({
               />
             )}
 
-            {showPath &&
-              smoothPlayerSegments.map((d, segIdx) => {
-                const segAlpha = 0.45 + ((segIdx + 1) / smoothPlayerSegments.length) * 0.55;
+            {isJungleReplay &&
+              showPath &&
+              playerPathGeom.jumpLinks.map((jump, jIdx) => (
+                <line
+                  key={`player-jump-${jIdx}`}
+                  x1={jump.from.x}
+                  y1={jump.from.y}
+                  x2={jump.to.x}
+                  y2={jump.to.y}
+                  stroke="#38bdf8"
+                  strokeOpacity={0.28}
+                  strokeWidth="1.6"
+                  vectorEffect="non-scaling-stroke"
+                  strokeDasharray="3 6"
+                  strokeLinecap="round"
+                />
+              ))}
+
+            {isJungleReplay &&
+              showPath &&
+              playerPathGeom.walkSegments.map((d, segIdx) => {
+                const segAlpha = 0.55 + ((segIdx + 1) / playerPathGeom.walkSegments.length) * 0.45;
                 return (
                   <g key={`player-seg-${segIdx}`}>
                     <path
@@ -628,7 +690,24 @@ function ReplayRiftMap({
                 );
               })}
 
-            {showPath && currentPos && (
+            {isJungleReplay &&
+              showPath &&
+              visiblePath.map((pt, idx) => (
+                <circle
+                  key={`wp-${pt.minute}-${idx}`}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r="4"
+                  fill="#0b1220"
+                  stroke="#38bdf8"
+                  strokeWidth="1.8"
+                  opacity={idx === visiblePath.length - 1 ? 0 : 0.75}
+                >
+                  <title>{`Minute ${pt.minute}`}</title>
+                </circle>
+              ))}
+
+            {isJungleReplay && showPath && currentPos && (
               <g>
                 <circle
                   cx={currentPos.x}
@@ -741,7 +820,12 @@ function ReplayRiftMap({
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-sky-400" /> Objective
             </span>
-            {enemyPathPoints.length > 1 && (
+            {isJungleReplay && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-3 bg-[#38bdf8]" /> Jungle Path
+              </span>
+            )}
+            {isJungleReplay && enemyPathPoints.length > 1 && (
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-0.5 w-3 border-t border-dashed border-rose-400" /> Enemy Ghost
               </span>

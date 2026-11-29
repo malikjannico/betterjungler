@@ -2,6 +2,20 @@
 
 All notable changes to **BetterJungler** are documented in this file.
 
+## [2.3.0] - 2026-11-29
+
+### Added
+- **3-Layer Patch Knowledge Auto-Update Pipeline**: Live Data Dragon rune (`runesReforged.json`), item gold-cost, and Summoner's Rift availability (`availableOnRift`) hydration; remote Ed25519-signed patch pack fetching (`check_and_update_patch_pack` / `knowledge/latest.json`) with key rotation, strict HTTPS + `/malikjannico/betterjungler/` allowlist, bounded streaming downloads, `minAppVersion` checks, anti-rollback protection, and `championOverrides` merging across Champ Select, Live Coach, and ADC Live engines; plus 6-hour GitHub Actions patch watcher (`patch-watch.yml`), `check-ddragon-patch.mjs`, and manual pack-signing workflow (`publish-pack.yml`).
+- **Full Out-of-Lobby Champ Select Planner**: Browse the full Jungle/ADC roster outside of draft with complete Core Build & Boots, Situational Pivots, Matchups, Synergies, Skill Max, Runes, and Summoner Spells previews.
+- **ADC High-Elo Meta Sampling (`high_elo_sampler.rs`)**: Generalized high-elo sampling to aggregate both `JUNGLE` and `BOTTOM` roles.
+
+### Changed
+- **Climb & Goals Clarity**: Redesigned `Division Pace` card (mirroring `Match Focus`), normalized rank labels (`Emerald Benchmark`), replaced ASCII `<=` goal titles with clean wrapping templates, explained `Recent Trend` / `Typical p25–p75` (EWM & IQR glossary), improved compact LP Climb Progression layout, and placed Multi-Game Death Heatmap zone death counts cleanly below the map.
+- **Role-Aware Post-Game Replay & Alignment**: Removed non-jungler movement lines and ghost toggles from Bot Lane / Match Timeline Replays, tightened Jungle recall/teleport jump breaks with subtle dotted recall links and minute waypoints, and aligned `Last Game Takeaway` and `Focus Verdict` cards to equal height.
+
+### Fixed
+- **Subpage Sticky Header & Left Nav Rail Alignment**: Eliminated the sticky gap above Post-Game Review and Settings subpage bars (opacity-only view transition without parent `transform`), pinned the left nav collapse/expand toggle to a constant horizontal position, and aligned the League Client / Live Match status divider continuously with the bottom Riot legal disclaimer border.
+
 ## [2.2.0] - 2026-11-28
 
 ### Added

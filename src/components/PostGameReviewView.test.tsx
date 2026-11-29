@@ -82,17 +82,23 @@ describe('PostGameReviewView stacked match cards, ADC grading & role normalizati
     const jgCard = screen.getByRole('button', { name: /Open Wukong, vs Kha'Zix/i });
     expect(jgCard).toBeInTheDocument();
 
-    // Open Jungle detail page -> renders KPIs, RiftMap timeline slider, and "← All Matches"
+    // Open Jungle detail page -> renders KPIs, RiftMap timeline slider, path trail, and "← All Matches"
     fireEvent.click(jgCard);
     expect(screen.getByRole('heading', { name: "Wukong vs Kha'Zix" })).toBeInTheDocument();
     expect(screen.getByRole('slider', { name: 'Inspect match timeline minute' })).toBeInTheDocument();
+    expect(screen.getByText(/Jungle Path & Timeline Replay/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Path Trail' })).toBeInTheDocument();
 
     // Return to match list and open graded ADC detail page (Jinx vs Ezreal)
+    // Non-jungle replay omits Path Trail & Enemy Ghost movement lines
     fireEvent.click(screen.getByRole('button', { name: /Back to all matches/i }));
     fireEvent.click(screen.getByRole('button', { name: /Open Jinx, vs Ezreal/i }));
     expect(screen.getByRole('heading', { name: 'Jinx vs Ezreal' })).toBeInTheDocument();
     expect(screen.getByText(/Provisional Benchmark/i)).toBeInTheDocument();
     expect(screen.getByText(/Lane Gold Diff @15/i)).toBeInTheDocument();
+    expect(screen.getByText(/Bot Lane Timeline Replay/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Path Trail' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Ghost/i })).not.toBeInTheDocument();
 
     // Return to match list and open Top off-role card -> ungraded scoreboard only, no AI Debrief
     fireEvent.click(screen.getByRole('button', { name: /Back to all matches/i }));

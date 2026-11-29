@@ -1,0 +1,53 @@
+name: Watch LoL Data Dragon Patch
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  patch-audit:
+    name: Audit Live DDragon vs Signed Patch Pack
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: audit
+        run: node scripts/check-ddragon-patch.mjs --report=patch-report.md
+      - name: Open issue when a new League patch lands
+        if: steps.audit.outputs.patch_stale == 'true'
+        uses: actions/github-script@v7
+        env:
+          LIVE_PATCH: ${{ steps.audit.outputs.live_patch }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const livePatch = process.env.LIVE_PATCH || '';
+            if (!/^\d+\.\d+\.\d+$/.test(livePatch)) {
+              throw new Error(`Invalid LIVE_PATCH: ${livePatch}`);
+            }
+            const report = fs.readFileSync('patch-report.md', 'utf8');
+            const title = `Patch ${livePatch}: Review & Sign Updated Patch Pack`;
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'patch-pack',
+              per_page: 20,
+            });
+            const existing = issues.find((i) => i.title === title);
+            if (!existing) {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body: `${report}\nNext step: update \`knowledge/${livePatch}.json\` & \`knowledge/latest.json\`, sign with \`node scripts/sign-patch-pack.mjs --write\`, and merge to \`main\`.`,
+                labels: ['patch-pack'],
+              });
+            }

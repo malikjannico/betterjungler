@@ -1411,10 +1411,34 @@ export function getHydratedDdragonCatalog(): DdragonHydratedCatalog | null {
   return hydratedDdragon;
 }
 
+/**
+ * Returns `true` when the item exists and is purchasable on Summoner's Rift (`maps["11"]` and
+ * `inStore` are not false), or when no full DDragon catalog (`>= 50` items) is loaded.
+ */
+export function isItemAvailableInLivePatch(itemId: number): boolean {
+  if (!hydratedDdragon) return true;
+  const count = Object.keys(hydratedDdragon.itemsById).length;
+  if (count < 50) return true;
+  const item = hydratedDdragon.itemsById[itemId];
+  return Boolean(item && item.availableOnRift !== false);
+}
+
+export function getLiveRuneIds(): Set<number> | undefined {
+  if (!hydratedDdragon?.runeIds || hydratedDdragon.runeIds.length === 0) {
+    return undefined;
+  }
+  return new Set(hydratedDdragon.runeIds);
+}
+
 export function resolveItemMetadata(itemId: number): ItemMetadata | undefined {
   const curated = ITEM_CATALOG[itemId];
-  if (curated) return curated;
   const dd = hydratedDdragon?.itemsById[itemId];
+  if (curated) {
+    if (dd && dd.cost > 0 && dd.cost !== curated.cost) {
+      return { ...curated, cost: dd.cost };
+    }
+    return curated;
+  }
   if (!dd) return undefined;
   return {
     id: dd.id,

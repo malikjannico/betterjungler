@@ -28,9 +28,66 @@ export interface M3NavRailProps<T extends string> {
   phase?: GamePhase;
   lcuConnected: boolean;
   liveClientConnected: boolean;
+  /** Render the League Client / Live Match block in an external aligned footer bar instead. */
+  hideStatus?: boolean;
   /** Extra slot above the status block (e.g. update pill). */
   footer?: ReactNode;
   className?: string;
+}
+
+export function M3NavRailStatus({
+  collapsed,
+  lcuConnected,
+  liveClientConnected,
+  className,
+}: {
+  collapsed: boolean;
+  lcuConnected: boolean;
+  liveClientConnected: boolean;
+  className?: string;
+}) {
+  const lcuLabel = lcuConnected ? 'Ready' : 'Standby';
+  const liveLabel = liveClientConnected ? 'Active' : 'Standby';
+  return (
+    <div
+      data-expanded={collapsed ? 'false' : 'true'}
+      className={cx('m3-body-s m3-muted', className)}
+    >
+      {collapsed ? (
+        <>
+          <span
+            title={`League Client: ${lcuLabel}`}
+            aria-label={`League Client: ${lcuLabel}`}
+            role="img"
+            className={cx('m3-dot', lcuConnected && 'm3-dot--on')}
+          />
+          <span
+            title={`Live Match: ${liveLabel}`}
+            aria-label={`Live Match: ${liveLabel}`}
+            role="img"
+            className={cx('m3-dot', liveClientConnected && 'm3-dot--on m3-dot--pulse')}
+          />
+        </>
+      ) : (
+        <>
+          <div className="m3-rail__status-row">
+            <span className="inline-flex items-center gap-2">
+              <span className={cx('m3-dot', lcuConnected && 'm3-dot--on')} />
+              League Client
+            </span>
+            <span className="m3-faint">{lcuLabel}</span>
+          </div>
+          <div className="m3-rail__status-row">
+            <span className="inline-flex items-center gap-2">
+              <span className={cx('m3-dot', liveClientConnected && 'm3-dot--on m3-dot--pulse')} />
+              Live Match
+            </span>
+            <span className="m3-faint">{liveLabel}</span>
+          </div>
+        </>
+      )}
+    </div>
+  );
 }
 
 const PHASE_LABELS: Record<GamePhase, string> = {
@@ -69,6 +126,7 @@ export function M3NavRail<T extends string>({
   phase = 'idle',
   lcuConnected,
   liveClientConnected,
+  hideStatus = false,
   footer,
   className,
 }: M3NavRailProps<T>) {
@@ -97,9 +155,6 @@ export function M3NavRail<T extends string>({
     );
   }
 
-  const lcuLabel = lcuConnected ? 'Ready' : 'Standby';
-  const liveLabel = liveClientConnected ? 'Active' : 'Standby';
-
   return (
     <nav
       aria-label="Primary navigation"
@@ -107,22 +162,24 @@ export function M3NavRail<T extends string>({
       className={cx('m3-rail', className)}
     >
       <div className="m3-rail__head">
-        <div className="m3-rail__brand" data-tauri-drag-region>
-          {brand && <span className="pointer-events-none flex shrink-0">{brand}</span>}
-          {expanded && brandText && (
-            <span className="pointer-events-none min-w-0 truncate">{brandText}</span>
-          )}
-        </div>
         <button
           type="button"
           aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
           aria-expanded={expanded}
           title={`${collapsed ? 'Expand' : 'Collapse'} navigation (Ctrl+B)`}
           onClick={onToggleCollapsed}
-          className="m3-icon-btn m3-state"
+          className="m3-rail__toggle m3-icon-btn m3-state"
         >
           {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
         </button>
+        {expanded && (brand || brandText) && (
+          <div className="m3-rail__brand" data-tauri-drag-region>
+            {brand && <span className="pointer-events-none flex shrink-0">{brand}</span>}
+            {brandText && (
+              <span className="pointer-events-none min-w-0 truncate">{brandText}</span>
+            )}
+          </div>
+        )}
       </div>
 
       <div
@@ -140,41 +197,14 @@ export function M3NavRail<T extends string>({
         {bottomItems.length > 0 && <div className="m3-rail__dests">{bottomItems.map(renderDest)}</div>}
         {footer && <div className={expanded ? 'px-3' : 'flex justify-center'}>{footer}</div>}
 
-        <div className="m3-rail__status m3-body-s m3-muted">
-          {collapsed ? (
-            <>
-              <span
-                title={`League Client: ${lcuLabel}`}
-                aria-label={`League Client: ${lcuLabel}`}
-                role="img"
-                className={cx('m3-dot', lcuConnected && 'm3-dot--on')}
-              />
-              <span
-                title={`Live Match: ${liveLabel}`}
-                aria-label={`Live Match: ${liveLabel}`}
-                role="img"
-                className={cx('m3-dot', liveClientConnected && 'm3-dot--on m3-dot--pulse')}
-              />
-            </>
-          ) : (
-            <>
-              <div className="m3-rail__status-row">
-                <span className="inline-flex items-center gap-2">
-                  <span className={cx('m3-dot', lcuConnected && 'm3-dot--on')} />
-                  League Client
-                </span>
-                <span className="m3-faint">{lcuLabel}</span>
-              </div>
-              <div className="m3-rail__status-row">
-                <span className="inline-flex items-center gap-2">
-                  <span className={cx('m3-dot', liveClientConnected && 'm3-dot--on m3-dot--pulse')} />
-                  Live Match
-                </span>
-                <span className="m3-faint">{liveLabel}</span>
-              </div>
-            </>
-          )}
-        </div>
+        {!hideStatus && (
+          <M3NavRailStatus
+            collapsed={collapsed}
+            lcuConnected={lcuConnected}
+            liveClientConnected={liveClientConnected}
+            className="m3-rail__status"
+          />
+        )}
       </div>
     </nav>
   );

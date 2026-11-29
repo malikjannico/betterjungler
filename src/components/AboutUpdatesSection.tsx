@@ -3,10 +3,12 @@ import { CircleCheck, Download, FolderOpen, RefreshCw, ScrollText, ShieldCheck }
 import changelogRaw from '../../CHANGELOG.md?raw';
 import { parseChangelog } from '../domain/changelogParser';
 import { formatClock } from '../domain/liveCoachEngine';
+import { isPackStale } from '../domain/patchKnowledgeEngine';
 import { openLogsFolder } from '../services/tauriBridge';
 import type {
   ActivePatchPackStatus,
   AppMetaInfo,
+  RemotePatchPackSyncResult,
   UpdateCheckResult,
   UpdateMode,
 } from '../types/coaching';
@@ -24,11 +26,13 @@ interface AboutUpdatesSectionProps {
   canInstallUpdateSafely: boolean;
   isTauri: boolean;
   patchPackStatus?: ActivePatchPackStatus | null;
+  ddragonPatch?: string;
   onUpdateModeChange: (mode: UpdateMode) => void;
   onCheckUpdate: () => Promise<void>;
   onInstallUpdate: () => Promise<void>;
   onStageUpdate: () => Promise<void>;
   onInstallPatchPack?: (envelopeJson: string) => Promise<void>;
+  onCheckRemotePatchPack?: () => Promise<RemotePatchPackSyncResult | null>;
 }
 
 const FIELD_CLASS =
@@ -58,22 +62,45 @@ export function AboutUpdatesSection({
   canInstallUpdateSafely,
   isTauri,
   patchPackStatus,
+  ddragonPatch,
   onUpdateModeChange,
   onCheckUpdate,
   onInstallUpdate,
   onStageUpdate,
   onInstallPatchPack,
+  onCheckRemotePatchPack,
 }: AboutUpdatesSectionProps) {
   const ids = useId();
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [packImportOpen, setPackImportOpen] = useState(false);
   const [packJsonInput, setPackJsonInput] = useState('');
   const [packBusy, setPackBusy] = useState(false);
+  const [checkingRemotePack, setCheckingRemotePack] = useState(false);
   const [packMessage, setPackMessage] = useState<string | null>(null);
   const [packError, setPackError] = useState<string | null>(null);
   const [logsError, setLogsError] = useState<string | null>(null);
   const changelogEntries = useMemo(() => parseChangelog(changelogRaw), []);
   const changelogId = `${ids}-changelog`;
+  const packStale = Boolean(
+    patchPackStatus && ddragonPatch && isPackStale(ddragonPatch, patchPackStatus.patch)
+  );
+
+  async function handleCheckRemotePack() {
+    if (!onCheckRemotePatchPack || checkingRemotePack) return;
+    setCheckingRemotePack(true);
+    setPackError(null);
+    setPackMessage(null);
+    try {
+      const res = await onCheckRemotePatchPack();
+      if (res) {
+        setPackMessage(res.message);
+      }
+    } catch (err) {
+      setPackError(err instanceof Error ? err.message : 'Remote patch pack check failed.');
+    } finally {
+      setCheckingRemotePack(false);
+    }
+  }
 
   async function handleInstallPack() {
     if (!onInstallPatchPack || !packJsonInput.trim() || packBusy) return;
@@ -268,11 +295,34 @@ export function AboutUpdatesSection({
               {patchPackStatus.metaVerified && (
                 <M3Chip tone="primary" size="sm" label="Meta Pack Verified" />
               )}
+              {packStale && ddragonPatch && (
+                <M3Chip
+                  tone="warning"
+                  size="sm"
+                  label={`Patch ${ddragonPatch} pack pending`}
+                />
+              )}
+              {onCheckRemotePatchPack && isTauri && (
+                <M3Button
+                  variant="tonal"
+                  size="sm"
+                  disabled={checkingRemotePack || packBusy}
+                  icon={
+                    <RefreshCw
+                      aria-hidden
+                      className={cx('h-4 w-4', checkingRemotePack && 'animate-spin')}
+                    />
+                  }
+                  onClick={() => void handleCheckRemotePack()}
+                >
+                  {checkingRemotePack ? 'Checking Pack...' : 'Check Remote Pack'}
+                </M3Button>
+              )}
               {onInstallPatchPack && isTauri && (
                 <M3Button
                   variant="outlined"
                   size="sm"
-                  disabled={packBusy}
+                  disabled={packBusy || checkingRemotePack}
                   onClick={() => setPackImportOpen((prev) => !prev)}
                 >
                   {packImportOpen ? 'Cancel' : 'Import Pack JSON'}

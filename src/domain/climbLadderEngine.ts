@@ -35,45 +35,75 @@ export const KPI_META: Record<
     label: 'Jungle Farm Tempo',
     unit: 'CS/m',
     lowerIsBetter: false,
-    goalTemplate: 'Maintain >= {target} CS/min across ranked games',
+    goalTemplate: 'Average {target}+ CS/min',
   },
   goldDiffAt15: {
     label: 'Early Gold Lead @15',
     unit: 'g',
     lowerIsBetter: false,
-    goalTemplate: 'Average >= +{target}g Gold Diff @ 15m',
+    goalTemplate: 'Reach +{target}g Gold Diff @15',
   },
   objectiveSharePct: {
     label: 'Objective Control Share',
     unit: '%',
     lowerIsBetter: false,
-    goalTemplate: 'Control >= {target}% of Dragons, Grubs, Herald & Baron',
+    goalTemplate: 'Control {target}%+ Major Objectives',
   },
   preObjectiveDeaths: {
     label: 'Pre-Objective Deaths',
     unit: '/game',
     lowerIsBetter: true,
-    goalTemplate: 'Keep Pre-Objective Deaths <= {target}/game',
+    goalTemplate: 'Max {target} Pre-Objective Deaths',
   },
   earlyDeaths: {
     label: 'Early Deaths (<10m)',
     unit: '/game',
     lowerIsBetter: true,
-    goalTemplate: 'Keep Early Deaths (<10m) <= {target}/game',
+    goalTemplate: 'Max {target} Early Deaths (<10m)',
   },
   visionPerMin: {
     label: 'Vision Score / Min',
     unit: '/m',
     lowerIsBetter: false,
-    goalTemplate: 'Reach >= {target} Vision Score/min with regular Control Wards',
+    goalTemplate: 'Reach {target}+ Vision Score/min',
   },
   killParticipationPct: {
     label: 'Kill Participation',
     unit: '%',
     lowerIsBetter: false,
-    goalTemplate: 'Impact >= {target}% of team kills via strong-side pathing',
+    goalTemplate: 'Reach {target}%+ Kill Participation',
   },
 };
+
+/** Formats "EMERALD" -> "Emerald" and "EMERALD IV" -> "Emerald IV" cleanly. */
+export function formatDivisionTitle(divOrTier: string): string {
+  const parts = divOrTier.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'Platinum';
+  const tier = parts[0]!;
+  const titleTier = tier.charAt(0).toUpperCase() + tier.slice(1).toLowerCase();
+  return parts[1] ? `${titleTier} ${parts[1].toUpperCase()}` : titleTier;
+}
+
+/**
+ * Formats persisted or fresh climb-goal titles into crisp scannable titles without
+ * raw ASCII operators (`<=`, `>=`) or mid-number wrapping.
+ */
+export function formatGoalTitle(title: string): string {
+  const trimmed = title.trim();
+  const legacyPre14 = trimmed.match(/^Keep deaths before 14:00\s*<=\s*([\d.]+)(?:\/game)?$/i);
+  if (legacyPre14) return `Max ${legacyPre14[1]} Lane Deaths Before 14:00`;
+
+  const legacyPreObj = trimmed.match(/^Keep Pre-Objective Deaths\s*<=\s*([\d.]+)(?:\/game)?$/i);
+  if (legacyPreObj) return `Max ${legacyPreObj[1]} Pre-Objective Deaths`;
+
+  const legacyEarly = trimmed.match(/^Keep Early Deaths \(<10m\)\s*<=\s*([\d.]+)(?:\/game)?$/i);
+  if (legacyEarly) return `Max ${legacyEarly[1]} Early Deaths (<10m)`;
+
+  return trimmed
+    .replace(/\s*<=\s*/g, ' ≤\u00A0')
+    .replace(/\s*>=\s*/g, ' ≥\u00A0')
+    .replace(/\/game\b/gi, '/g');
+}
 
 export const MIN_GOAL_COMPLETION_GAMES = 10;
 

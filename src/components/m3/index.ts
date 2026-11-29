@@ -11,7 +11,7 @@ export { M3ListItem } from './M3ListItem';
 export type { M3ListItemProps } from './M3ListItem';
 export { TopBarPill, SummonerProfilePill, formatRankLine, splitRiotId } from './TopBarPill';
 export type { TopBarPillProps, TopBarPillTone, SummonerProfilePillProps } from './TopBarPill';
-export { M3NavRail } from './M3NavRail';
+export { M3NavRail, M3NavRailStatus } from './M3NavRail';
 export type { M3NavRailItem, M3NavRailProps } from './M3NavRail';
 export { M3TopAppBar } from './M3TopAppBar';
 export type { M3TopAppBarProps } from './M3TopAppBar';

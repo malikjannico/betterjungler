@@ -76,8 +76,21 @@ interface RawDdragonItemJson {
     {
       name: string;
       gold?: { total?: number };
+      inStore?: boolean;
+      maps?: Record<string, boolean>;
     }
   >;
+}
+
+interface RawDdragonRuneTreeJson {
+  id: number;
+  name: string;
+  slots?: Array<{
+    runes?: Array<{
+      id: number;
+      name: string;
+    }>;
+  }>;
 }
 
 export async function syncFullDdragonCatalog(
@@ -86,9 +99,12 @@ export async function syncFullDdragonCatalog(
   const existing = loadCachedDdragonCatalog();
   try {
     const patch = preferredPatch ?? (await fetchLatestPatchVersion());
-    const [champRes, itemRes] = await Promise.all([
+    const [champRes, itemRes, runesRes] = await Promise.all([
       fetch(`https://ddragon.leagueoflegends.com/cdn/${patch}/data/en_US/champion.json`),
       fetch(`https://ddragon.leagueoflegends.com/cdn/${patch}/data/en_US/item.json`),
+      fetch(`https://ddragon.leagueoflegends.com/cdn/${patch}/data/en_US/runesReforged.json`).catch(
+        () => null
+      ),
     ]);
 
     if (!champRes.ok || !itemRes.ok) {
@@ -115,15 +131,48 @@ export async function syncFullDdragonCatalog(
     for (const [idStr, item] of Object.entries(itemJson.data ?? {})) {
       const id = Number(idStr);
       if (Number.isFinite(id) && id > 0) {
+        const availableOnRift = item.maps?.['11'] !== false && item.inStore !== false;
         itemsById[id] = {
           id,
           name: item.name,
           cost: item.gold?.total ?? 0,
+          availableOnRift,
         };
       }
     }
 
-    const catalog: DdragonHydratedCatalog = { patch, championsById, itemsById };
+    const runeNamesById: Record<number, string> = {};
+    const runeIds: number[] = [];
+    if (runesRes && runesRes.ok) {
+      try {
+        const trees = (await runesRes.json()) as RawDdragonRuneTreeJson[];
+        if (Array.isArray(trees)) {
+          for (const tree of trees) {
+            if (Number.isFinite(tree.id) && tree.id > 0) {
+              runeIds.push(tree.id);
+              runeNamesById[tree.id] = tree.name;
+            }
+            for (const slot of tree.slots ?? []) {
+              for (const rune of slot.runes ?? []) {
+                if (Number.isFinite(rune.id) && rune.id > 0) {
+                  runeIds.push(rune.id);
+                  runeNamesById[rune.id] = rune.name;
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: continue with empty live rune set
+      }
+    }
+
+    const catalog: DdragonHydratedCatalog = {
+      patch,
+      championsById,
+      itemsById,
+      ...(runeIds.length > 0 ? { runeIds, runeNamesById } : {}),
+    };
     cachedPatch = patch;
     hydrateDdragonCatalog(catalog);
     if (typeof localStorage !== 'undefined') {

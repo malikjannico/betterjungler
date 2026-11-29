@@ -12,9 +12,14 @@ import {
   resolveAdcItem,
   type AdcChampionProfile,
 } from '../../data/adcKnowledgePack';
-import { CHAMPION_META_TABLE, resolveItemMetadata } from '../../data/jungleKnowledgePack';
+import {
+  CHAMPION_META_TABLE,
+  isItemAvailableInLivePatch,
+  resolveItemMetadata,
+} from '../../data/jungleKnowledgePack';
 import { getNonTrinketItems, hasCompletedBoots, isBootItem } from '../itemDetection';
 import { assessLiveThreats, formatClock, resolveSelfPlayer } from '../liveCoachEngine';
+import { resolveChampionBuildForProfile } from '../patchKnowledgeEngine';
 import type {
   AdaptiveBuildPlan,
   AdcDivisionBenchmark,
@@ -237,8 +242,11 @@ export function computeAdcAdaptiveBuild(
   }
 
   // --- Queue assembly ---
+  const resolvedProfileBuild = profile
+    ? resolveChampionBuildForProfile(profile.championId, profile)
+    : null;
   const queue: Array<{ id: number; reason: string; components?: number[] }> = [];
-  const core = (profile?.coreItemIds ?? []).filter((id) => !ownedIds.has(id));
+  const core = (resolvedProfileBuild?.coreItemIds ?? []).filter((id) => !ownedIds.has(id));
   const coreEntries = core.map((id) => ({
     id,
     reason: ADC_ITEM_CATALOG[id]?.shortReason ?? 'Core ADC spike',
@@ -252,7 +260,7 @@ export function computeAdcAdaptiveBuild(
   }
 
   if (!ownsBoots) {
-    let bootId: number = profile?.bootItemId ?? ADC_ITEM_IDS.berserkersGreaves;
+    let bootId: number = resolvedProfileBuild?.bootItemId ?? ADC_ITEM_IDS.berserkersGreaves;
     let bootReason = "Standard ADC boots: Berserker's Greaves attack speed";
     if (bootId === ADC_ITEM_IDS.bootsOfSwiftness) {
       bootReason = 'Boots of Swiftness for kiting tempo';
@@ -263,10 +271,12 @@ export function computeAdcAdaptiveBuild(
       bootId = ADC_ITEM_IDS.bootsOfSwiftness;
       bootReason = 'Heavy slows/CC -> Boots of Swiftness fallback for slow resist & kiting';
     }
-    queue.splice(Math.min(1, queue.length), 0, { id: bootId, reason: bootReason });
+    if (isItemAvailableInLivePatch(bootId)) {
+      queue.splice(Math.min(1, queue.length), 0, { id: bootId, reason: bootReason });
+    }
   }
 
-  for (const id of profile?.situationalItemIds ?? []) {
+  for (const id of resolvedProfileBuild?.situationalItemIds ?? []) {
     if (!queue.some((q) => q.id === id)) {
       queue.push({ id, reason: ADC_ITEM_CATALOG[id]?.shortReason ?? 'Situational ADC item' });
     }

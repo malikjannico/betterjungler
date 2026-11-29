@@ -8,6 +8,7 @@
  * Patch 16.23.1 allow-lists below (`ADC_VERIFIED_PERK_IDS`, `ADC_ITEM_CATALOG`).
  */
 import type { ItemMetadata, MetaTier, RunePageSpec } from '../types/coaching';
+import { getHydratedDdragonCatalog } from './jungleKnowledgePack';
 
 export const ADC_KNOWLEDGE_PACK_PATCH = '16.23.1';
 
@@ -804,7 +805,22 @@ export function findSupportArchetype(championId: number): SupportArchetypeEntry 
 }
 
 export function resolveAdcItem(itemId: number): ItemMetadata | undefined {
-  return ADC_ITEM_CATALOG[itemId];
+  const curated = ADC_ITEM_CATALOG[itemId];
+  const dd = getHydratedDdragonCatalog()?.itemsById[itemId];
+  if (curated) {
+    if (dd && dd.cost > 0 && dd.cost !== curated.cost) {
+      return { ...curated, cost: dd.cost };
+    }
+    return curated;
+  }
+  if (!dd) return undefined;
+  return {
+    id: dd.id,
+    name: dd.name,
+    cost: dd.cost,
+    tags: [],
+    shortReason: 'Live Data Dragon item',
+  };
 }
 
 export function getAdcSupportComboNote(adcId: number, supportId: number): string | undefined {

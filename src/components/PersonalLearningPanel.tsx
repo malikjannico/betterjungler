@@ -2,7 +2,7 @@ import { AlertTriangle, Activity, Target } from 'lucide-react';
 import { useState } from 'react';
 import { ADC_KPI_KEYS, ADC_KPI_META } from '../domain/adc/adcBenchmarks';
 import type { AdcPersonalLearningSnapshot } from '../domain/adc/adcReviewTypes';
-import { KPI_META } from '../domain/climbLadderEngine';
+import { KPI_META, formatGoalTitle } from '../domain/climbLadderEngine';
 import { formatClock } from '../domain/liveCoachEngine';
 import type { CoachedRole } from '../domain/roles/types';
 import type {
@@ -147,8 +147,11 @@ function BaselineGrid({ rows, title }: { rows: BaselineRow[]; title: string }) {
                   <span className="m3-label-m m3-faint ml-0.5">{row.unit}</span>
                 </span>
               </div>
-              <div className="m3-label-m m3-faint num mt-0.5">
-                EWM · IQR {row.p25}–{row.p75} · Target {row.lowerIsBetter ? '≤' : '≥'}{' '}
+              <div
+                className="m3-label-m m3-faint num mt-0.5"
+                title="Trend = recency-weighted EWM average; Typical = middle 50% (IQR 25th–75th percentile)"
+              >
+                Trend · Typical {row.p25}–{row.p75} · Target {row.lowerIsBetter ? '≤' : '≥'}{' '}
                 {row.priorTarget}
                 {row.trendDelta !== 0 && (
                   <span>
@@ -298,7 +301,7 @@ export function PersonalLearningPanel({
                   <div className="min-w-0 space-y-1">
                     <div className="m3-title-s flex items-center gap-1.5">
                       <Target className="h-4 w-4 shrink-0" />
-                      <span>Recommended Match Focus: {proposedFocus.goal.title}</span>
+                      <span>Recommended Match Focus: {formatGoalTitle(proposedFocus.goal.title)}</span>
                     </div>
                     <p className="m3-body-s">{proposedFocus.reason}</p>
                   </div>
@@ -337,7 +340,7 @@ export function PersonalLearningPanel({
 
             <BaselineGrid
               rows={baselineRows}
-              title={`${isAdc ? 'ADC' : 'Jungle'} EWM baselines (shrunk toward target)`}
+              title={`${isAdc ? 'ADC' : 'Jungle'} Recent Trend Baselines (weighted EWM + middle-50% typical range)`}
             />
           </>
         )}

@@ -11,7 +11,7 @@ import {
 import { validateGroundedAiResponse } from '../domain/aiFactValidator';
 import { getCachedAiResponse, hashAiContext, setCachedAiResponse } from '../domain/aiResponseCache';
 import { formatChampionName } from '../domain/championNames';
-import { evaluateFocusGoalAgainstMatch } from '../domain/climbLadderEngine';
+import { evaluateFocusGoalAgainstMatch, formatDivisionTitle, formatGoalTitle } from '../domain/climbLadderEngine';
 import { formatClock } from '../domain/liveCoachEngine';
 import { computePersonalLearningSnapshot } from '../domain/personalLearningEngine';
 import {
@@ -645,7 +645,7 @@ export function PostGameReviewView({
   // ---------------------------------------------------------------------------
   if (matches.length === 0) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 pt-2">
         <EmptyState
           icon={History}
           title="No ranked matches loaded yet"
@@ -712,12 +712,12 @@ export function PostGameReviewView({
     const focusVerdict = selectedSummary.focus;
 
     return (
-      <div className="m3-view-enter space-y-4">
-        {/* Sticky sub-header flush to scroll top */}
+      <div className="space-y-4">
+        {/* Sticky sub-header flush to top scroll edge with zero gap */}
         <div
           ref={detailTopRef}
           tabIndex={-1}
-          className="sticky top-0 z-30 -mx-2 -mt-2 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--md-sys-color-outline-variant)] bg-[color:var(--md-sys-color-surface)] px-2 pb-2.5 pt-3 outline-none"
+          className="sticky top-0 z-30 -mx-6 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--md-sys-color-outline-variant)] bg-[color:var(--md-sys-color-surface)] px-6 py-2.5 outline-none"
         >
           <M3Button
             variant="tonal"
@@ -799,29 +799,42 @@ export function PostGameReviewView({
         {/* ---------------- Jungle detail ---------------- */}
         {selectedKind === 'jungle' && report && (
           <>
-            <M3Card variant="hero" as="section" aria-label="Match summary">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className={cx('m3-label-m', MUTED)}>
-                    Jungle evaluation benchmarked against {targetDivision}
-                  </div>
-                  <TakeawayCallout
-                    text={
-                      firstTakeaway(report) ?? 'Solid jungle fundamentals across objective setups.'
-                    }
-                  />
-                  {personalLearning &&
-                    personalLearning.jungleMatchCount >= 3 &&
-                    personalLearning.baselines?.csPerMin && (
-                      <p className={cx('m3-body-s num mt-2', MUTED)}>
-                        vs Personal EWM Baseline:{' '}
-                        {personalLearning.baselines.csPerMin.shrunkBaseline} CS/min ·{' '}
-                        {personalLearning.baselines.visionPerMin.shrunkBaseline} vis/min ·{' '}
-                        {personalLearning.baselines.preObjectiveDeaths.shrunkBaseline} pre-obj
-                        deaths/g
-                      </p>
-                    )}
+            <M3Card variant="hero" as="section" aria-label="Match summary" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="m3-title-m text-[color:var(--md-sys-color-on-surface)]">
+                    Jungle Performance Benchmarks
+                  </h3>
+                  <M3Chip size="sm" tone="plain" className={ON_SURFACE}>
+                    Target: {formatDivisionTitle(targetDivision)}
+                  </M3Chip>
                 </div>
+                {personalLearning &&
+                  personalLearning.jungleMatchCount >= 3 &&
+                  personalLearning.baselines?.csPerMin && (
+                    <p className={cx('m3-body-s num', MUTED)}>
+                      vs Personal EWM Baseline:{' '}
+                      {personalLearning.baselines.csPerMin.shrunkBaseline} CS/min ·{' '}
+                      {personalLearning.baselines.visionPerMin.shrunkBaseline} vis/min ·{' '}
+                      {personalLearning.baselines.preObjectiveDeaths.shrunkBaseline} pre-obj
+                      deaths/g
+                    </p>
+                  )}
+              </div>
+
+              <div
+                className={cx(
+                  'grid gap-3',
+                  focusGoal &&
+                    focusVerdict &&
+                    'md:grid-cols-[minmax(0,1fr)_minmax(240px,320px)] md:items-stretch'
+                )}
+              >
+                <TakeawayCallout
+                  text={
+                    firstTakeaway(report) ?? 'Solid jungle fundamentals across objective setups.'
+                  }
+                />
                 {focusGoal && focusVerdict && (
                   <FocusVerdictCard goalTitle={focusGoal.title} verdict={focusVerdict} />
                 )}
@@ -880,29 +893,34 @@ export function PostGameReviewView({
         {/* ---------------- ADC detail ---------------- */}
         {selectedKind === 'adc' && adcReport && (
           <>
-            <M3Card variant="hero" as="section" aria-label="Match summary">
-              <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0 flex-1 space-y-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="m3-title-m text-[color:var(--md-sys-color-on-surface)]">
-                      ADC Performance Benchmarks
-                    </h3>
-                    <M3Chip size="sm" tone="plain" className={ON_SURFACE}>
-                      Target: {targetDivision}
-                    </M3Chip>
-                    {adcReport.isProvisional && (
-                      <M3Chip size="sm" tone="warning">
-                        Provisional Benchmark
-                      </M3Chip>
-                    )}
-                  </div>
-                  <TakeawayCallout
-                    text={
-                      firstTakeaway(adcReport) ??
-                      'Clean bot lane fundamentals across the laning phase.'
-                    }
-                  />
-                </div>
+            <M3Card variant="hero" as="section" aria-label="Match summary" className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="m3-title-m text-[color:var(--md-sys-color-on-surface)]">
+                  ADC Performance Benchmarks
+                </h3>
+                <M3Chip size="sm" tone="plain" className={ON_SURFACE}>
+                  Target: {formatDivisionTitle(targetDivision)}
+                </M3Chip>
+                {adcReport.isProvisional && (
+                  <M3Chip size="sm" tone="warning">
+                    Provisional Benchmark
+                  </M3Chip>
+                )}
+              </div>
+              <div
+                className={cx(
+                  'grid gap-3',
+                  focusGoal &&
+                    focusVerdict &&
+                    'md:grid-cols-[minmax(0,1fr)_minmax(240px,320px)] md:items-stretch'
+                )}
+              >
+                <TakeawayCallout
+                  text={
+                    firstTakeaway(adcReport) ??
+                    'Clean bot lane fundamentals across the laning phase.'
+                  }
+                />
                 {focusGoal && focusVerdict && (
                   <FocusVerdictCard goalTitle={focusGoal.title} verdict={focusVerdict} />
                 )}
@@ -1094,7 +1112,7 @@ export function PostGameReviewView({
   const latestCoached = summaries.find((s) => s.kind !== 'off_role');
 
   return (
-    <div className="m3-view-enter space-y-4">
+    <div className="m3-view-enter space-y-4 pt-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <M3SegmentedButton<MatchFilter>
           ariaLabel="Filter matches by role"
@@ -1365,9 +1383,9 @@ function MatchSummaryCard({
 
 function TakeawayCallout({ text }: { text: string }) {
   return (
-    <div className="mt-2 flex items-start gap-2.5 rounded-[var(--md-sys-shape-corner-large)] bg-[color:var(--md-sys-color-primary-container)] px-4 py-3 text-[color:var(--md-sys-color-on-primary-container)]">
+    <div className="flex h-full items-start gap-2.5 rounded-[var(--md-sys-shape-corner-large)] bg-[color:var(--md-sys-color-primary-container)] px-4 py-3 text-[color:var(--md-sys-color-on-primary-container)]">
       <Sparkles className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-      <div>
+      <div className="min-w-0">
         <div className="m3-label-m font-semibold">Last Game Takeaway</div>
         <p className="m3-body-m mt-0.5">{text}</p>
       </div>
@@ -1383,9 +1401,9 @@ function FocusVerdictCard({ goalTitle, verdict }: { goalTitle: string; verdict: 
         ? 'bg-[color:var(--md-sys-color-error-container)] text-[color:var(--md-sys-color-on-error-container)]'
         : 'bg-[color:var(--md-sys-color-surface-container-high)] text-[color:var(--md-sys-color-on-surface)]';
   return (
-    <div className={cx('rounded-[var(--md-sys-shape-corner-large)] px-4 py-3', tone)}>
+    <div className={cx('flex h-full flex-col justify-center rounded-[var(--md-sys-shape-corner-large)] px-4 py-3', tone)}>
       <div className="m3-label-l font-bold">{verdict.label}</div>
-      <div className="m3-body-s mt-0.5 font-medium">{goalTitle}</div>
+      <div className="m3-body-s mt-0.5 font-medium leading-snug">{formatGoalTitle(goalTitle)}</div>
       {verdict.deltaLabel && <div className="m3-body-s num opacity-90">{verdict.deltaLabel}</div>}
     </div>
   );

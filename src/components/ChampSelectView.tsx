@@ -15,18 +15,22 @@ import {
 import { useMemo, useState, type ReactNode, type SyntheticEvent } from 'react';
 import {
   ADC_CHAMPIONS,
+  ADC_ITEM_CATALOG,
   ADC_PERK_NAMES,
   ADC_SUMMONER_SPELL_INFO,
   SUPPORT_ARCHETYPES,
   findAdcChampionById,
 } from '../data/adcKnowledgePack';
 import {
+  ITEM_CATALOG,
   JUNGLE_CHAMPIONS,
   SUMMONER_SPELL_INFO,
   findJungleChampionById,
   getChampionMeta,
+  getLiveRuneIds,
   validateRunePage,
 } from '../data/jungleKnowledgePack';
+import { resolveChampionBuildForProfile } from '../domain/patchKnowledgeEngine';
 import {
   inferAllySupportId,
   inferEnemyBotLane,
@@ -44,7 +48,8 @@ import {
 } from '../domain/champSelectEngine';
 import type { CoachedRole } from '../domain/roles/types';
 import type { RoleResolutionSource } from '../domain/sessionContext';
-import { getChampionIconUrl } from '../services/ddragonService';
+import { resolveChampionSkillSpec } from '../domain/skillOrderEngine';
+import { getChampionIconUrl, getItemIconUrl } from '../services/ddragonService';
 import { applyRunesAndSpells } from '../services/tauriBridge';
 import type {
   AdcKpiKey,
@@ -107,12 +112,14 @@ function ChampIcon({
   name,
   patchVersion,
   size = 40,
+  decorative = false,
   className,
 }: {
   championKey: string | null;
   name: string;
   patchVersion: string;
   size?: number;
+  decorative?: boolean;
   className?: string;
 }) {
   const style = { width: size, height: size };
@@ -131,7 +138,8 @@ function ChampIcon({
   return (
     <img
       src={getChampionIconUrl(championKey, patchVersion)}
-      alt={name}
+      alt={decorative ? '' : name}
+      loading="lazy"
       style={style}
       className={cx(
         'shrink-0 rounded-[12px] bg-[var(--md-sys-color-surface-container-highest)] object-cover',
@@ -320,10 +328,7 @@ function ChampionPickerStrip({
   const [query, setQuery] = useState('');
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = q
-      ? champions.filter((c) => c.name.toLowerCase().includes(q))
-      : champions;
-    return list.slice(0, 18);
+    return q ? champions.filter((c) => c.name.toLowerCase().includes(q)) : champions;
   }, [champions, query]);
 
   return (
@@ -360,7 +365,11 @@ function ChampionPickerStrip({
         />
       </div>
 
-      <div className="flex flex-wrap gap-1.5" role="listbox" aria-label="Champion pool">
+      <div
+        className="hud-scroll flex max-h-[156px] flex-wrap gap-1.5 overflow-y-auto pr-1"
+        role="listbox"
+        aria-label="Champion pool"
+      >
         {filtered.map((c) => {
           const isSelected = selectedId === c.championId;
           return (
@@ -382,6 +391,7 @@ function ChampionPickerStrip({
                 name={c.name}
                 patchVersion={patchVersion}
                 size={20}
+                decorative
                 className="rounded-full"
               />
               <span>{c.name}</span>
@@ -715,7 +725,7 @@ export function ChampSelectView({
 
   async function applyPage(runes: RunePageSpec, spell1: number, spell2: number) {
     setApplyState({ key: applyKey, status: null, error: null });
-    const issues = validateRunePage(runes);
+    const issues = validateRunePage(runes, getLiveRuneIds());
     if (issues.length > 0) {
       setApplyState({
         key: applyKey,
@@ -743,14 +753,23 @@ export function ChampSelectView({
     const selectedJungle = !isAdcMode ? findJungleChampionById(selectedId) ?? JUNGLE_CHAMPIONS[0] : undefined;
     const selectedAdc = isAdcMode ? findAdcChampionById(selectedId) ?? ADC_CHAMPIONS[0] : undefined;
     const activePlannerChamp = isAdcMode ? selectedAdc : selectedJungle;
+    const itemCatalog = isAdcMode ? ADC_ITEM_CATALOG : ITEM_CATALOG;
+    const skillSpec = activePlannerChamp ? resolveChampionSkillSpec(activePlannerChamp.name) : null;
+    const resolvedBuild = activePlannerChamp
+      ? resolveChampionBuildForProfile(activePlannerChamp.championId, activePlannerChamp)
+      : null;
+    const coreBuildIds = resolvedBuild
+      ? Array.from(new Set([resolvedBuild.bootItemId, ...resolvedBuild.coreItemIds]))
+      : [];
+    const situationalIds = resolvedBuild?.situationalItemIds ?? [];
 
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 pt-2">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="min-w-0">
             <h2 className="m3-headline-s">Champion Pool &amp; Rune Planner</h2>
             <p className={cx('m3-body-s mt-0.5', MUTED)}>
-              Not in Champ Select — pick any champion below to preview builds &amp; pre-load runes/spells into your League Client.
+              Not in Champ Select — pick any champion below to preview builds, matchups, synergies &amp; apply runes/spells into your League Client.
             </p>
           </div>
           <M3SegmentedButton<CoachedRole>
@@ -771,26 +790,222 @@ export function ChampSelectView({
         />
 
         {activePlannerChamp && (
-          <M3Card variant="module" as="section" aria-label="Optimal setup planner" className="!rounded-[28px] !p-5">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <M3Card variant="module" as="section" aria-label="Optimal setup planner" className="!rounded-[28px] !p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <ChampIcon
                   championKey={activePlannerChamp.key}
                   name={activePlannerChamp.name}
                   patchVersion={patchVersion}
                   size={48}
+                  decorative
                 />
                 <div>
                   <h3 className="m3-title-m">{activePlannerChamp.name} — Optimal Setup</h3>
                   <p className={cx('m3-body-s capitalize', MUTED)}>
-                    {activePlannerChamp.metaTier} tier · Patch {patchVersion}
+                    {activePlannerChamp.metaTier} tier · Patch {patchVersion} ·{' '}
+                    {selectedAdc
+                      ? `${selectedAdc.archetype.replaceAll('_', ' ')} · ${selectedAdc.rangeTier} range · ${selectedAdc.scalingProfile} scaling`
+                      : selectedJungle
+                        ? `${selectedJungle.championClass} · ${selectedJungle.damageProfile.toUpperCase()} · ${selectedJungle.powerSpike} spike`
+                        : ''}
                   </p>
                 </div>
               </div>
-              <M3Chip size="sm" tone="success" icon={<BadgeCheck aria-hidden />}>
-                Riot Policy Safe · Runes &amp; Spells Only
-              </M3Chip>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {skillSpec && (
+                  <M3Chip size="sm" tone="plain" className={ON_SURFACE}>
+                    Skill Max: {skillSpec.maxOrder.join(' › ')} (Start{' '}
+                    {skillSpec.firstThree.join('→')})
+                  </M3Chip>
+                )}
+                <M3Chip size="sm" tone="success" icon={<BadgeCheck aria-hidden />}>
+                  Riot Policy Safe · Runes &amp; Spells Only
+                </M3Chip>
+              </div>
             </div>
+
+            {/* Core Build, Boots & Situational Items */}
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="rounded-[16px] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5">
+                <SectionLabel>Core Build &amp; Boots</SectionLabel>
+                <div className="flex flex-wrap gap-2">
+                  {coreBuildIds.map((id) => {
+                    const item = itemCatalog[id] ?? ITEM_CATALOG[id];
+                    const name = item?.name ?? `Item ${id}`;
+                    return (
+                      <div
+                        key={`core-${id}`}
+                        title={item ? `${name} (${item.cost}g): ${item.shortReason}` : name}
+                        className="flex items-center gap-2 rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/60 bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1.5"
+                      >
+                        <img
+                          src={getItemIconUrl(id, patchVersion)}
+                          alt=""
+                          loading="lazy"
+                          className="h-6 w-6 shrink-0 rounded-[6px]"
+                          onError={hideOnError}
+                        />
+                        <div className="min-w-0">
+                          <div className="m3-label-m font-semibold text-[var(--md-sys-color-on-surface)]">
+                            {name}
+                          </div>
+                          {item && (
+                            <div className={cx('text-[10px] leading-tight', MUTED)}>
+                              {item.cost}g · {item.shortReason}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-[16px] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5">
+                <SectionLabel>Situational Item Pivots</SectionLabel>
+                <div className="flex flex-wrap gap-2">
+                  {situationalIds.map((id) => {
+                    const item = itemCatalog[id] ?? ITEM_CATALOG[id];
+                    const name = item?.name ?? `Item ${id}`;
+                    return (
+                      <div
+                        key={`sit-${id}`}
+                        title={item ? `${name} (${item.cost}g): ${item.shortReason}` : name}
+                        className="flex items-center gap-2 rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/45 bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1.5"
+                      >
+                        <img
+                          src={getItemIconUrl(id, patchVersion)}
+                          alt=""
+                          loading="lazy"
+                          className="h-5 w-5 shrink-0 rounded-[5px]"
+                          onError={hideOnError}
+                        />
+                        <div className="min-w-0">
+                          <div className="m3-label-m font-medium text-[var(--md-sys-color-on-surface)]">
+                            {name}
+                          </div>
+                          {item && (
+                            <div className={cx('text-[10px] leading-tight', MUTED)}>
+                              {item.shortReason}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Matchups & Synergies */}
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="rounded-[16px] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5 space-y-2.5">
+                <SectionLabel>Matchups</SectionLabel>
+                <div>
+                  <div className="m3-label-m mb-1 font-semibold text-[var(--md-ext-success)]">
+                    Strong Into
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activePlannerChamp.strongIntoIds.slice(0, 5).map((cid) => {
+                      const meta = getChampionMeta(cid);
+                      return (
+                        <M3Chip key={`strong-${cid}`} size="sm" tone="success">
+                          <ChampIcon
+                            championKey={meta.key}
+                            name={meta.name}
+                            patchVersion={patchVersion}
+                            size={16}
+                            decorative
+                            className="rounded-full"
+                          />
+                          {meta.name}
+                        </M3Chip>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <div className="m3-label-m mb-1 font-semibold text-[var(--md-sys-color-error)]">
+                    Tough Into
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activePlannerChamp.weakIntoIds.slice(0, 5).map((cid) => {
+                      const meta = getChampionMeta(cid);
+                      return (
+                        <M3Chip key={`weak-${cid}`} size="sm" tone="error">
+                          <ChampIcon
+                            championKey={meta.key}
+                            name={meta.name}
+                            patchVersion={patchVersion}
+                            size={16}
+                            decorative
+                            className="rounded-full"
+                          />
+                          {meta.name}
+                        </M3Chip>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-[16px] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5 space-y-2.5">
+                <SectionLabel>
+                  {isAdcMode ? 'Support Synergies & Lane Identity' : 'Team Synergies & Clear Plan'}
+                </SectionLabel>
+                <div className="flex flex-wrap gap-1.5">
+                  {activePlannerChamp.synergizesWithIds.slice(0, 6).map((cid) => {
+                    const meta = getChampionMeta(cid);
+                    const supInfo = isAdcMode ? SUPPORT_ARCHETYPES[cid] : undefined;
+                    return (
+                      <M3Chip
+                        key={`syn-${cid}`}
+                        size="sm"
+                        tone="plain"
+                        className={ON_SURFACE}
+                        title={supInfo ? `${supInfo.name} (${supInfo.archetype}): ${supInfo.shortNote}` : meta.name}
+                      >
+                        <ChampIcon
+                          championKey={meta.key}
+                          name={meta.name}
+                          patchVersion={patchVersion}
+                          size={16}
+                          decorative
+                          className="rounded-full"
+                        />
+                        {supInfo?.name ?? meta.name}
+                      </M3Chip>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {selectedAdc && (
+                    <>
+                      <M3Chip size="sm" tone="primary">
+                        Prefers: {selectedAdc.preferredSupports.join(' / ')}
+                      </M3Chip>
+                      <M3Chip size="sm" tone="plain" className={cx('num', ON_SURFACE)}>
+                        Lv 2 All-In {selectedAdc.level2Strength}/10
+                      </M3Chip>
+                    </>
+                  )}
+                  {selectedJungle && (
+                    <>
+                      <M3Chip size="sm" tone="primary">
+                        {selectedJungle.preferredFirstClear === 'full_clear'
+                          ? 'Preferred: Full Clear'
+                          : 'Preferred: 3-Camp Gank'}
+                      </M3Chip>
+                      <M3Chip size="sm" tone="plain" className={cx('capitalize', ON_SURFACE)}>
+                        Clear: {selectedJungle.clearSpeed} · Spike: {selectedJungle.powerSpike}
+                      </M3Chip>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <RunePreview
               runes={activePlannerChamp.recommendedRunes}
               perkName={(id, idx) =>
@@ -946,7 +1161,7 @@ export function ChampSelectView({
     const hoveredMeta = isUnmappedHover && localSlot ? getChampionMeta(localSlot.championId) : null;
 
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 pt-2">
         {header}
 
         <UnifiedDraftCard
@@ -1156,7 +1371,7 @@ export function ChampSelectView({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pt-2">
       {header}
 
       <UnifiedDraftCard
@@ -1203,7 +1418,7 @@ export function ChampSelectView({
                 <div className="m3-body-s capitalize">
                   {metaTierOverrides?.find((o) => o.championId === activeAdc.champion.championId)
                     ?.metaTier ?? activeAdc.champion.metaTier}{' '}
-                  tier · {activeAdc.champion.archetype.replace('_', ' ')} ·{' '}
+                  tier · {activeAdc.champion.archetype.replaceAll('_', ' ')} ·{' '}
                   {activeAdc.champion.rangeTier} range
                 </div>
               </div>
@@ -1306,7 +1521,7 @@ export function ChampSelectView({
                   <>
                     {rec.champion.name}{' '}
                     <span className="m3-body-s capitalize opacity-80">
-                      {rec.champion.metaTier} · {rec.champion.archetype.replace('_', ' ')}
+                      {rec.champion.metaTier} · {rec.champion.archetype.replaceAll('_', ' ')}
                     </span>
                   </>
                 }

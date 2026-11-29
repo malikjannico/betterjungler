@@ -1313,6 +1313,24 @@ fn install_signed_patch_pack(
 }
 
 #[tauri::command]
+async fn check_and_update_patch_pack(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> AppResult<patch_pack::RemotePatchPackSyncResult> {
+    let result = patch_pack::fetch_and_install_remote_patch_pack(
+        &state.riot_web_client,
+        &state.pack_dir,
+        patch_pack::REMOTE_PACK_MANIFEST_URL,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .await?;
+    if result.updated {
+        let _ = app.emit("patch-pack-updated", &result.status);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
 fn inspect_replay_config(state: State<'_, Arc<SharedState>>) -> GameCfgReplayStatus {
     let install_path = state
         .install_path
@@ -1969,6 +1987,7 @@ pub fn run() {
             get_personal_learning_snapshot,
             get_active_patch_pack,
             install_signed_patch_pack,
+            check_and_update_patch_pack,
             inspect_replay_config,
             set_replay_api_enabled,
             seek_riot_replay

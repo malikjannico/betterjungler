@@ -38,6 +38,7 @@ import type {
   HudWidgetMap,
   RecordingRecord,
   RecordingSettings,
+  RemotePatchPackSyncResult,
   UpdateCheckResult,
   UpdateMode,
   UserSettings,
@@ -198,6 +199,7 @@ interface SettingsViewProps {
   onInstallUpdate: () => Promise<void>;
   onStageUpdate: () => Promise<void>;
   onInstallPatchPack?: (envelopeJson: string) => Promise<void>;
+  onCheckRemotePatchPack?: () => Promise<RemotePatchPackSyncResult | null>;
 }
 
 export function SettingsView({
@@ -225,6 +227,7 @@ export function SettingsView({
   onInstallUpdate,
   onStageUpdate,
   onInstallPatchPack,
+  onCheckRemotePatchPack,
 }: SettingsViewProps) {
   // null → stacked Category List (default); id → dedicated subpage.
   const [activeSection, setActiveSection] = useState<SettingsSectionId | null>(() =>
@@ -641,7 +644,7 @@ export function SettingsView({
   /* ======================= VIEW A · Category list ======================= */
   if (activeSection === null) {
     return (
-      <div className="m3-view-enter max-w-[960px] space-y-4">
+      <div className="m3-view-enter max-w-[960px] space-y-4 pt-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="m3-headline-s text-[var(--md-sys-color-on-surface)]">Settings</h2>
@@ -774,8 +777,8 @@ export function SettingsView({
   const currentStatus = categoryStatus(current.id);
 
   return (
-    <div key={activeSection} className="m3-view-enter max-w-[920px] space-y-3">
-      <div className="sticky top-0 z-30 -mx-2 -mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface)] px-2 pb-3 pt-3">
+    <div key={activeSection} className="max-w-[920px] space-y-3">
+      <div className="sticky top-0 z-30 -mx-6 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface)] px-6 py-2.5">
         <M3Button
           variant="tonal"
           icon={<ArrowLeft aria-hidden className="h-5 w-5" />}
@@ -911,11 +914,13 @@ export function SettingsView({
           canInstallUpdateSafely={canInstallUpdateSafely}
           isTauri={isTauri}
           patchPackStatus={patchPackStatus}
+          ddragonPatch={patchVersion}
           onUpdateModeChange={handleUpdateModeChange}
           onCheckUpdate={onCheckUpdate}
           onInstallUpdate={onInstallUpdate}
           onStageUpdate={onStageUpdate}
           onInstallPatchPack={onInstallPatchPack}
+          onCheckRemotePatchPack={onCheckRemotePatchPack}
         />
       )}
 

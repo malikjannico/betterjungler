@@ -414,7 +414,7 @@ describe('ADC benchmarks', () => {
     // Worst bottlenecks in Caitlyn's game: GD@15 (-950g) & plates (0) at the 10% floor, then deaths (3 vs 1.5)
     expect(goals.map((g) => g.metric)).toEqual(['goldDiffAt15', 'turretPlates', 'deathsPre14']);
     expect(goals[2]!.lowerIsBetter).toBe(true);
-    expect(goals[2]!.title).toBe('Keep deaths before 14:00 <= 1.5/game');
+    expect(goals[2]!.title).toBe('Max 1.5 Lane Deaths Before 14:00');
     // The TOP copy did not double-count: current values come from Caitlyn alone
     expect(goals.find((g) => g.metric === 'turretPlates')!.currentValue).toBe(0);
 

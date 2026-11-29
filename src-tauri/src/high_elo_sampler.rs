@@ -55,11 +55,16 @@ fn patch_major_minor(patch: &str) -> Option<String> {
     Some(format!("{major}.{minor}"))
 }
 
-pub fn aggregate_jungle_samples(
+pub fn aggregate_role_samples(
     match_payloads: &[Value],
     patch: &str,
     region: &str,
+    team_position: &str,
 ) -> HighEloMetaSnapshot {
+    let wanted_pos = match team_position.trim().to_ascii_uppercase().as_str() {
+        "BOTTOM" | "BOT" | "ADC" => "BOTTOM",
+        _ => "JUNGLE",
+    };
     let target_prefix = patch_major_minor(patch);
     let filtered_matches: Vec<&Value> = match_payloads
         .iter()
@@ -78,7 +83,7 @@ pub fn aggregate_jungle_samples(
     for match_json in &filtered_matches {
         if let Some(participants) = match_json["info"]["participants"].as_array() {
             for p in participants {
-                if p["teamPosition"].as_str() != Some("JUNGLE") {
+                if p["teamPosition"].as_str() != Some(wanted_pos) {
                     continue;
                 }
                 let champ_id = p["championId"].as_i64().unwrap_or(0);
@@ -131,6 +136,14 @@ pub fn aggregate_jungle_samples(
         updated_at: chrono::Utc::now().to_rfc3339(),
         champions,
     }
+}
+
+pub fn aggregate_jungle_samples(
+    match_payloads: &[Value],
+    patch: &str,
+    region: &str,
+) -> HighEloMetaSnapshot {
+    aggregate_role_samples(match_payloads, patch, region, "JUNGLE")
 }
 
 /// Rate-limit-safe Challenger ladder sampler using official Riot League-V4 (puuid) + Match-V5.
@@ -243,5 +256,30 @@ mod tests {
         assert_eq!(viego.wins, 1);
         assert_eq!(viego.win_rate, 100.0);
         assert!(viego.top_item_ids.contains(&6672));
+    }
+
+    #[test]
+    fn aggregates_bottom_adc_samples_separately_from_jungle() {
+        let m1 = json!({
+            "info": {
+                "gameVersion": "16.23.450.1",
+                "participants": [
+                    { "teamPosition": "BOTTOM", "championId": 222, "win": true, "item0": 3032, "item1": 3031 },
+                    { "teamPosition": "BOTTOM", "championId": 145, "win": false, "item0": 6672, "item1": 3124 },
+                    { "teamPosition": "JUNGLE", "championId": 234, "win": true, "item0": 6672 }
+                ]
+            }
+        });
+        let snap = aggregate_role_samples(&[m1], "16.23.1", "EUW1", "BOTTOM");
+        assert_eq!(snap.sample_matches, 1);
+        assert_eq!(snap.champions.len(), 2);
+        assert!(snap.champions.iter().all(|c| c.champion_id != 234));
+        let jinx = snap
+            .champions
+            .iter()
+            .find(|c| c.champion_id == 222)
+            .unwrap();
+        assert_eq!(jinx.wins, 1);
+        assert!(jinx.top_item_ids.contains(&3032));
     }
 }

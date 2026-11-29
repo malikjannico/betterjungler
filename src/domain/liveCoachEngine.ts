@@ -2,9 +2,11 @@ import {
   CHAMPION_META_TABLE,
   ITEM_CATALOG,
   findJungleChampionByName,
+  isItemAvailableInLivePatch,
   resolveItemMetadata,
 } from '../data/jungleKnowledgePack';
 import { findOwnedBootItem, getNonTrinketItems, hasCompletedBoots, isBootItem } from './itemDetection';
+import { resolveChampionBuildForProfile } from './patchKnowledgeEngine';
 import type {
   AdaptiveBuildPlan,
   ChampionMetaEntry,
@@ -484,9 +486,13 @@ export function computeAdaptiveBuild(
   // Build adaptive candidate queue
   const queueIds: Array<{ id: number; reason: string }> = [];
 
-  if (profile) {
-    // Core items first
-    for (const coreId of profile.coreItemIds) {
+  const resolvedProfileBuild = profile
+    ? resolveChampionBuildForProfile(profile.championId, profile)
+    : null;
+
+  if (resolvedProfileBuild) {
+    // Core items first (filtered against active patch-pack overrides & live Data Dragon availability)
+    for (const coreId of resolvedProfileBuild.coreItemIds) {
       if (!ownedIds.has(coreId)) {
         queueIds.push({
           id: coreId,
@@ -497,7 +503,7 @@ export function computeAdaptiveBuild(
 
     // Boot choice reacts to threats
     if (!ownsCompletedBoots) {
-      let bootId = profile.bootItemId;
+      let bootId = resolvedProfileBuild.bootItemId;
       let bootReason = 'Recommended mobility & spike boots';
       if (threats.ccThreat || threats.apThreat) {
         bootId = 3111;
@@ -506,7 +512,9 @@ export function computeAdaptiveBuild(
         bootId = 3047;
         bootReason = 'Fed AD / Auto-attackers -> Plated Steelcaps';
       }
-      queueIds.splice(1, 0, { id: bootId, reason: bootReason });
+      if (isItemAvailableInLivePatch(bootId)) {
+        queueIds.splice(1, 0, { id: bootId, reason: bootReason });
+      }
     }
   }
 
@@ -549,8 +557,8 @@ export function computeAdaptiveBuild(
     });
   }
 
-  if (profile) {
-    for (const sitId of profile.situationalItemIds) {
+  if (resolvedProfileBuild) {
+    for (const sitId of resolvedProfileBuild.situationalItemIds) {
       if (!ownedIds.has(sitId) && !queueIds.some((q) => q.id === sitId)) {
         queueIds.push({
           id: sitId,
