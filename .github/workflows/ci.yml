@@ -51,14 +51,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-      - name: Security & license audit (cargo-deny)
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          manifest-path: src-tauri/Cargo.toml
-          command: check advisories bans
       - working-directory: src-tauri
         run: cargo fmt --all -- --check
       - working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
       - working-directory: src-tauri
         run: cargo test --workspace --locked
+
+  rust-audit:
+    name: Rust Dependency Audit (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Security & ban audit (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          command: check advisories bans
