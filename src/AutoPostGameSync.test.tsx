@@ -160,6 +160,57 @@ vi.mock('./services/tauriBridge', () => ({
     baselines: [],
     mistakeSignatures: [],
   }),
+  listLessonCards: vi.fn().mockResolvedValue([]),
+  upsertLessonCard: vi.fn().mockResolvedValue({
+    id: 'lesson-1',
+    championKey: 'viego',
+    role: 'jungle',
+    title: 'Test',
+    cue: 'Test cue',
+    sourceMatchId: null,
+    leitnerBox: 1,
+    dueAt: '2026-11-30T00:00:00Z',
+    lastReviewedAt: null,
+    reviewCount: 0,
+    createdAt: '2026-11-30T00:00:00Z',
+    updatedAt: '2026-11-30T00:00:00Z',
+  }),
+  reviewLessonCard: vi.fn().mockResolvedValue(undefined),
+  deleteLessonCard: vi.fn().mockResolvedValue(undefined),
+  saveReadinessCheckin: vi.fn().mockResolvedValue({
+    id: 'checkin-1',
+    energy: 3,
+    focus: 3,
+    tiltRisk: 1,
+    note: '',
+    verdict: 'ok',
+    createdAt: '2026-11-30T00:00:00Z',
+  }),
+  listReadinessCheckins: vi.fn().mockResolvedValue([]),
+  savePuzzleAttempt: vi.fn().mockResolvedValue({
+    id: 'puzzle-1',
+    matchId: 'EUW1_1',
+    minute: 8,
+    prompt: 'Test puzzle',
+    chosenOption: 'A',
+    recommendedOption: 'A',
+    correct: true,
+    createdAt: '2026-11-30T00:00:00Z',
+  }),
+  listPuzzleAttempts: vi.fn().mockResolvedValue([]),
+  listIfThenPlans: vi.fn().mockResolvedValue([]),
+  upsertIfThenPlan: vi.fn().mockResolvedValue({
+    id: 'plan-1',
+    triggerCue: 'When behind',
+    actionCue: 'Play for cross-map camp',
+    role: 'jungle',
+    active: true,
+    createdAt: '2026-11-30T00:00:00Z',
+    updatedAt: '2026-11-30T00:00:00Z',
+  }),
+  deleteIfThenPlan: vi.fn().mockResolvedValue(undefined),
+  deleteAllLocalData: vi.fn().mockResolvedValue(undefined),
+  logFrontendError: vi.fn().mockResolvedValue(undefined),
 }));
 
 import { App } from './App';
@@ -173,6 +224,7 @@ describe('Automated Post-Game Sync Loop', () => {
   });
 
   it('ignores stale top matches at 8s, auto-switches PostGameReviewView at 20s on new matchId, and passes true win to fetchSummonerProfile', async () => {
+    await import('./components/PostGameReviewView');
     vi.useFakeTimers();
 
     const oldMatch = DEMO_POST_GAME_MATCHES[1]!;
@@ -208,7 +260,7 @@ describe('Automated Post-Game Sync Loop', () => {
     });
 
     // Transition from in_game -> post_game
-    act(() => {
+    await act(async () => {
       emitGameStateRef.current?.({
         phase: 'post_game',
         gameflowPhase: 'EndOfGame',
@@ -220,6 +272,9 @@ describe('Automated Post-Game Sync Loop', () => {
         summonerProfile: null,
         patchVersion: '16.23.1',
       });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
     // Mounted on PostGameReviewView showing oldMatch initially; no sync yet before 8s

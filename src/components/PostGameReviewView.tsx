@@ -24,6 +24,7 @@ import { validateGroundedAiResponse } from '../domain/aiFactValidator';
 import { getCachedAiResponse, hashAiContext, setCachedAiResponse } from '../domain/aiResponseCache';
 import { formatChampionName } from '../domain/championNames';
 import { evaluateFocusGoalAgainstMatch, formatDivisionTitle, formatGoalTitle } from '../domain/climbLadderEngine';
+import { generateDecisionPuzzles } from '../domain/coachingFeatures';
 import { formatClock } from '../domain/liveCoachEngine';
 import {
   buildAnonymizedCoachDigest,
@@ -44,8 +45,12 @@ import {
   generateAiDebrief,
   listFocusCheckins,
   listMatchupNotes,
+  listPuzzleAttempts,
   saveFocusCheckin,
+  savePuzzleAttempt,
   submitAiFeedback,
+  upsertIfThenPlan,
+  upsertLessonCard,
   upsertMatchupNote,
 } from '../services/tauriBridge';
 import type {
@@ -54,6 +59,7 @@ import type {
   FocusCheckinRecord,
   MatchupNoteRecord,
   PostGameReviewReport,
+  PuzzleAttemptRecord,
   ReviewFinding,
   StructuredAiDebrief,
   TimelineMapMarker,
@@ -106,6 +112,8 @@ interface PostGameReviewViewProps {
   autoSyncNotice?: string | null;
   emptyReason?: EmptyReason;
   roleBenchmarks?: AdcBenchmarkOverrides;
+  aiDisclosureAccepted?: boolean;
+  onAcceptAiDisclosure?: () => Promise<void>;
   onSyncMatches: () => Promise<void>;
   onOpenSettings?: (section?: 'account' | 'recording') => void;
 }
@@ -248,6 +256,8 @@ export function PostGameReviewView({
   autoSyncNotice,
   emptyReason,
   roleBenchmarks,
+  aiDisclosureAccepted = false,
+  onAcceptAiDisclosure,
   onSyncMatches,
   onOpenSettings,
 }: PostGameReviewViewProps) {
@@ -290,6 +300,9 @@ export function PostGameReviewView({
   const [focusNoteDraft, setFocusNoteDraft] = useState('');
   const [matchupNotes, setMatchupNotes] = useState<MatchupNoteRecord[]>([]);
   const [matchupNoteDraft, setMatchupNoteDraft] = useState('');
+  const [puzzleAttempts, setPuzzleAttempts] = useState<Record<string, PuzzleAttemptRecord>>({});
+  const [puzzleSavedFeedback, setPuzzleSavedFeedback] = useState<Record<string, string>>({});
+  const [disclosureAckLocal, setDisclosureAckLocal] = useState(false);
   const [digestCopiedMatchId, setDigestCopiedMatchId] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const pendingRevokesRef = useRef<Array<{ timerId: number; url: string }>>([]);
@@ -314,6 +327,16 @@ export function PostGameReviewView({
     void listMatchupNotes()
       .then((rows) => {
         if (mountedRef.current) setMatchupNotes(rows);
+      })
+      .catch(() => {});
+    void listPuzzleAttempts(undefined, 100)
+      .then((rows) => {
+        if (!mountedRef.current) return;
+        const map: Record<string, PuzzleAttemptRecord> = {};
+        for (const r of rows) {
+          map[r.momentKey] = r;
+        }
+        setPuzzleAttempts(map);
       })
       .catch(() => {});
     return () => {
@@ -1377,6 +1400,9 @@ export function PostGameReviewView({
                 activeSecond={cursorSecond}
                 isTauri={isTauri}
                 curatedMoments={curatedMoments}
+                matchDetail={selectedMatch}
+                role={selectedRoleKey}
+                focusGoalTitle={focusGoal?.title ?? null}
                 onSelectSecond={setCursor}
                 onOpenSettings={onOpenSettings ? () => onOpenSettings('recording') : undefined}
               />
@@ -1384,11 +1410,158 @@ export function PostGameReviewView({
           })()}
         </section>
 
+        {/* Key-Moment Decision Puzzles (Active Recall & Promotion to Lessons / If-Then) */}
+        {selectedKind !== 'off_role' && (() => {
+          const puzzles = generateDecisionPuzzles(selectedMatch, selectedRoleKey);
+          if (puzzles.length === 0) return null;
+          return (
+            <M3Card variant="hero" as="section" aria-label="Key-Moment Decision Puzzles" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">
+                    Key-Moment Decision Puzzles
+                  </h3>
+                  <p className={cx('m3-body-s', MUTED)}>
+                    Test your recall at high-impact moments and convert mistakes into spaced-repetition cards or If-Then plans.
+                  </p>
+                </div>
+                <M3Chip size="sm" tone="primary" className="num">
+                  {puzzles.length} {puzzles.length === 1 ? 'puzzle' : 'puzzles'}
+                </M3Chip>
+              </div>
+              <div className="grid gap-3 md:grid-cols-2">
+                {puzzles.map((puzzle) => {
+                  const attempt = puzzleAttempts[puzzle.momentKey];
+                  const savedMsg = puzzleSavedFeedback[puzzle.momentKey];
+                  return (
+                    <M3Card key={puzzle.momentKey} variant="module" className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="m3-title-s text-[var(--md-sys-color-on-surface)]">
+                          {puzzle.title}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => jumpToSecond(puzzle.timestampSec)}
+                          className="m3-focus-ring rounded px-2 py-0.5 text-xs font-semibold text-[var(--md-sys-color-primary)] hover:underline"
+                        >
+                          Jump @ {formatClock(puzzle.timestampSec)}
+                        </button>
+                      </div>
+                      <p className={cx('m3-body-s', MUTED)}>{puzzle.scenario}</p>
+                      <div className="space-y-1.5">
+                        {puzzle.options.map((opt, optIdx) => {
+                          const chosen = attempt?.chosenIndex === optIdx;
+                          const isCorrectOption = optIdx === puzzle.correctIndex;
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => {
+                                const correct = optIdx === puzzle.correctIndex;
+                                void savePuzzleAttempt({
+                                  matchId: selectedMatch.matchId,
+                                  momentKey: puzzle.momentKey,
+                                  chosenIndex: optIdx,
+                                  correct,
+                                })
+                                  .then((saved) => {
+                                    setPuzzleAttempts((prev) => ({
+                                      ...prev,
+                                      [puzzle.momentKey]: saved,
+                                    }));
+                                  })
+                                  .catch(() => {});
+                              }}
+                              className={`m3-focus-ring w-full rounded-[10px] border px-2.5 py-2 text-left text-xs transition ${
+                                attempt
+                                  ? isCorrectOption
+                                    ? 'border-[var(--md-ext-success)] bg-[var(--md-ext-success-container)] text-[var(--md-ext-on-success-container)]'
+                                    : chosen
+                                      ? 'border-[var(--md-sys-color-error)] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]'
+                                      : 'border-[var(--md-sys-color-outline-variant)]/50 text-[var(--md-sys-color-on-surface-variant)]'
+                                  : 'border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface)] hover:border-[var(--md-sys-color-primary)]'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {attempt && (
+                        <div className="space-y-2 rounded-[10px] bg-[var(--md-sys-color-surface-container-lowest)] p-2.5 text-xs">
+                          <div className="font-semibold text-[var(--md-sys-color-on-surface)]">
+                            {attempt.correct ? 'Optimal Read!' : 'Review Opportunity'}
+                          </div>
+                          <p className={MUTED}>{puzzle.explanation}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <M3Button
+                              size="sm"
+                              variant="tonal"
+                              onClick={() => {
+                                void upsertLessonCard({
+                                  role: selectedRoleKey,
+                                  champion: selectedMyChamp,
+                                  title: puzzle.lessonTitle,
+                                  content: puzzle.explanation,
+                                  source: selectedMatch.matchId,
+                                })
+                                  .then(() =>
+                                    setPuzzleSavedFeedback((prev) => ({
+                                      ...prev,
+                                      [puzzle.momentKey]: 'Saved to Lessons Deck',
+                                    }))
+                                  )
+                                  .catch(() => {});
+                              }}
+                            >
+                              Promote to Lessons Deck
+                            </M3Button>
+                            <M3Button
+                              size="sm"
+                              variant="outlined"
+                              onClick={() => {
+                                void upsertIfThenPlan({
+                                  role: selectedRoleKey,
+                                  triggerText: puzzle.ifThenTrigger,
+                                  actionText: puzzle.ifThenAction,
+                                  active: true,
+                                })
+                                  .then(() =>
+                                    setPuzzleSavedFeedback((prev) => ({
+                                      ...prev,
+                                      [puzzle.momentKey]: 'Saved as Active If-Then Plan',
+                                    }))
+                                  )
+                                  .catch(() => {});
+                              }}
+                            >
+                              Add If-Then Plan
+                            </M3Button>
+                            {savedMsg && (
+                              <span className="font-semibold text-[var(--md-ext-success)]">
+                                {savedMsg}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </M3Card>
+                  );
+                })}
+              </div>
+            </M3Card>
+          );
+        })()}
+
         {/* AI Debrief (Jungle & ADC only) */}
         {selectedKind !== 'off_role' && aiContextJson && (() => {
           const structuredDebrief = aiDebrief ? parseStructuredAiDebrief(aiDebrief) : null;
           const activeFeedback =
             aiFeedbackState?.matchId === selectedMatch.matchId ? aiFeedbackState : null;
+          const requiresDisclosure =
+            (aiConfig.provider === 'gemini' || aiConfig.provider === 'openai') &&
+            !aiDisclosureAccepted &&
+            !disclosureAckLocal;
           async function handleRateDebrief(rating: 'helpful' | 'inaccurate') {
             if (!selectedMatch) return;
             try {
@@ -1425,15 +1598,32 @@ export function PostGameReviewView({
                   variant="filled"
                   size="sm"
                   disabled={isAiLoading}
-                  onClick={() => void handleGenerateAiDebrief()}
+                  onClick={() => {
+                    if (requiresDisclosure) {
+                      setDisclosureAckLocal(true);
+                      void (onAcceptAiDisclosure ? onAcceptAiDisclosure() : Promise.resolve()).then(() =>
+                        handleGenerateAiDebrief()
+                      );
+                      return;
+                    }
+                    void handleGenerateAiDebrief();
+                  }}
                 >
                   {isAiLoading
                     ? 'Generating...'
-                    : aiDebrief
-                      ? 'Regenerate AI Debrief'
-                      : 'Generate AI Coach Debrief'}
+                    : requiresDisclosure
+                      ? `Accept Telemetry Disclosure & Generate`
+                      : aiDebrief
+                        ? 'Regenerate AI Debrief'
+                        : 'Generate AI Coach Debrief'}
                 </M3Button>
               </div>
+              {requiresDisclosure && (
+                <p className={cx('m3-body-s mt-2 rounded-[10px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-low)] px-3 py-2', MUTED)}>
+                  Privacy notice: Selecting Generate will send anonymized match KPIs and timeline events (zero Riot IDs or PUUIDs) to{' '}
+                  <strong>{aiConfig.provider.toUpperCase()}</strong> ({aiConfig.model}).
+                </p>
+              )}
 
               {aiDebrief && (
                 <div className="mt-3 space-y-3">

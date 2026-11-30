@@ -12,6 +12,7 @@ import {
 import { syncFullDdragonCatalog } from '../../services/ddragonService';
 import {
   checkRiotApiKeyHealth,
+  deleteAllLocalData,
   fetchSummonerProfile,
   saveRiotApiKey,
   saveRiotProxyToken,
@@ -339,6 +340,7 @@ export interface AccountSettingsSectionProps {
   onProfileLoaded: (profile: SummonerProfileSummary) => void;
   onPatchSynced: (patch: string, counts?: { champions: number; items: number }) => void;
   onApiKeyHealthChanged: (health: ApiKeyHealthStatus) => void;
+  onResetAllLocalData?: () => void;
 }
 
 export function AccountSettingsSection({
@@ -356,6 +358,7 @@ export function AccountSettingsSection({
   onProfileLoaded,
   onPatchSynced,
   onApiKeyHealthChanged,
+  onResetAllLocalData,
 }: AccountSettingsSectionProps) {
   const ids = useId();
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -363,6 +366,8 @@ export function AccountSettingsSection({
   const [profile, setProfile] = useState<SummonerProfileSummary | null>(null);
   const [syncingProfile, setSyncingProfile] = useState(false);
   const [syncingPatch, setSyncingPatch] = useState(false);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
   const proxyValidationError = validateHttpsProxyUrl(draft.riotApiProxyUrl ?? '');
   const apiStatus = describeRiotApiStatus(apiKeyHealth, draft.hasApiKey, draft.riotApiProxyUrl);
 
@@ -776,6 +781,60 @@ export function AccountSettingsSection({
         onSave={() => void onSave()}
         onDiscard={onDiscard}
       />
+
+      <SettingsGroup
+        title="Local Privacy & Data Wipe"
+        description="Permanently clears all local SQLite match caches, goals, lesson cards, notes, and Credential Manager secrets."
+      >
+        <SettingsRow
+          label="Delete All Local Data"
+          description="Resets BetterJungler to a clean slate. Recorded MP4 video files in AppData remain untouched unless deleted in VOD Review."
+        >
+          {!confirmResetAll ? (
+            <M3Button
+              variant="outlined"
+              size="sm"
+              className="text-[var(--md-sys-color-error)]"
+              onClick={() => setConfirmResetAll(true)}
+            >
+              Delete All Local Data
+            </M3Button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <M3Button
+                variant="filled"
+                size="sm"
+                disabled={deletingAll}
+                className="!bg-[var(--md-sys-color-error)] !text-[var(--md-sys-color-on-error)]"
+                onClick={() => {
+                  notify.clear();
+                  setDeletingAll(true);
+                  void deleteAllLocalData()
+                    .then(() => {
+                      setConfirmResetAll(false);
+                      notify.status('All local SQLite records and stored secrets deleted.');
+                      onResetAllLocalData?.();
+                    })
+                    .catch((err) => {
+                      notify.error(err instanceof Error ? err.message : 'Failed to delete local data.');
+                    })
+                    .finally(() => setDeletingAll(false));
+                }}
+              >
+                {deletingAll ? 'Deleting...' : 'Confirm Wipe'}
+              </M3Button>
+              <M3Button
+                variant="outlined"
+                size="sm"
+                disabled={deletingAll}
+                onClick={() => setConfirmResetAll(false)}
+              >
+                Cancel
+              </M3Button>
+            </div>
+          )}
+        </SettingsRow>
+      </SettingsGroup>
     </div>
   );
 }

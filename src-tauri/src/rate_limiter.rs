@@ -119,9 +119,9 @@ impl RiotRateLimiter {
 fn proportional_backoff_duration(window_secs: u64, is_app_limit: bool) -> Duration {
     let ms = if window_secs >= 120 {
         if is_app_limit {
-            2_500
+            6_000
         } else {
-            1_800
+            4_500
         }
     } else if window_secs >= 10 {
         if is_app_limit {

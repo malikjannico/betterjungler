@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
   Activity,
@@ -12,21 +12,36 @@ import {
 } from 'lucide-react';
 import pkg from '../package.json';
 import { BrandMark } from './components/BrandMark';
-import { ChampSelectView } from './components/ChampSelectView';
-import { ClimbLadderView } from './components/ClimbLadderView';
 import { CommandPalette, type CommandPaletteItem } from './components/CommandPalette';
 import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
-import { LiveCoachView } from './components/LiveCoachView';
-import { PostGameReviewView } from './components/PostGameReviewView';
-import { SettingsView, type SettingsSectionId } from './components/SettingsView';
-import { WinConditionView } from './components/WinConditionView';
+import type { SettingsSectionId } from './components/SettingsView';
 import { M3NavRail, M3NavRailStatus, M3TopAppBar } from './components/m3';
 import type { M3NavRailItem, SummonerProfilePillProps } from './components/m3';
+
+const ChampSelectView = lazy(() =>
+  import('./components/ChampSelectView').then((m) => ({ default: m.ChampSelectView }))
+);
+const ClimbLadderView = lazy(() =>
+  import('./components/ClimbLadderView').then((m) => ({ default: m.ClimbLadderView }))
+);
+const LiveCoachView = lazy(() =>
+  import('./components/LiveCoachView').then((m) => ({ default: m.LiveCoachView }))
+);
+const PostGameReviewView = lazy(() =>
+  import('./components/PostGameReviewView').then((m) => ({ default: m.PostGameReviewView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const WinConditionView = lazy(() =>
+  import('./components/WinConditionView').then((m) => ({ default: m.WinConditionView }))
+);
 import { computeAdcPersonalLearningSnapshot } from './domain/adc/adcDetectors';
 import { isAdcMatch } from './domain/adc/adcKpis';
 import { computePersonalChampStats } from './domain/champSelectEngine';
 import { parseChangelog } from './domain/changelogParser';
 import { setSingleFocusGoal } from './domain/climbLadderEngine';
+import { applyAppearancePreferencesToDocument } from './domain/hudModel';
 import { isSamePatchMajorMinor, setActiveKnowledgePackPayload } from './domain/patchKnowledgeEngine';
 import { computePersonalLearningSnapshot } from './domain/personalLearningEngine';
 import { formatCoachedRoleLabel } from './domain/roles/types';
@@ -58,6 +73,7 @@ import {
   loadClimbGoals,
   loadLpHistory,
   loadSettings,
+  logFrontendError,
   refreshHighEloMeta,
   saveLiveBookmark,
   saveSettings,
@@ -267,15 +283,25 @@ export function App() {
   const [isMaximized, setIsMaximized] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [bookmarkToast, setBookmarkToast] = useState<LiveBookmarkEvent | null>(null);
+  const [undoToast, setUndoToast] = useState<{
+    message: string;
+    onUndo: () => void;
+  } | null>(null);
   const [deferredPhaseNotice, setDeferredPhaseNotice] = useState<{
     tab: ActiveTab;
     label: string;
   } | null>(null);
   const activeTabRef = useRef<ActiveTab>('climb_goals');
+  const mainContentRef = useRef<HTMLElement | null>(null);
+  const prevFocusTabRef = useRef<ActiveTab>(activeTab);
   useEffect(() => {
     activeTabRef.current = activeTab;
     if (activeTab !== 'settings') {
       setDeferredPhaseNotice(null);
+    }
+    if (prevFocusTabRef.current !== activeTab) {
+      prevFocusTabRef.current = activeTab;
+      mainContentRef.current?.focus?.({ preventScroll: true });
     }
   }, [activeTab]);
   const autoSwitchTabsRef = useRef(true);
@@ -283,8 +309,46 @@ export function App() {
     autoSwitchTabsRef.current = settings.autoSwitchTabs !== false;
   }, [settings.autoSwitchTabs]);
   useEffect(() => {
-    document.documentElement.dataset.theme = settings.theme ?? 'dark';
-  }, [settings.theme]);
+    const sync = () =>
+      applyAppearancePreferencesToDocument({
+        theme: settings.theme,
+        colorblindMode: settings.colorblindMode,
+        textScalePct: settings.textScalePct,
+      });
+    sync();
+    if (settings.theme !== 'system' || typeof window === 'undefined' || !window.matchMedia) {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    mq.addEventListener?.('change', sync);
+    return () => mq.removeEventListener?.('change', sync);
+  }, [settings.theme, settings.colorblindMode, settings.textScalePct]);
+  useEffect(() => {
+    function onWinError(event: ErrorEvent) {
+      void logFrontendError('window.error', event.message || 'Unhandled error', event.error?.stack);
+    }
+    function onRejection(event: PromiseRejectionEvent) {
+      const msg =
+        event.reason instanceof Error
+          ? event.reason.message
+          : typeof event.reason === 'string'
+            ? event.reason
+            : 'Unhandled promise rejection';
+      const stack = event.reason instanceof Error ? event.reason.stack : undefined;
+      void logFrontendError('window.unhandledrejection', msg, stack);
+    }
+    window.addEventListener('error', onWinError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onWinError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
+  useEffect(() => {
+    if (!undoToast) return;
+    const t = window.setTimeout(() => setUndoToast(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [undoToast]);
   useEffect(() => {
     document.documentElement.dataset.tauri = isTauri ? 'true' : 'false';
   }, [isTauri]);
@@ -1225,8 +1289,57 @@ export function App() {
       id: 'nav-settings',
       label: 'Settings',
       category: 'Navigate',
-      keywords: ['hotkey', 'overlay', 'riot id', 'api', 'audio'],
+      keywords: ['hotkey', 'overlay', 'riot id', 'api', 'audio', 'delete data'],
       run: () => openSettingsSection('account'),
+    },
+    {
+      id: 'act-cycle-theme',
+      label: 'Cycle App Theme (Dark / High-Contrast / Light / System)',
+      category: 'Action',
+      keywords: ['theme', 'dark', 'light', 'contrast', 'appearance'],
+      run: () => {
+        const order: Array<UserSettings['theme']> = ['dark', 'high-contrast', 'light', 'system'];
+        const prev = settings;
+        const curIdx = order.indexOf(settings.theme ?? 'dark');
+        const nextTheme = order[(curIdx + 1) % order.length] ?? 'dark';
+        const next = { ...settings, theme: nextTheme };
+        setSettings(next);
+        void saveSettings(next).catch(() => {});
+        setUndoToast({
+          message: `Theme switched to ${nextTheme}.`,
+          onUndo: () => {
+            setSettings(prev);
+            void saveSettings(prev).catch(() => {});
+          },
+        });
+      },
+    },
+    {
+      id: 'act-cycle-colorblind',
+      label: 'Cycle Colorblind Palette (Standard / Deuteranopia / Protanopia / Tritanopia)',
+      category: 'Action',
+      keywords: ['colorblind', 'okabe', 'accessibility', 'palette'],
+      run: () => {
+        const order: Array<NonNullable<UserSettings['colorblindMode']>> = [
+          'none',
+          'deuteranopia',
+          'protanopia',
+          'tritanopia',
+        ];
+        const prev = settings;
+        const curIdx = order.indexOf(settings.colorblindMode ?? 'none');
+        const nextCb = order[(curIdx + 1) % order.length] ?? 'none';
+        const next = { ...settings, colorblindMode: nextCb };
+        setSettings(next);
+        void saveSettings(next).catch(() => {});
+        setUndoToast({
+          message: `Colorblind palette set to ${nextCb}.`,
+          onUndo: () => {
+            setSettings(prev);
+            void saveSettings(prev).catch(() => {});
+          },
+        });
+      },
     },
     {
       id: 'act-hud',
@@ -1484,8 +1597,41 @@ export function App() {
             </div>
 
             {/* Scrollable Tab Workspace */}
-            <main className="hud-scroll @container min-h-0 flex-1 overflow-y-auto px-6 pt-0 pb-5">
+            <main
+              ref={mainContentRef}
+              tabIndex={-1}
+              className="hud-scroll @container min-h-0 flex-1 overflow-y-auto px-6 pt-0 pb-5 outline-none"
+            >
               <div className="mx-auto max-w-[1180px] space-y-6">
+                {undoToast && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="t-caption mt-2 flex items-center justify-between gap-2 rounded-[14px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-secondary-container)] px-4 py-2 text-[var(--md-sys-color-on-secondary-container)]"
+                  >
+                    <span>{undoToast.message}</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          undoToast.onUndo();
+                          setUndoToast(null);
+                        }}
+                        className="m3-btn m3-btn--tonal px-3 py-1 text-xs font-semibold"
+                      >
+                        Undo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUndoToast(null)}
+                        aria-label="Dismiss undo notice"
+                        className="m3-icon-btn m3-state h-6 w-6"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {/* Deferred non-blocking phase transition snackbar while editing Settings */}
                 {deferredPhaseNotice && activeTab === 'settings' && (
                   <div
@@ -1582,7 +1728,13 @@ export function App() {
                   </div>
                 )}
 
-              <div>
+              <Suspense
+                fallback={
+                  <div role="status" className="m3-body-m m3-muted p-6">
+                    Loading workspace...
+                  </div>
+                }
+              >
                 {activeTab === 'climb_goals' && (
                   <ClimbLadderView
                     summonerProfile={sessionCtx.climb.profile}
@@ -1642,6 +1794,7 @@ export function App() {
                     summonerProfile={sessionCtx.climb.profile}
                     highEloMeta={sessionCtx.climb.highEloMeta}
                     personalStats={personalStats}
+                    recentMatches={sessionCtx.climb.matches}
                     metaTierOverrides={patchPackStatus?.payload.metaTierOverrides}
                     focusGoal={focusGoal}
                     activeRole={sessionCtx.activeRole}
@@ -1691,6 +1844,8 @@ export function App() {
                     showAdaptiveBuilds={settings.showAdaptiveBuilds !== false}
                     audioCalloutsEnabled={Boolean(settings.audioCalloutsEnabled)}
                     audioCalloutsMode={settings.audioCalloutsMode ?? 'chime'}
+                    focusGoalTitle={focusGoal?.title ?? null}
+                    hudFocusFadeStreak={settings.hudFocusFadeStreak ?? 3}
                   />
                 )}
                 {activeTab === 'post_game' && (
@@ -1710,6 +1865,12 @@ export function App() {
                     lastAutoSyncedMatchId={lastAutoSyncedMatchId}
                     autoSyncNotice={autoSyncNotice}
                     roleBenchmarks={adcRoleBenchmarks}
+                    aiDisclosureAccepted={Boolean(settings.aiDisclosureAccepted)}
+                    onAcceptAiDisclosure={async () => {
+                      const next = { ...settings, aiDisclosureAccepted: true };
+                      setSettings(next);
+                      await saveSettings(next);
+                    }}
                     emptyReason={
                       sessionCtx.postGame.status === 'empty'
                         ? sessionCtx.postGame.reason
@@ -1749,9 +1910,19 @@ export function App() {
                     onStageUpdate={handleStageUpdate}
                     onInstallPatchPack={handleInstallPatchPack}
                     onCheckRemotePatchPack={handleCheckRemotePatchPack}
+                    onResetAllLocalData={() => {
+                      setMatches([]);
+                      setClimbGoals([]);
+                      setLpHistory([]);
+                      setSummonerProfile(null);
+                      setSqlPersonalLearning(null);
+                      setAdcSqlPersonalLearning(null);
+                      setApiKeyHealth(null);
+                      void loadSettings().then(setSettings).catch(() => {});
+                    }}
                   />
                 )}
-              </div>
+              </Suspense>
               </div>
             </main>
           </div>
@@ -1767,9 +1938,9 @@ export function App() {
           />
           <footer
             role="contentinfo"
-            className="flex min-w-0 flex-1 items-center px-4 py-1.5 text-[10px] leading-tight text-[var(--md-sys-color-on-surface-variant)]"
+            className="flex min-w-0 flex-1 items-center px-4 py-1.5 text-xs leading-snug text-[var(--md-sys-color-on-surface-variant)]"
           >
-            <p className="truncate" title="BetterJungler isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.">
+            <p className="whitespace-normal">
               BetterJungler isn&apos;t endorsed by Riot Games and doesn&apos;t reflect the views or
               opinions of Riot Games or anyone officially involved in producing or managing Riot
               Games properties. Riot Games, and all associated properties are trademarks or

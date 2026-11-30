@@ -436,3 +436,61 @@ export function recommendJunglePicks(
 
   return recommendations.sort((a, b) => b.totalScore - a.totalScore).slice(0, 5);
 }
+
+export interface PersonalBanSuggestion {
+  championId: number;
+  championName: string;
+  games: number;
+  losses: number;
+  winRatePct: number;
+  reason: string;
+}
+
+/**
+ * Computes personal ban suggestions strictly from local cached match history
+ * (>= 3 games faced with sub-50% winrate). Never inspects lobby enemies.
+ */
+export function computePersonalBanSuggestions(
+  matches: ReadonlyArray<import('../types/riot').MatchV5Detail>,
+  role: 'jungle' | 'bottom' = 'jungle'
+): PersonalBanSuggestion[] {
+  const byOpp = new Map<number, { championName: string; games: number; wins: number }>();
+  for (const m of matches) {
+    const oppId =
+      role === 'bottom'
+        ? (m.laneOpponentChampionId || m.enemyJunglerChampionId)
+        : m.enemyJunglerChampionId;
+    const oppName =
+      role === 'bottom'
+        ? (m.laneOpponentName || m.enemyJunglerName)
+        : m.enemyJunglerName;
+    if (!oppId || oppId <= 0) continue;
+    const entry = byOpp.get(oppId) ?? {
+      championName: oppName || `Champion #${oppId}`,
+      games: 0,
+      wins: 0,
+    };
+    entry.games += 1;
+    if (m.win) entry.wins += 1;
+    byOpp.set(oppId, entry);
+  }
+
+  const suggestions: PersonalBanSuggestion[] = [];
+  for (const [championId, st] of byOpp.entries()) {
+    if (st.games < 3) continue;
+    const winRatePct = Math.round((st.wins / st.games) * 100);
+    if (winRatePct >= 50) continue;
+    const losses = st.games - st.wins;
+    suggestions.push({
+      championId,
+      championName: st.championName,
+      games: st.games,
+      losses,
+      winRatePct,
+      reason: `${winRatePct}% WR across ${st.games} recent ${role} matches (${losses}L)`,
+    });
+  }
+  return suggestions
+    .sort((a, b) => a.winRatePct - b.winRatePct || b.games - a.games)
+    .slice(0, 3);
+}

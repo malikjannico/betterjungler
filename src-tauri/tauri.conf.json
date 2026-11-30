@@ -42,6 +42,7 @@
       }
     ],
     "security": {
+      "freezePrototype": true,
       "assetProtocol": {
         "enable": true,
         "scope": ["$APPLOCALDATA/recordings/**", "$APPDATA/recordings/**"]

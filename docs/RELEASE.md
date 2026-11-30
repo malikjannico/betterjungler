@@ -9,11 +9,12 @@ BetterJungler keeps `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`,
 - `src-tauri/tauri.conf.json` omits `"version"` so Tauri v2 inherits it directly from `src-tauri/Cargo.toml`.
 - Bump versions across manifests cleanly using [`scripts/bump-version.mjs`](../scripts/bump-version.mjs) (plus `package-lock.json`, `packaging/winget/` manifests, and `CHANGELOG.md`):
   ```powershell
-  node scripts/bump-version.mjs 2.2.0
+  node scripts/bump-version.mjs 3.0.0
   ```
 - Verify full synchronization (`package.json` === `src-tauri/Cargo.toml` === `CHANGELOG.md` `## [X.Y.Z]` heading, Winget YAML tests, plus Git tag match on CI):
   ```powershell
   node scripts/check-version.mjs
+  node scripts/check-contrast.mjs
   node scripts/extract-changelog.mjs
   npm run typecheck
   npm run lint
@@ -30,7 +31,7 @@ BetterJungler keeps `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`,
 
 ## 2. Automated Tag Release & Updater Pipeline (`.github/workflows/release.yml`)
 
-Pushing an annotated tag matching `v*.*.*` (for example `v2.2.0`) triggers `.github/workflows/release.yml` on `windows-latest`:
+Pushing an annotated tag matching `v*.*.*` (for example `v3.0.0`) triggers `.github/workflows/release.yml` on `windows-latest`:
 
 1. Runs `node scripts/check-version.mjs` (refuses mismatched tags, manifests, or missing `CHANGELOG.md` entries).
 2. Runs full frontend verification (`npm ci`, `typecheck`, `lint`, `test`, `build`) and Rust verification (`cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`).
@@ -77,6 +78,6 @@ To eliminate SmartScreen prompts on public builds:
 
 - **Winget (`packaging/winget/`)**: `wingetManifest.test.ts` enforces version alignment with `package.json`. After publishing a GitHub release, stamp the installer SHA-256 with:
   ```powershell
-  node scripts/update-winget-manifest.mjs --version 2.2.0 --sha256 <64-char-hex-sha256>
+  node scripts/update-winget-manifest.mjs --version 3.0.0 --sha256 <64-char-hex-sha256>
   ```
 - **Cloudflare Worker Proxy (`proxy/`)**: Deploy [`proxy/`](../proxy/README.md) with `wrangler secret put RIOT_API_KEY && npx wrangler deploy` and paste its origin-only `https://...` URL into **Settings → Account & Riot API → Riot API Proxy URL (HTTPS)**.

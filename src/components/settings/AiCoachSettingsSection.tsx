@@ -14,6 +14,7 @@ import {
   SettingsNotice,
   SettingsRow,
   SettingsSaveBar,
+  SettingsSwitch,
   type SettingsNotifier,
 } from './AccountSettingsSection';
 
@@ -342,13 +343,25 @@ export function AiCoachSettingsSection({
               <ShieldCheck aria-hidden className="h-4 w-4 text-[var(--md-ext-success)]" />
               What leaves your PC:
             </span>{' '}
-            Only the match telemetry summary used for a debrief (KPIs, timeline facts, champions) is
+            Only the anonymized match telemetry summary (KPIs, timeline facts, champions — zero Riot IDs or PUUIDs) is
             sent to the provider you choose, together with your AI key. Your Riot API key and
             recordings never leave this PC. A grounded validator rejects AI claims that are not
             backed by your match data. With{' '}
             <strong>Off</strong> or <strong>Local Ollama</strong>, nothing is sent to a third party.
           </SettingsNotice>
         </div>
+        <SettingsRow
+          label="Accept External AI Data Disclosure"
+          description="Required before sending anonymized match telemetry to cloud providers (Gemini or OpenAI)."
+        >
+          <SettingsSwitch
+            ariaLabel="Accept External AI Data Disclosure"
+            checked={Boolean(draft.aiDisclosureAccepted)}
+            onChange={(checked) =>
+              setDraft((prev) => ({ ...prev, aiDisclosureAccepted: checked }))
+            }
+          />
+        </SettingsRow>
       </SettingsGroup>
 
       <SettingsSaveBar

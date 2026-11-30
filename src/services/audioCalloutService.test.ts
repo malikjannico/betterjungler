@@ -48,10 +48,11 @@ describe('audioCalloutService', () => {
       };
     }
 
+    const captions: string[] = [];
     const tracker = new Set<string>();
     const first = evaluateObjectiveAudioCallouts(
       [makeWindow('drg-1', 'Dragon', 60)],
-      { enabled: true, mode: 'speech' },
+      { enabled: true, mode: 'speech', onCaption: (c) => captions.push(c.spokenText) },
       tracker
     );
     const repeat = evaluateObjectiveAudioCallouts(
@@ -64,11 +65,18 @@ describe('audioCalloutService', () => {
       { enabled: true, mode: 'speech' },
       tracker
     );
+    const nextSpawnCycle = evaluateObjectiveAudioCallouts(
+      [{ ...makeWindow('drg-1', 'Dragon', 60), nextSpawnFormatted: '11:25' }],
+      { enabled: true, mode: 'speech', onCaption: (c) => captions.push(c.spokenText) },
+      tracker
+    );
 
     expect(first).toHaveLength(1);
     expect(first[0]?.spokenText).toBe('Dragon in 60 seconds');
     expect(repeat).toEqual([]);
     expect(nextBucket[0]?.spokenText).toBe('Dragon in 30 seconds');
-    expect(speakMock).toHaveBeenCalledTimes(2);
+    expect(nextSpawnCycle).toHaveLength(1);
+    expect(captions).toEqual(['Dragon in 60 seconds', 'Dragon in 60 seconds']);
+    expect(speakMock).toHaveBeenCalledTimes(3);
   });
 });

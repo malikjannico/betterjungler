@@ -255,8 +255,20 @@ pub fn discover_lockfile(configured_install_dir: &str) -> Option<LockfileCredent
     if !configured_install_dir.trim().is_empty() {
         candidates.push(Path::new(configured_install_dir).join("lockfile"));
     }
-    candidates.push(PathBuf::from(r"C:\Riot Games\League of Legends\lockfile"));
-    candidates.push(PathBuf::from(r"D:\Riot Games\League of Legends\lockfile"));
+    for drive in ["C", "D", "E", "F"] {
+        candidates.push(PathBuf::from(format!(
+            r"{drive}:\Riot Games\League of Legends\lockfile"
+        )));
+    }
+    if configured_install_dir.trim().is_empty() {
+        let detected = crate::storage::detect_lol_install_path();
+        if !detected.is_empty() {
+            let detected_lock = Path::new(&detected).join("lockfile");
+            if !candidates.contains(&detected_lock) {
+                candidates.push(detected_lock);
+            }
+        }
+    }
 
     for path in candidates {
         if let Ok(content) = std::fs::read_to_string(&path) {
@@ -554,9 +566,18 @@ pub async fn fetch_gameflow_queue_id(client: &Client, creds: &LockfileCredential
     val.pointer("/gameData/queue/id").and_then(|v| v.as_i64())
 }
 
-pub async fn fetch_champ_select_session(
+#[derive(Debug, Default)]
+pub struct ChampSelectMetaCache {
+    last_pid: Option<u32>,
+    fetched_at: Option<std::time::Instant>,
+    queue_id: i64,
+    party_ids: HashSet<i64>,
+}
+
+async fn fetch_champ_select_session_inner(
     client: &Client,
     creds: &LockfileCredentials,
+    mut cache: Option<&mut ChampSelectMetaCache>,
 ) -> AppResult<Option<SanitizedChampSelectSession>> {
     let auth = auth_header(creds);
     let url = assert_loopback_url(&format!(
@@ -582,10 +603,34 @@ pub async fn fetch_champ_select_session(
     }
 
     let raw: RawLcuSession = res.json().await.map_err(|e| AppError::Lcu(e.to_string()))?;
-    let (queue_id, party_ids) = fetch_queue_id_and_party(client, creds, &auth).await;
+    let (queue_id, party_ids) = if let Some(ref mut c) = cache {
+        let fresh = c.last_pid == Some(creds.pid)
+            && c.fetched_at
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10));
+        if fresh {
+            (c.queue_id, c.party_ids.clone())
+        } else {
+            let (q, p) = fetch_queue_id_and_party(client, creds, &auth).await;
+            c.last_pid = Some(creds.pid);
+            c.fetched_at = Some(std::time::Instant::now());
+            c.queue_id = q;
+            c.party_ids = p.clone();
+            (q, p)
+        }
+    } else {
+        fetch_queue_id_and_party(client, creds, &auth).await
+    };
     Ok(Some(parse_raw_champ_select_session(
         raw, queue_id, &party_ids,
     )))
+}
+
+pub async fn fetch_champ_select_session_with_cache(
+    client: &Client,
+    creds: &LockfileCredentials,
+    cache: &mut ChampSelectMetaCache,
+) -> AppResult<Option<SanitizedChampSelectSession>> {
+    fetch_champ_select_session_inner(client, creds, Some(cache)).await
 }
 
 /// Polls `/lol-gameflow/v1/gameflow-phase` over pinned loopback TLS.

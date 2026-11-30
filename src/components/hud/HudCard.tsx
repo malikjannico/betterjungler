@@ -24,9 +24,9 @@ export function HudCard({
   return (
     <div
       data-testid={testId}
-      className={`hud-plate text-xs text-[var(--hud-text-1,#eef4f2)] transition-opacity duration-150 ${
+      className={`hud-plate text-xs text-[var(--hud-text-1)] transition-opacity duration-150 ${
         pill ? 'rounded-[8px]' : ''
-      } ${urgent ? 'ring-1 ring-[var(--hud-state-caution,#fbbf24)]/85' : ''} ${
+      } ${urgent ? 'ring-1 ring-[var(--hud-state-caution)]' : ''} ${
         dimmed ? 'opacity-80' : 'opacity-100'
       } ${className}`}
     >

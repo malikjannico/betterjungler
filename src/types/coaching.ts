@@ -554,8 +554,18 @@ export interface MatchRecordingBundle {
   replayApiEnabled: boolean;
 }
 
-export type HudLayoutPreset = 'minimap_cluster' | 'left_stack' | 'minimal';
-export type AppThemeMode = 'dark' | 'high-contrast' | 'light';
+export type HudLayoutPreset = 'minimap_cluster' | 'left_stack' | 'minimal' | 'focus';
+export type AppThemeMode = 'dark' | 'high-contrast' | 'light' | 'system';
+export type ColorblindMode = 'none' | 'deuteranopia' | 'protanopia' | 'tritanopia';
+
+export interface HudSafeZone {
+  id: string;
+  label?: string;
+  xPct: number;
+  yPct: number;
+  wPct: number;
+  hPct: number;
+}
 
 export interface AiDebriefMoment {
   timestampSec: number;
@@ -597,6 +607,12 @@ export interface UserSettings {
   showAdaptiveBuilds?: boolean;
   autoSwitchTabs?: boolean;
   theme?: AppThemeMode;
+  colorblindMode?: ColorblindMode;
+  textScalePct?: number;
+  hudCaptionsEnabled?: boolean;
+  hudFocusFadeStreak?: number;
+  aiDisclosureAccepted?: boolean;
+  customSafeZones?: HudSafeZone[];
   primaryRole?: CoachedRole;
   secondaryRole?: CoachedRole;
   autoDetectRole?: boolean;
@@ -994,4 +1010,43 @@ export interface SqlPersonalLearningSummary {
     totalHits: number;
     lastTimestampSec: number;
   }>;
+}
+
+export interface LessonCardRecord {
+  id: string;
+  role: string;
+  champion: string;
+  title: string;
+  content: string;
+  source: string;
+  boxNum: number;
+  nextReviewAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReadinessCheckinRecord {
+  id: string;
+  mood: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface PuzzleAttemptRecord {
+  id: string;
+  matchId: string;
+  momentKey: string;
+  chosenIndex: number;
+  correct: boolean;
+  createdAt: string;
+}
+
+export interface IfThenPlanRecord {
+  id: string;
+  role: string;
+  triggerText: string;
+  actionText: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
 }

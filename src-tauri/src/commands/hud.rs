@@ -34,17 +34,11 @@ pub(crate) fn persist_current_hud_position(
         .collect();
     let (cx, cy) = overlay::clamp_custom_hud_pos(pos.x, pos.y, size.width, size.height, &monitors)
         .unwrap_or((pos.x, pos.y));
-    {
-        let conn = shared
-            .db
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
-        let mut settings = storage::load_settings(&conn).unwrap_or_default();
+    shared.update_settings(|settings| {
         settings.hud_x = Some(cx);
         settings.hud_y = Some(cy);
-        storage::save_settings(&conn, &settings)?;
-        shared.update_settings_cache(&settings);
-    }
+        Ok(())
+    })?;
     shared
         .overlay
         .set_custom_position(Some(app), Some(cx), Some(cy), false);
@@ -56,16 +50,10 @@ pub(crate) fn apply_hud_lock_state(
     shared: &SharedState,
     locked: bool,
 ) -> AppResult<()> {
-    {
-        let conn = shared
-            .db
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
-        let mut settings = storage::load_settings(&conn).unwrap_or_default();
+    shared.update_settings(|settings| {
         settings.hud_locked = locked;
-        storage::save_settings(&conn, &settings)?;
-        shared.update_settings_cache(&settings);
-    }
+        Ok(())
+    })?;
     shared.overlay.set_hud_locked(app, locked)
 }
 
@@ -127,28 +115,26 @@ pub async fn update_overlay_preferences(
     let overlay_hotkey_clone = overlay_hotkey.clone();
     let bookmark_hotkey_clone = trimmed_bookmark.clone();
     let save_res = run_blocking(&shared, move |s| -> AppResult<UserSettings> {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
-        let mut settings = storage::load_settings(&conn).unwrap_or_default();
-        settings.hud_corner = hud_corner;
-        settings.overlay_hotkey = overlay_hotkey_clone;
-        if let Some(bm) = bookmark_hotkey_clone {
-            settings.bookmark_hotkey = bm;
-        }
-        if let Some(op) = hud_opacity {
-            settings.hud_opacity = op.clamp(70, 100);
-        }
-        if let Some(sc) = hud_scale {
-            settings.hud_scale = overlay::normalize_hud_scale(sc);
-        }
-        if let Some(mon) = hud_monitor {
-            settings.hud_monitor = mon;
-        }
-        if let Some(side) = minimap_side {
-            settings.minimap_side = side;
-        }
-        storage::save_settings(&conn, &settings)?;
-        s.update_settings_cache(&settings);
-        Ok(settings)
+        s.update_settings(|settings| {
+            settings.hud_corner = hud_corner;
+            settings.overlay_hotkey = overlay_hotkey_clone;
+            if let Some(bm) = bookmark_hotkey_clone {
+                settings.bookmark_hotkey = bm;
+            }
+            if let Some(op) = hud_opacity {
+                settings.hud_opacity = op.clamp(70, 100);
+            }
+            if let Some(sc) = hud_scale {
+                settings.hud_scale = overlay::normalize_hud_scale(sc);
+            }
+            if let Some(mon) = hud_monitor {
+                settings.hud_monitor = mon;
+            }
+            if let Some(side) = minimap_side {
+                settings.minimap_side = side;
+            }
+            Ok(())
+        })
     })
     .await;
 
@@ -195,11 +181,10 @@ pub async fn set_hud_locked(
 ) -> AppResult<()> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
-        let mut settings = storage::load_settings(&conn).unwrap_or_default();
-        settings.hud_locked = locked;
-        storage::save_settings(&conn, &settings)?;
-        s.update_settings_cache(&settings);
+        s.update_settings(|settings| {
+            settings.hud_locked = locked;
+            Ok(())
+        })?;
         Ok(())
     })
     .await?;
@@ -211,7 +196,12 @@ pub async fn save_hud_position(
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
 ) -> AppResult<(i32, i32)> {
-    persist_current_hud_position(&app, &state)
+    let app_clone = app.clone();
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        persist_current_hud_position(&app_clone, s)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -221,12 +211,11 @@ pub async fn reset_hud_position(
 ) -> AppResult<()> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
-        let mut settings = storage::load_settings(&conn).unwrap_or_default();
-        settings.hud_x = None;
-        settings.hud_y = None;
-        storage::save_settings(&conn, &settings)?;
-        s.update_settings_cache(&settings);
+        s.update_settings(|settings| {
+            settings.hud_x = None;
+            settings.hud_y = None;
+            Ok(())
+        })?;
         Ok(())
     })
     .await?;
@@ -246,11 +235,10 @@ pub async fn save_hud_widgets(
     let clean_save = clean.clone();
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
-        let mut settings = storage::load_settings(&conn).unwrap_or_default();
-        settings.hud_widgets = clean_save;
-        storage::save_settings(&conn, &settings)?;
-        s.update_settings_cache(&settings);
+        s.update_settings(|settings| {
+            settings.hud_widgets = clean_save;
+            Ok(())
+        })?;
         Ok(())
     })
     .await?;
@@ -267,11 +255,10 @@ pub async fn reset_hud_widgets(
     let defaults_save = defaults.clone();
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
-        let mut settings = storage::load_settings(&conn).unwrap_or_default();
-        settings.hud_widgets = defaults_save;
-        storage::save_settings(&conn, &settings)?;
-        s.update_settings_cache(&settings);
+        s.update_settings(|settings| {
+            settings.hud_widgets = defaults_save;
+            Ok(())
+        })?;
         Ok(())
     })
     .await?;

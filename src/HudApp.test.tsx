@@ -89,8 +89,30 @@ describe('HudApp', () => {
     expect(screen.getByRole('button', { name: 'Minimap Cluster' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Left Stack' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Minimal' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Focus' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'CS / min' }));
     expect(spySaveWidgets).toHaveBeenCalled();
+
+    // Theme + colorblind + text-scale preferences propagate to HUD documentElement
+    await act(async () => {
+      pushPrefs?.({
+        hudCorner: 'beside-minimap',
+        overlayHotkey: 'Alt+B',
+        hudOpacity: 85,
+        hudScale: 125,
+        hudMonitor: 'primary',
+        minimapSide: 'right',
+        theme: 'light',
+        colorblindMode: 'tritanopia',
+        textScalePct: 115,
+      });
+    });
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(document.documentElement.getAttribute('data-colorblind')).toBe('tritanopia');
+    expect(document.documentElement.style.getPropertyValue('--bj-text-scale')).toBe('1.15');
+    document.documentElement.removeAttribute('data-theme');
+    document.documentElement.removeAttribute('data-colorblind');
+    document.documentElement.style.removeProperty('--bj-text-scale');
 
     spySubGame.mockRestore();
     spySubPrefs.mockRestore();

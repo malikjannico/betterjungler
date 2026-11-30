@@ -9,7 +9,10 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use crate::error::{AppError, AppResult};
-use crate::storage::{default_hud_widgets, sanitize_hud_widgets, HudWidgetLayout};
+use crate::storage::{
+    default_hud_widgets, normalize_colorblind_mode, normalize_theme, sanitize_hud_widgets,
+    HudWidgetLayout, UserSettings,
+};
 
 #[cfg(test)]
 const BASE_HUD_WIDTH: f64 = 424.0;
@@ -32,6 +35,41 @@ pub struct HudPreferencesPayload {
     pub hud_y: Option<i32>,
     pub hud_locked: bool,
     pub hud_widgets: HashMap<String, HudWidgetLayout>,
+    pub theme: String,
+    pub colorblind_mode: String,
+    pub text_scale_pct: u16,
+    pub show_adaptive_builds: bool,
+    pub target_division: String,
+    pub hud_captions_enabled: bool,
+    pub hud_focus_fade_streak: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_safe_zones: Option<serde_json::Value>,
+}
+
+impl Default for HudPreferencesPayload {
+    fn default() -> Self {
+        Self {
+            hud_corner: "beside-minimap".to_string(),
+            overlay_hotkey: "Alt+J".to_string(),
+            bookmark_hotkey: "Alt+K".to_string(),
+            hud_opacity: 80,
+            hud_scale: 100,
+            hud_monitor: "primary".to_string(),
+            minimap_side: "right".to_string(),
+            hud_x: None,
+            hud_y: None,
+            hud_locked: true,
+            hud_widgets: default_hud_widgets(),
+            theme: "dark".to_string(),
+            colorblind_mode: "none".to_string(),
+            text_scale_pct: 100,
+            show_adaptive_builds: true,
+            target_division: "PLATINUM IV".to_string(),
+            hud_captions_enabled: false,
+            hud_focus_fade_streak: 3,
+            custom_safe_zones: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -48,19 +86,7 @@ impl Default for OverlayController {
         Self {
             hud_visible: Arc::new(AtomicBool::new(false)),
             unlocked_since: Arc::new(Mutex::new(None)),
-            prefs: Arc::new(Mutex::new(HudPreferencesPayload {
-                hud_corner: "beside-minimap".to_string(),
-                overlay_hotkey: "Alt+J".to_string(),
-                bookmark_hotkey: "Alt+K".to_string(),
-                hud_opacity: 80,
-                hud_scale: 100,
-                hud_monitor: "primary".to_string(),
-                minimap_side: "right".to_string(),
-                hud_x: None,
-                hud_y: None,
-                hud_locked: true,
-                hud_widgets: default_hud_widgets(),
-            })),
+            prefs: Arc::new(Mutex::new(HudPreferencesPayload::default())),
             current_hotkey: Arc::new(Mutex::new(None)),
             current_bookmark_hotkey: Arc::new(Mutex::new(None)),
         }
@@ -299,22 +325,12 @@ impl OverlayController {
         monitor: &str,
         minimap_side: &str,
     ) {
-        let prev = self.prefs.lock().ok().map(|g| {
-            (
-                g.hud_x,
-                g.hud_y,
-                g.hud_locked,
-                g.hud_widgets.clone(),
-                g.bookmark_hotkey.clone(),
-            )
-        });
-        let (hud_x, hud_y, hud_locked, hud_widgets, prev_bookmark) =
-            prev.unwrap_or_else(|| (None, None, true, default_hud_widgets(), "Alt+K".to_string()));
+        let prev = self.prefs.lock().map(|g| g.clone()).unwrap_or_default();
         let resolved_bookmark = bookmark_hotkey
             .map(str::trim)
             .filter(|s| try_parse_shortcut(s).is_some())
             .map(ToString::to_string)
-            .unwrap_or(prev_bookmark);
+            .unwrap_or(prev.bookmark_hotkey);
         let next = HudPreferencesPayload {
             hud_corner: corner.to_string(),
             overlay_hotkey: hotkey.to_string(),
@@ -331,10 +347,7 @@ impl OverlayController {
             } else {
                 "right".to_string()
             },
-            hud_x,
-            hud_y,
-            hud_locked,
-            hud_widgets,
+            ..prev
         };
         if let Ok(mut guard) = self.prefs.lock() {
             *guard = next.clone();
@@ -349,6 +362,26 @@ impl OverlayController {
             if let Err(err) = handle.emit_to("hud", "hud-preferences-changed", next) {
                 tracing::warn!(error = %err, "Failed to emit hud-preferences-changed to hud");
             }
+        }
+    }
+
+    pub fn sync_appearance_preferences(&self, app: Option<&AppHandle>, settings: &UserSettings) {
+        let next = if let Ok(mut guard) = self.prefs.lock() {
+            guard.theme = normalize_theme(&settings.theme);
+            guard.colorblind_mode = normalize_colorblind_mode(&settings.colorblind_mode);
+            guard.text_scale_pct = settings.text_scale_pct.clamp(90, 130);
+            guard.show_adaptive_builds = settings.show_adaptive_builds;
+            guard.target_division = settings.target_division.clone();
+            guard.hud_captions_enabled = settings.hud_captions_enabled;
+            guard.hud_focus_fade_streak = settings.hud_focus_fade_streak.min(10);
+            guard.custom_safe_zones = settings.custom_safe_zones.clone();
+            guard.clone()
+        } else {
+            return;
+        };
+        if let Some(handle) = app {
+            let _ = handle.emit_to("main", "hud-preferences-changed", next.clone());
+            let _ = handle.emit_to("hud", "hud-preferences-changed", next);
         }
     }
 
@@ -453,23 +486,7 @@ impl OverlayController {
             .get_webview_window("hud")
             .ok_or_else(|| AppError::Overlay("Dedicated HUD window not found".to_string()))?;
 
-        let prefs =
-            self.prefs
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| HudPreferencesPayload {
-                    hud_corner: "beside-minimap".to_string(),
-                    overlay_hotkey: "Alt+J".to_string(),
-                    bookmark_hotkey: "Alt+K".to_string(),
-                    hud_opacity: 80,
-                    hud_scale: 100,
-                    hud_monitor: "primary".to_string(),
-                    minimap_side: "right".to_string(),
-                    hud_x: None,
-                    hud_y: None,
-                    hud_locked: true,
-                    hud_widgets: default_hud_widgets(),
-                });
+        let prefs = self.prefs.lock().map(|g| g.clone()).unwrap_or_default();
 
         if show_hud {
             self.position_hud_window(app, &hud_window);

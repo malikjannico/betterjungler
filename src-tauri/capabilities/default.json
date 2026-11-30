@@ -75,6 +75,19 @@
     "allow-upsert-matchup-note",
     "allow-delete-matchup-note",
     "allow-save-live-bookmark",
-    "allow-save-riot-proxy-token"
+    "allow-save-riot-proxy-token",
+    "allow-delete-all-local-data",
+    "allow-log-frontend-error",
+    "allow-list-lesson-cards",
+    "allow-upsert-lesson-card",
+    "allow-review-lesson-card",
+    "allow-delete-lesson-card",
+    "allow-save-readiness-checkin",
+    "allow-list-readiness-checkins",
+    "allow-save-puzzle-attempt",
+    "allow-list-puzzle-attempts",
+    "allow-list-if-then-plans",
+    "allow-upsert-if-then-plan",
+    "allow-delete-if-then-plan"
   ]
 }

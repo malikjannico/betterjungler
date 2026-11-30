@@ -15,7 +15,9 @@ mod storage;
 mod updater;
 
 use std::collections::hash_map::DefaultHasher;
+use std::fs::{File, OpenOptions};
 use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -25,6 +27,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::EnvFilter;
 
 use crate::commands::hud::apply_hud_lock_state;
@@ -32,7 +35,7 @@ use crate::commands::recording::{
     stop_and_finalize_active_recording, stop_and_finalize_active_recording_async,
 };
 use crate::commands::*;
-use crate::lcu::SanitizedChampSelectSession;
+use crate::lcu::{ChampSelectMetaCache, SanitizedChampSelectSession};
 use crate::live_client::LiveClientPollResult;
 use crate::overlay::OverlayController;
 use crate::poller_state::{
@@ -41,7 +44,7 @@ use crate::poller_state::{
 use crate::rate_limiter::RiotRateLimiter;
 use crate::recorder::HardwareEncoderStatus;
 use crate::riot_api::SummonerProfileSummary;
-use crate::storage::{RecordingRecord, RecordingSettings, UserSettings};
+use crate::storage::{CachedKeyringFlags, RecordingRecord, RecordingSettings, UserSettings};
 
 const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
 
@@ -94,6 +97,7 @@ pub struct SharedState {
     pub(crate) recorder: Arc<recorder::RecorderManager>,
     pub(crate) recording_settings: Arc<RwLock<RecordingSettings>>,
     pub(crate) settings_cache: Arc<RwLock<UserSettings>>,
+    pub(crate) keyring_flags: CachedKeyringFlags,
     pub(crate) active_pack_cache: Arc<RwLock<Option<patch_pack::ActivePatchPackStatus>>>,
     pub(crate) hardware_probe_cache: Mutex<Option<HardwareEncoderStatus>>,
     pub(crate) clip_seq: AtomicU64,
@@ -122,6 +126,51 @@ impl SharedState {
             *rec_guard = settings.recording.clone();
         }
     }
+
+    /// Atomically loads, mutates, saves, and cache-syncs settings under the write DB lock.
+    pub(crate) fn update_settings<F>(&self, mutate: F) -> crate::error::AppResult<UserSettings>
+    where
+        F: FnOnce(&mut UserSettings) -> crate::error::AppResult<()>,
+    {
+        let conn = self
+            .db
+            .lock()
+            .map_err(|e| crate::error::AppError::Storage(e.to_string()))?;
+        let mut current =
+            storage::load_settings_with_options(&conn, true, Some(&self.keyring_flags))?;
+        mutate(&mut current)?;
+        storage::save_settings(&conn, &current)?;
+        self.update_settings_cache(&current);
+        Ok(current)
+    }
+}
+
+pub fn persist_main_window_bounds_sync(app: &AppHandle, shared: &SharedState) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let minimized = window.is_minimized().unwrap_or(false);
+    let maximized = window.is_maximized().unwrap_or(false);
+    if minimized || maximized {
+        return;
+    }
+    let win_bounds = (window.inner_size(), window.outer_position());
+    if let (Ok(size), Ok(pos)) = win_bounds {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let w = f64::from(size.width) / scale;
+        let h = f64::from(size.height) / scale;
+        if w >= 960.0 && h >= 680.0 && pos.x > -10_000 && pos.y > -10_000 {
+            let px = pos.x;
+            let py = pos.y;
+            let _ = shared.update_settings(|s| {
+                s.window_width = Some(w);
+                s.window_height = Some(h);
+                s.window_x = Some(px);
+                s.window_y = Some(py);
+                Ok(())
+            });
+        }
+    }
 }
 
 pub fn persist_main_window_bounds(app: &AppHandle, shared: &Arc<SharedState>) {
@@ -143,16 +192,13 @@ pub fn persist_main_window_bounds(app: &AppHandle, shared: &Arc<SharedState>) {
             let px = pos.x;
             let py = pos.y;
             std::thread::spawn(move || {
-                if let Ok(conn) = shared_bg.db.lock() {
-                    if let Ok(mut s) = storage::load_settings(&conn) {
-                        s.window_width = Some(w);
-                        s.window_height = Some(h);
-                        s.window_x = Some(px);
-                        s.window_y = Some(py);
-                        let _ = storage::save_settings(&conn, &s);
-                        shared_bg.update_settings_cache(&s);
-                    }
-                }
+                let _ = shared_bg.update_settings(|s| {
+                    s.window_width = Some(w);
+                    s.window_height = Some(h);
+                    s.window_x = Some(px);
+                    s.window_y = Some(py);
+                    Ok(())
+                });
             });
         }
     }
@@ -167,9 +213,6 @@ fn compute_runtime_fingerprint(state: &AppRuntimeState) -> u64 {
     state.live_client_connected.hash(&mut hasher);
     state.patch_version.hash(&mut hasher);
     state.recording_status.hash(&mut hasher);
-    if state.recording_status == "recording" {
-        (state.recording_elapsed_sec.floor() as i64).hash(&mut hasher);
-    }
     if let Some(ref prof) = state.summoner_profile {
         prof.puuid.hash(&mut hasher);
         prof.league_points.hash(&mut hasher);
@@ -193,11 +236,6 @@ fn compute_runtime_fingerprint(state: &AppRuntimeState) -> u64 {
         }
     }
     if let Some(ref lg) = state.live_game {
-        lg.pointer("/gameData/gameTime")
-            .and_then(|v| v.as_f64())
-            .map(|t| t.floor() as i64)
-            .unwrap_or(-1)
-            .hash(&mut hasher);
         lg.pointer("/activePlayer/currentGold")
             .and_then(|v| v.as_f64())
             .map(|g| g.round() as i64)
@@ -244,130 +282,160 @@ fn compute_runtime_fingerprint(state: &AppRuntimeState) -> u64 {
 
 fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
     tauri::async_runtime::spawn(async move {
-        let mut sm = PollerStateMachine::default();
-        let mut boot_tracker = live_client::LiveBootTracker::default();
-        let mut last_phase = "idle".to_string();
-        let mut last_fingerprint: Option<u64> = None;
-        let mut last_emit_at = Instant::now();
-
         loop {
-            let cached_settings = shared.get_cached_settings();
-            let install_path = cached_settings.lol_install_path.clone();
-            let rec_settings = cached_settings.recording.clone();
-
-            let pre_lcu_elapsed = shared.recorder.current_elapsed_sec();
-            let lcu_creds = lcu::discover_lockfile(&install_path);
-            let lcu_connected = lcu_creds.is_some();
-
-            let (champ_select, gameflow_phase) = if let Some(ref creds) = lcu_creds {
-                let gf = lcu::fetch_gameflow_phase(&shared.loopback_client, creds)
-                    .await
-                    .unwrap_or_else(|_| "Unknown".to_string());
-                let cs = if matches!(gf.as_str(), "ChampSelect" | "Unknown") {
-                    lcu::fetch_champ_select_session(&shared.loopback_client, creds)
-                        .await
-                        .ok()
-                        .flatten()
-                } else {
-                    None
-                };
-                (cs, gf)
-            } else {
-                (None, "None".to_string())
-            };
-
-            let was_in_game_pre = shared
-                .runtime
-                .lock()
-                .map(|rt| rt.phase == "in_game")
-                .unwrap_or(false);
-            let live_result =
-                if should_poll_live_client(lcu_connected, &gameflow_phase, was_in_game_pre) {
-                    live_client::poll_live_client(&shared.loopback_client).await
-                } else {
-                    LiveClientPollResult::NotInGame
-                };
-
-            let has_session = shared.recorder.has_active_session();
-            let locked_result = {
-                if let Ok(mut rt) = shared.runtime.lock() {
-                    rt.lcu_connected = lcu_connected;
-                    rt.gameflow_phase = gameflow_phase.clone();
-
-                    let next_misses = if matches!(live_result, LiveClientPollResult::NotInGame) {
-                        shared
-                            .live_miss_streak
-                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
-                                Some(prev.saturating_add(1))
-                            })
-                            .unwrap_or(255)
-                            .saturating_add(1)
-                    } else {
-                        0
-                    };
-
-                    let tr = sm.evaluate_transition(
-                        &rt.phase,
-                        lcu_connected,
-                        &gameflow_phase,
-                        champ_select.as_ref(),
-                        &live_result,
-                        next_misses,
-                        rec_settings.enabled,
-                        has_session,
-                    );
-
-                    if tr.miss_streak_reset {
-                        shared.live_miss_streak.store(0, Ordering::SeqCst);
-                    }
-                    rt.phase = tr.phase;
-                    rt.live_client_connected = tr.live_client_connected;
-                    if let LiveClientPollResult::Active(mut payload) = live_result {
-                        boot_tracker.observe_and_annotate(&mut payload);
-                        rt.live_game = Some(payload);
-                    } else {
-                        if matches!(live_result, LiveClientPollResult::Loading)
-                            || (tr.clear_live_game
-                                && !matches!(
-                                    tr.recording_action,
-                                    PollerRecordingAction::SyncOrStart(_)
-                                ))
-                        {
-                            boot_tracker.reset();
-                        }
-                        if tr.clear_live_game {
-                            rt.live_game = None;
-                        }
-                        if let Some(cs) = champ_select {
-                            rt.champ_select = Some(cs);
-                        } else if tr.clear_champ_select {
-                            rt.champ_select = None;
-                        }
-                    }
-
-                    let misses = shared.live_miss_streak.load(Ordering::SeqCst);
-                    rt.can_install_update = updater::is_safe_to_install_update(
-                        &rt.phase,
-                        &rt.gameflow_phase,
-                        rt.live_client_connected,
-                        misses,
-                    );
-                    Some((rt.clone(), tr.recording_action))
-                } else {
-                    None
+            let app_inner = app.clone();
+            let shared_inner = Arc::clone(&shared);
+            let handle = tauri::async_runtime::spawn(async move {
+                run_local_poller_loop(app_inner, shared_inner).await;
+            });
+            match handle.await {
+                Ok(()) => break,
+                Err(err) => {
+                    tracing::error!(error = %err, "Local poller task crashed; restarting in 2s");
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
+            }
+        }
+    });
+}
+
+async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
+    let mut sm = PollerStateMachine::default();
+    let mut boot_tracker = live_client::LiveBootTracker::default();
+    let mut cs_meta_cache = ChampSelectMetaCache::default();
+    let mut last_phase = "idle".to_string();
+    let mut last_fingerprint: Option<u64> = None;
+    let mut last_emit_at = Instant::now();
+
+    loop {
+        let cached_settings = shared.get_cached_settings();
+        let install_path = cached_settings.lol_install_path.clone();
+        let rec_settings = cached_settings.recording.clone();
+
+        let pre_lcu_elapsed = shared.recorder.current_elapsed_sec();
+        let install_for_lockfile = install_path.clone();
+        let lcu_creds =
+            tokio::task::spawn_blocking(move || lcu::discover_lockfile(&install_for_lockfile))
+                .await
+                .ok()
+                .flatten();
+        let lcu_connected = lcu_creds.is_some();
+
+        let (champ_select, gameflow_phase) = if let Some(ref creds) = lcu_creds {
+            let gf = lcu::fetch_gameflow_phase(&shared.loopback_client, creds)
+                .await
+                .unwrap_or_else(|_| "Unknown".to_string());
+            let cs = if matches!(gf.as_str(), "ChampSelect" | "Unknown") {
+                lcu::fetch_champ_select_session_with_cache(
+                    &shared.loopback_client,
+                    creds,
+                    &mut cs_meta_cache,
+                )
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
             };
-            let Some((mut updated_snapshot, rec_action)) = locked_result else {
-                tokio::time::sleep(Duration::from_millis(1800)).await;
-                continue;
+            (cs, gf)
+        } else {
+            (None, "None".to_string())
+        };
+
+        let was_in_game_pre = shared
+            .runtime
+            .lock()
+            .map(|rt| rt.phase == "in_game")
+            .unwrap_or(false);
+        let live_result =
+            if should_poll_live_client(lcu_connected, &gameflow_phase, was_in_game_pre) {
+                live_client::poll_live_client(&shared.loopback_client).await
+            } else {
+                LiveClientPollResult::NotInGame
             };
 
-            match rec_action {
-                PollerRecordingAction::SyncOrStart(game_time) => {
-                    if let Some((rec_id, elapsed_sec)) =
-                        pre_lcu_elapsed.or_else(|| shared.recorder.current_elapsed_sec())
+        let has_session = shared.recorder.has_active_session();
+        let locked_result = {
+            if let Ok(mut rt) = shared.runtime.lock() {
+                rt.lcu_connected = lcu_connected;
+                rt.gameflow_phase = gameflow_phase.clone();
+
+                let next_misses = if matches!(live_result, LiveClientPollResult::NotInGame) {
+                    shared
+                        .live_miss_streak
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
+                            Some(prev.saturating_add(1))
+                        })
+                        .unwrap_or(255)
+                        .saturating_add(1)
+                } else {
+                    0
+                };
+
+                let tr = sm.evaluate_transition(
+                    &rt.phase,
+                    lcu_connected,
+                    &gameflow_phase,
+                    champ_select.as_ref(),
+                    &live_result,
+                    next_misses,
+                    rec_settings.enabled,
+                    has_session,
+                );
+
+                if tr.miss_streak_reset {
+                    shared.live_miss_streak.store(0, Ordering::SeqCst);
+                }
+                rt.phase = tr.phase;
+                rt.live_client_connected = tr.live_client_connected;
+                if let LiveClientPollResult::Active(mut payload) = live_result {
+                    boot_tracker.observe_and_annotate(&mut payload);
+                    rt.live_game = Some(payload);
+                } else {
+                    if matches!(live_result, LiveClientPollResult::Loading)
+                        || (tr.clear_live_game
+                            && !matches!(
+                                tr.recording_action,
+                                PollerRecordingAction::SyncOrStart(_)
+                            ))
                     {
-                        if let Ok(conn) = shared.db.lock() {
+                        boot_tracker.reset();
+                    }
+                    if tr.clear_live_game {
+                        rt.live_game = None;
+                    }
+                    if let Some(cs) = champ_select {
+                        rt.champ_select = Some(cs);
+                    } else if tr.clear_champ_select {
+                        rt.champ_select = None;
+                    }
+                }
+
+                let misses = shared.live_miss_streak.load(Ordering::SeqCst);
+                rt.can_install_update = updater::is_safe_to_install_update(
+                    &rt.phase,
+                    &rt.gameflow_phase,
+                    rt.live_client_connected,
+                    misses,
+                );
+                Some((rt.clone(), tr.recording_action))
+            } else {
+                None
+            }
+        };
+        let Some((mut updated_snapshot, rec_action)) = locked_result else {
+            tokio::time::sleep(Duration::from_millis(1800)).await;
+            continue;
+        };
+
+        match rec_action {
+            PollerRecordingAction::SyncOrStart(game_time) => {
+                if let Some((rec_id, elapsed_sec)) =
+                    pre_lcu_elapsed.or_else(|| shared.recorder.current_elapsed_sec())
+                {
+                    let shared_sync = Arc::clone(&shared);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(conn) = shared_sync.db.lock() {
                             let now_str = chrono::Utc::now().to_rfc3339();
                             let _ = storage::insert_recording_sync_point(
                                 &conn,
@@ -377,147 +445,223 @@ fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
                                 &now_str,
                             );
                         }
-                    } else {
-                        if shared.recorder.has_active_session() {
-                            stop_and_finalize_active_recording_async(&shared).await;
-                        }
-                        if !sm.rec_attempted_for_match {
-                            if rec_settings.auto_record_ranked && sm.last_queue_is_ranked.is_none()
-                            {
-                                if let Some(ref creds) = lcu_creds {
-                                    if let Some(queue_id) =
-                                        lcu::fetch_gameflow_queue_id(&shared.loopback_client, creds)
-                                            .await
-                                    {
-                                        sm.last_queue_is_ranked =
-                                            Some(queue_id == 420 || queue_id == 440);
-                                    }
-                                }
-                            }
-                            sm.rec_attempted_for_match = true;
-                            let skip_for_non_ranked = rec_settings.auto_record_ranked
-                                && sm.last_queue_is_ranked != Some(true);
-                            if !skip_for_non_ranked {
-                                let shared_rec = Arc::clone(&shared);
-                                let preset = rec_settings.preset.clone();
-                                let install_path_clone = install_path.clone();
-                                let start_res = tokio::task::spawn_blocking(move || {
-                                    shared_rec.recorder.start_recording(
-                                        &shared_rec.recordings_dir,
-                                        &preset,
-                                        &install_path_clone,
-                                    )
-                                })
-                                .await;
-                                match start_res {
-                                    Ok(Ok(started)) => {
-                                        if let Ok(conn) = shared.db.lock() {
-                                            let row = RecordingRecord {
-                                                id: started.recording_id.clone(),
-                                                match_id: None,
-                                                file_path: started.file_path,
-                                                started_at: started.started_at,
-                                                ended_at: None,
-                                                duration_sec: 0.0,
-                                                size_bytes: 0,
-                                                width: started.width,
-                                                height: started.height,
-                                                fps: started.fps,
-                                                preset: started.preset,
-                                                encoder_name: started.encoder_name,
-                                                sync_offset_sec: 0.0,
-                                                pinned: false,
-                                                status: "recording".to_string(),
-                                            };
-                                            let _ = storage::insert_recording_started(&conn, &row);
-                                            let now_str = chrono::Utc::now().to_rfc3339();
-                                            let _ = storage::insert_recording_sync_point(
-                                                &conn,
-                                                &started.recording_id,
-                                                game_time,
-                                                0.0,
-                                                &now_str,
-                                            );
-                                        }
-                                    }
-                                    Ok(Err(err)) => {
-                                        tracing::warn!(
-                                            error = %err,
-                                            "Opt-in WGC recorder could not start"
-                                        );
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(
-                                            error = %err,
-                                            "Blocking WGC recorder start panicked"
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                PollerRecordingAction::Stop => {
+                    })
+                    .await;
+                } else {
                     if shared.recorder.has_active_session() {
                         stop_and_finalize_active_recording_async(&shared).await;
                     }
+                    if !sm.rec_attempted_for_match {
+                        if rec_settings.auto_record_ranked && sm.last_queue_is_ranked.is_none() {
+                            if let Some(ref creds) = lcu_creds {
+                                if let Some(queue_id) =
+                                    lcu::fetch_gameflow_queue_id(&shared.loopback_client, creds)
+                                        .await
+                                {
+                                    sm.last_queue_is_ranked =
+                                        Some(queue_id == 420 || queue_id == 440);
+                                }
+                            }
+                        }
+                        sm.rec_attempted_for_match = true;
+                        let skip_for_non_ranked = rec_settings.auto_record_ranked
+                            && sm.last_queue_is_ranked != Some(true);
+                        if !skip_for_non_ranked {
+                            let shared_rec = Arc::clone(&shared);
+                            let preset = rec_settings.preset.clone();
+                            let install_path_clone = install_path.clone();
+                            let start_res = tokio::task::spawn_blocking(move || {
+                                let cached_hw = shared_rec
+                                    .hardware_probe_cache
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| g.clone());
+                                let started = shared_rec.recorder.start_recording_with_cache(
+                                    &shared_rec.recordings_dir,
+                                    &preset,
+                                    &install_path_clone,
+                                    cached_hw.as_ref(),
+                                )?;
+                                if let Ok(conn) = shared_rec.db.lock() {
+                                    let row = RecordingRecord {
+                                        id: started.recording_id.clone(),
+                                        match_id: None,
+                                        file_path: started.file_path.clone(),
+                                        started_at: started.started_at.clone(),
+                                        ended_at: None,
+                                        duration_sec: 0.0,
+                                        size_bytes: 0,
+                                        width: started.width,
+                                        height: started.height,
+                                        fps: started.fps,
+                                        preset: started.preset.clone(),
+                                        encoder_name: started.encoder_name.clone(),
+                                        sync_offset_sec: 0.0,
+                                        pinned: false,
+                                        status: "recording".to_string(),
+                                    };
+                                    let _ = storage::insert_recording_started(&conn, &row);
+                                    let now_str = chrono::Utc::now().to_rfc3339();
+                                    let _ = storage::insert_recording_sync_point(
+                                        &conn,
+                                        &started.recording_id,
+                                        game_time,
+                                        0.0,
+                                        &now_str,
+                                    );
+                                }
+                                Ok::<_, crate::error::AppError>(())
+                            })
+                            .await;
+                            match start_res {
+                                Ok(Ok(())) => {}
+                                Ok(Err(err)) => {
+                                    tracing::warn!(
+                                        error = %err,
+                                        "Opt-in WGC recorder could not start"
+                                    );
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        error = %err,
+                                        "Blocking WGC recorder start panicked"
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
-                PollerRecordingAction::None => {}
             }
-
-            if let Some((_id, elapsed)) = shared.recorder.current_elapsed_sec() {
-                updated_snapshot.recording_status = "recording".to_string();
-                updated_snapshot.recording_elapsed_sec = elapsed;
-            } else {
-                updated_snapshot.recording_status = "idle".to_string();
-                updated_snapshot.recording_elapsed_sec = 0.0;
-            }
-            if let Ok(mut rt) = shared.runtime.lock() {
-                rt.recording_status = updated_snapshot.recording_status.clone();
-                rt.recording_elapsed_sec = updated_snapshot.recording_elapsed_sec;
-            }
-
-            // Phase-driven HUD auto-show / auto-lock / auto-hide & 90s safety auto-lock
-            if updated_snapshot.phase == "in_game" && last_phase != "in_game" {
-                if cached_settings.auto_show_hud_in_game {
-                    let _ = apply_hud_lock_state(&app, &shared, true);
-                    let _ = shared.overlay.set_mode(&app, true);
+            PollerRecordingAction::Stop => {
+                if shared.recorder.has_active_session() {
+                    stop_and_finalize_active_recording_async(&shared).await;
                 }
-            } else if last_phase == "in_game"
-                && matches!(updated_snapshot.phase.as_str(), "post_game" | "idle")
-                && shared.overlay.is_hud_visible()
-            {
-                let _ = shared.overlay.set_mode(&app, false);
             }
-            if updated_snapshot.phase == "in_game"
-                && shared
-                    .overlay
-                    .unlocked_elapsed()
-                    .is_some_and(|d| d >= Duration::from_secs(90))
-            {
-                let _ = apply_hud_lock_state(&app, &shared, true);
-            }
-
-            let fingerprint = compute_runtime_fingerprint(&updated_snapshot);
-            let phase_changed = updated_snapshot.phase != last_phase;
-            let heartbeat_due = last_emit_at.elapsed() >= Duration::from_secs(30);
-            if phase_changed || last_fingerprint != Some(fingerprint) || heartbeat_due {
-                let _ = app.emit_to("main", "game-state-updated", &updated_snapshot);
-                if shared.overlay.is_hud_visible()
-                    || matches!(updated_snapshot.phase.as_str(), "in_game" | "champ_select")
-                {
-                    let _ = app.emit_to("hud", "game-state-updated", &updated_snapshot);
-                }
-                last_fingerprint = Some(fingerprint);
-                last_emit_at = Instant::now();
-            }
-            last_phase = updated_snapshot.phase.clone();
-
-            let sleep_ms =
-                poll_interval_ms(&updated_snapshot.phase, &updated_snapshot.gameflow_phase);
-            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+            PollerRecordingAction::None => {}
         }
-    });
+
+        if let Some((_id, elapsed)) = shared.recorder.current_elapsed_sec() {
+            updated_snapshot.recording_status = "recording".to_string();
+            updated_snapshot.recording_elapsed_sec = elapsed;
+        } else {
+            updated_snapshot.recording_status = "idle".to_string();
+            updated_snapshot.recording_elapsed_sec = 0.0;
+        }
+        if let Ok(mut rt) = shared.runtime.lock() {
+            rt.recording_status = updated_snapshot.recording_status.clone();
+            rt.recording_elapsed_sec = updated_snapshot.recording_elapsed_sec;
+        }
+
+        // Phase-driven HUD auto-show / auto-lock / auto-hide & 90s safety auto-lock
+        if updated_snapshot.phase == "in_game" && last_phase != "in_game" {
+            if cached_settings.auto_show_hud_in_game {
+                let app_lock = app.clone();
+                let shared_lock = Arc::clone(&shared);
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = apply_hud_lock_state(&app_lock, &shared_lock, true);
+                })
+                .await;
+                let _ = shared.overlay.set_mode(&app, true);
+            }
+        } else if last_phase == "in_game"
+            && matches!(updated_snapshot.phase.as_str(), "post_game" | "idle")
+            && shared.overlay.is_hud_visible()
+        {
+            let _ = shared.overlay.set_mode(&app, false);
+        }
+        if updated_snapshot.phase == "in_game"
+            && shared
+                .overlay
+                .unlocked_elapsed()
+                .is_some_and(|d| d >= Duration::from_secs(90))
+        {
+            let app_lock = app.clone();
+            let shared_lock = Arc::clone(&shared);
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = apply_hud_lock_state(&app_lock, &shared_lock, true);
+            })
+            .await;
+        }
+
+        let fingerprint = compute_runtime_fingerprint(&updated_snapshot);
+        let phase_changed = updated_snapshot.phase != last_phase;
+        let heartbeat_due = last_emit_at.elapsed() >= Duration::from_secs(30);
+        if phase_changed || last_fingerprint != Some(fingerprint) || heartbeat_due {
+            let main_visible = app
+                .get_webview_window("main")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(true);
+            if main_visible || phase_changed {
+                let _ = app.emit_to("main", "game-state-updated", &updated_snapshot);
+            }
+            if shared.overlay.is_hud_visible()
+                || matches!(updated_snapshot.phase.as_str(), "in_game" | "champ_select")
+            {
+                let _ = app.emit_to("hud", "game-state-updated", &updated_snapshot);
+            }
+            last_fingerprint = Some(fingerprint);
+            last_emit_at = Instant::now();
+        }
+        last_phase = updated_snapshot.phase.clone();
+
+        let sleep_ms = poll_interval_ms(&updated_snapshot.phase, &updated_snapshot.gameflow_phase);
+        tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+    }
+}
+
+struct RotatingLogState {
+    log_dir: PathBuf,
+    base_name: String,
+    file: File,
+    bytes_written: u64,
+}
+
+#[derive(Clone)]
+struct RotatingLogWriterFactory {
+    inner: Arc<Mutex<RotatingLogState>>,
+}
+
+struct RotatingLogWriter {
+    inner: Arc<Mutex<RotatingLogState>>,
+}
+
+impl Write for RotatingLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| std::io::Error::other("log mutex poisoned"))?;
+        if guard.bytes_written.saturating_add(buf.len() as u64) >= MAX_LOG_FILE_BYTES {
+            let _ = guard.file.flush();
+            rotate_log_file_if_needed(&guard.log_dir, &guard.base_name);
+            let active = guard.log_dir.join(&guard.base_name);
+            if let Ok(new_file) = OpenOptions::new().create(true).append(true).open(&active) {
+                guard.file = new_file;
+                guard.bytes_written = 0;
+            }
+        }
+        let written = guard.file.write(buf)?;
+        guard.bytes_written = guard.bytes_written.saturating_add(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| std::io::Error::other("log mutex poisoned"))?;
+        guard.file.flush()
+    }
+}
+
+impl<'a> MakeWriter<'a> for RotatingLogWriterFactory {
+    type Writer = RotatingLogWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RotatingLogWriter {
+            inner: Arc::clone(&self.inner),
+        }
+    }
 }
 
 fn rotate_log_file_if_needed(log_dir: &Path, base_name: &str) {
@@ -543,19 +687,25 @@ fn rotate_log_file_if_needed(log_dir: &Path, base_name: &str) {
 
 fn init_file_logging(log_dir: &Path) {
     let _ = std::fs::create_dir_all(log_dir);
-    rotate_log_file_if_needed(log_dir, "betterjungler.log");
-    let log_file = log_dir.join("betterjungler.log");
+    let base_name = "betterjungler.log";
+    rotate_log_file_if_needed(log_dir, base_name);
+    let log_file = log_dir.join(base_name);
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("betterjungler_lib=info,betterjungler=info,warn"));
-    if let Ok(file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_file)
-    {
+    if let Ok(file) = OpenOptions::new().create(true).append(true).open(&log_file) {
+        let initial_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let factory = RotatingLogWriterFactory {
+            inner: Arc::new(Mutex::new(RotatingLogState {
+                log_dir: log_dir.to_path_buf(),
+                base_name: base_name.to_string(),
+                file,
+                bytes_written: initial_len,
+            })),
+        };
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_ansi(false)
-            .with_writer(Mutex::new(file))
+            .with_writer(factory)
             .try_init();
     } else {
         let _ = tracing_subscriber::fmt()
@@ -564,6 +714,22 @@ fn init_file_logging(log_dir: &Path) {
             .with_writer(std::io::stderr)
             .try_init();
     }
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        tracing::error!(location = %loc, panic = %payload, "Unhandled Rust panic");
+        prev_hook(info);
+    }));
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         "BetterJungler desktop started"
@@ -630,7 +796,11 @@ pub fn run() {
             let riot_web_client = riot_api::build_riot_web_client()?;
             let ai_client = ai_coach::build_ai_client()?;
             let overlay_ctrl = OverlayController::default();
-            let initial_settings = storage::load_settings(&conn).unwrap_or_default();
+            let keyring_flags = CachedKeyringFlags::default();
+            keyring_flags.refresh_from_keyring();
+            let initial_settings =
+                storage::load_settings_with_options(&conn, true, Some(&keyring_flags))
+                    .unwrap_or_default();
             let initial_pack = patch_pack::load_active_patch_pack_with_hwm(
                 &pack_dir,
                 storage::load_patch_pack_hwm(&conn)
@@ -656,6 +826,7 @@ pub fn run() {
                 false,
             );
             overlay_ctrl.set_hud_widgets(None, initial_settings.hud_widgets.clone());
+            overlay_ctrl.sync_appearance_preferences(None, &initial_settings);
 
             if let Some(main_win) = app.get_webview_window("main") {
                 if let Some(icon) = app.default_window_icon().cloned() {
@@ -708,6 +879,7 @@ pub fn run() {
                 recorder: Arc::new(recorder::RecorderManager::default()),
                 recording_settings: Arc::new(RwLock::new(initial_settings.recording.clone())),
                 settings_cache: Arc::new(RwLock::new(initial_settings)),
+                keyring_flags,
                 active_pack_cache: Arc::new(RwLock::new(initial_pack)),
                 hardware_probe_cache: Mutex::new(None),
                 clip_seq: AtomicU64::new(1),
@@ -719,8 +891,21 @@ pub fn run() {
 
             let quit_shared = shared.clone();
             let on_quit: Arc<dyn Fn(&AppHandle) + Send + Sync> = Arc::new(move |handle| {
-                stop_and_finalize_active_recording(&quit_shared);
-                persist_main_window_bounds(handle, &quit_shared);
+                if quit_shared.recorder.has_active_session() {
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    let rec_shared = Arc::clone(&quit_shared);
+                    std::thread::spawn(move || {
+                        stop_and_finalize_active_recording(&rec_shared);
+                        let _ = tx.send(());
+                    });
+                    if rx.recv_timeout(Duration::from_secs(4)).is_err() {
+                        tracing::warn!("Timed out waiting 4s for recording finalization on quit");
+                    }
+                }
+                persist_main_window_bounds_sync(handle, &quit_shared);
+                if let Ok(conn) = quit_shared.db.lock() {
+                    let _ = conn.execute_batch("PRAGMA optimize;");
+                }
                 let is_safe = quit_shared
                     .runtime
                     .lock()
@@ -840,7 +1025,20 @@ pub fn run() {
             upsert_matchup_note,
             delete_matchup_note,
             save_live_bookmark,
-            save_riot_proxy_token
+            save_riot_proxy_token,
+            delete_all_local_data,
+            log_frontend_error,
+            list_lesson_cards,
+            upsert_lesson_card,
+            review_lesson_card,
+            delete_lesson_card,
+            save_readiness_checkin,
+            list_readiness_checkins,
+            save_puzzle_attempt,
+            list_puzzle_attempts,
+            list_if_then_plans,
+            upsert_if_then_plan,
+            delete_if_then_plan
         ])
         .run(tauri::generate_context!())
         .expect("error while running BetterJungler");

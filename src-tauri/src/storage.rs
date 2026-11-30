@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use keyring::Entry;
 use rusqlite::{params, Connection, OpenFlags};
@@ -14,6 +15,56 @@ const KEYRING_PROXY_TOKEN_USER: &str = "riot_proxy_bearer_token";
 const KEYRING_AI_USER: &str = "ai_api_key";
 const KEYRING_AI_GEMINI_USER: &str = "ai_api_key_gemini";
 const KEYRING_AI_OPENAI_USER: &str = "ai_api_key_openai";
+
+#[derive(Debug, Default)]
+pub struct CachedKeyringFlags {
+    pub has_api_key: AtomicBool,
+    pub has_proxy_token: AtomicBool,
+    pub has_gemini_key: AtomicBool,
+    pub has_openai_key: AtomicBool,
+    pub has_legacy_ai_key: AtomicBool,
+}
+
+impl CachedKeyringFlags {
+    pub fn refresh_from_keyring(&self) {
+        self.has_api_key
+            .store(has_riot_api_key(), Ordering::Relaxed);
+        self.has_proxy_token
+            .store(has_riot_proxy_token(), Ordering::Relaxed);
+        self.has_gemini_key
+            .store(has_ai_api_key_for_provider("gemini"), Ordering::Relaxed);
+        self.has_openai_key
+            .store(has_ai_api_key_for_provider("openai"), Ordering::Relaxed);
+        self.has_legacy_ai_key
+            .store(has_ai_api_key(), Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self, ai_provider: &str) -> KeyringStatusSnapshot {
+        let has_gemini = self.has_gemini_key.load(Ordering::Relaxed);
+        let has_openai = self.has_openai_key.load(Ordering::Relaxed);
+        let has_legacy = self.has_legacy_ai_key.load(Ordering::Relaxed);
+        KeyringStatusSnapshot {
+            has_api_key: self.has_api_key.load(Ordering::Relaxed),
+            has_proxy_token: self.has_proxy_token.load(Ordering::Relaxed),
+            has_gemini_key: has_gemini,
+            has_openai_key: has_openai,
+            has_ai_key: match ai_provider {
+                "gemini" => has_gemini,
+                "openai" => has_openai,
+                _ => has_legacy,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct KeyringStatusSnapshot {
+    pub has_api_key: bool,
+    pub has_proxy_token: bool,
+    pub has_gemini_key: bool,
+    pub has_openai_key: bool,
+    pub has_ai_key: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -40,6 +91,33 @@ impl Default for AiCoachConfig {
 }
 
 pub fn detect_lol_install_path() -> String {
+    #[cfg(target_os = "windows")]
+    if let Some(program_data) = std::env::var_os("PROGRAMDATA") {
+        let installs_json = PathBuf::from(program_data)
+            .join("Riot Games")
+            .join("RiotClientInstalls.json");
+        if let Ok(raw) = std::fs::read_to_string(installs_json) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                let mut client_paths: Vec<PathBuf> = Vec::new();
+                if let Some(obj) = val.get("associated_client").and_then(|v| v.as_object()) {
+                    for k in obj.keys() {
+                        client_paths.push(PathBuf::from(k));
+                    }
+                }
+                for p in client_paths {
+                    let parent = p.parent().unwrap_or(&p);
+                    for dir in [p.clone(), parent.join("League of Legends")] {
+                        if dir.join("LeagueClient.exe").exists()
+                            || dir.join("Game").join("League of Legends.exe").exists()
+                        {
+                            return dir.to_string_lossy().to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let candidates = [
         r"C:\Riot Games\League of Legends",
         r"D:\Riot Games\League of Legends",
@@ -50,11 +128,13 @@ pub fn detect_lol_install_path() -> String {
     ];
     for path_str in candidates {
         let root = PathBuf::from(path_str);
-        if root.join("LeagueClient.exe").exists() || root.join("Game").exists() {
+        if root.join("LeagueClient.exe").exists()
+            || root.join("Game").join("League of Legends.exe").exists()
+        {
             return path_str.to_string();
         }
     }
-    r"C:\Riot Games\League of Legends".to_string()
+    String::new()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +287,45 @@ fn default_theme() -> String {
     "dark".to_string()
 }
 
+fn default_colorblind_mode() -> String {
+    "none".to_string()
+}
+
+fn default_text_scale_pct() -> u16 {
+    100
+}
+
+fn default_hud_focus_fade_streak() -> u8 {
+    3
+}
+
+pub fn normalize_theme(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "high-contrast" => "high-contrast".to_string(),
+        "light" => "light".to_string(),
+        "system" => "system".to_string(),
+        _ => "dark".to_string(),
+    }
+}
+
+pub fn normalize_colorblind_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "protanopia" => "protanopia".to_string(),
+        "deuteranopia" => "deuteranopia".to_string(),
+        "tritanopia" => "tritanopia".to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+pub fn normalize_hud_layout_preset(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "left_stack" => "left_stack".to_string(),
+        "minimal" => "minimal".to_string(),
+        "focus" => "focus".to_string(),
+        _ => "minimap_cluster".to_string(),
+    }
+}
+
 fn default_hud_layout_preset() -> String {
     "minimap_cluster".to_string()
 }
@@ -344,6 +463,18 @@ pub struct UserSettings {
     pub auto_switch_tabs: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_colorblind_mode")]
+    pub colorblind_mode: String,
+    #[serde(default = "default_text_scale_pct")]
+    pub text_scale_pct: u16,
+    #[serde(default)]
+    pub hud_captions_enabled: bool,
+    #[serde(default = "default_hud_focus_fade_streak")]
+    pub hud_focus_fade_streak: u8,
+    #[serde(default)]
+    pub ai_disclosure_accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_safe_zones: Option<Value>,
     #[serde(default = "default_jungle_role")]
     pub primary_role: String,
     #[serde(default = "default_bottom_role")]
@@ -395,6 +526,12 @@ impl Default for UserSettings {
             show_adaptive_builds: true,
             auto_switch_tabs: true,
             theme: default_theme(),
+            colorblind_mode: default_colorblind_mode(),
+            text_scale_pct: default_text_scale_pct(),
+            hud_captions_enabled: false,
+            hud_focus_fade_streak: default_hud_focus_fade_streak(),
+            ai_disclosure_accepted: false,
+            custom_safe_zones: None,
             primary_role: "jungle".to_string(),
             secondary_role: "bottom".to_string(),
             auto_detect_role: true,
@@ -439,6 +576,61 @@ pub struct MatchupNoteRecord {
     pub my_champion: String,
     pub enemy_champion: String,
     pub note: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonCardRecord {
+    pub id: String,
+    pub role: String,
+    #[serde(default)]
+    pub champion: String,
+    pub title: String,
+    pub content: String,
+    pub source: String,
+    pub box_num: i64,
+    pub next_review_at: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessCheckinRecord {
+    pub id: String,
+    pub mood: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PuzzleAttemptRecord {
+    pub id: String,
+    pub match_id: String,
+    pub moment_key: String,
+    pub chosen_index: i64,
+    pub correct: bool,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IfThenPlanRecord {
+    pub id: String,
+    pub role: String,
+    pub trigger_text: String,
+    pub action_text: String,
+    pub active: bool,
+    #[serde(default)]
+    pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
 }
@@ -909,6 +1101,60 @@ fn run_migrations_inner(conn: &Connection) -> AppResult<()> {
             .map_err(|e| AppError::Storage(e.to_string()))?;
     }
 
+    if version < 10 {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS lesson_cards (
+                id TEXT PRIMARY KEY,
+                role TEXT NOT NULL,
+                champion TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                source TEXT NOT NULL,
+                box_num INTEGER NOT NULL DEFAULT 1,
+                next_review_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_lesson_cards_due
+                ON lesson_cards(role, next_review_at ASC);
+            CREATE TABLE IF NOT EXISTS readiness_checkins (
+                id TEXT PRIMARY KEY,
+                mood TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_readiness_checkins_created
+                ON readiness_checkins(created_at DESC);
+            CREATE TABLE IF NOT EXISTS puzzle_attempts (
+                id TEXT PRIMARY KEY,
+                match_id TEXT NOT NULL,
+                moment_key TEXT NOT NULL,
+                chosen_index INTEGER NOT NULL,
+                correct INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(match_id, moment_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_puzzle_attempts_match
+                ON puzzle_attempts(match_id, created_at DESC);
+            CREATE TABLE IF NOT EXISTS if_then_plans (
+                id TEXT PRIMARY KEY,
+                role TEXT NOT NULL,
+                trigger_text TEXT NOT NULL,
+                action_text TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_if_then_plans_role
+                ON if_then_plans(role, active, updated_at DESC);
+            "#,
+        )
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "user_version", 10_i64)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+    }
+
     Ok(())
 }
 
@@ -953,7 +1199,11 @@ pub fn normalize_recording_preset(raw: &str) -> String {
     }
 }
 
-pub fn load_settings(conn: &Connection) -> AppResult<UserSettings> {
+pub fn load_settings_with_options(
+    conn: &Connection,
+    allow_corrupt_backup: bool,
+    cached_keyring: Option<&CachedKeyringFlags>,
+) -> AppResult<UserSettings> {
     let mut stmt = conn
         .prepare("SELECT value FROM settings WHERE key = 'user_settings'")
         .map_err(|e| AppError::Storage(e.to_string()))?;
@@ -969,12 +1219,14 @@ pub fn load_settings(conn: &Connection) -> AppResult<UserSettings> {
         match serde_json::from_str::<UserSettings>(&json) {
             Ok(parsed) => parsed,
             Err(err) => {
-                tracing::warn!(error = %err, "Corrupt user_settings JSON detected, backing up raw blob");
-                let _ = conn.execute(
-                    "INSERT INTO settings (key, value) VALUES ('user_settings_corrupt_backup', ?1)
+                tracing::warn!(error = %err, "Corrupt user_settings JSON detected");
+                if allow_corrupt_backup {
+                    let _ = conn.execute(
+                        "INSERT INTO settings (key, value) VALUES ('user_settings_corrupt_backup', ?1)
                          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![json],
-                );
+                        params![json],
+                    );
+                }
                 UserSettings::default()
             }
         }
@@ -984,6 +1236,11 @@ pub fn load_settings(conn: &Connection) -> AppResult<UserSettings> {
 
     settings.hud_opacity = settings.hud_opacity.clamp(70, 100);
     settings.hud_scale = settings.hud_scale.clamp(90, 200);
+    settings.hud_layout_preset = normalize_hud_layout_preset(&settings.hud_layout_preset);
+    settings.theme = normalize_theme(&settings.theme);
+    settings.colorblind_mode = normalize_colorblind_mode(&settings.colorblind_mode);
+    settings.text_scale_pct = settings.text_scale_pct.clamp(90, 130);
+    settings.hud_focus_fade_streak = settings.hud_focus_fade_streak.min(10);
     settings.recording.preset = normalize_recording_preset(&settings.recording.preset);
     settings.recording.max_storage_gb = settings.recording.max_storage_gb.clamp(1, 50);
     settings.recording.keep_last_n_games = settings.recording.keep_last_n_games.clamp(1, 100);
@@ -1001,16 +1258,29 @@ pub fn load_settings(conn: &Connection) -> AppResult<UserSettings> {
     {
         settings.lol_install_path = detect_lol_install_path();
     }
-    settings.has_api_key = has_riot_api_key();
-    settings.has_proxy_token = has_riot_proxy_token();
-    settings.ai_coach.has_gemini_key = has_ai_api_key_for_provider("gemini");
-    settings.ai_coach.has_openai_key = has_ai_api_key_for_provider("openai");
-    settings.ai_coach.has_api_key = match settings.ai_coach.provider.as_str() {
-        "gemini" => settings.ai_coach.has_gemini_key,
-        "openai" => settings.ai_coach.has_openai_key,
-        _ => has_ai_api_key(),
-    };
+    if let Some(flags) = cached_keyring {
+        let snap = flags.snapshot(settings.ai_coach.provider.as_str());
+        settings.has_api_key = snap.has_api_key;
+        settings.has_proxy_token = snap.has_proxy_token;
+        settings.ai_coach.has_gemini_key = snap.has_gemini_key;
+        settings.ai_coach.has_openai_key = snap.has_openai_key;
+        settings.ai_coach.has_api_key = snap.has_ai_key;
+    } else {
+        settings.has_api_key = has_riot_api_key();
+        settings.has_proxy_token = has_riot_proxy_token();
+        settings.ai_coach.has_gemini_key = has_ai_api_key_for_provider("gemini");
+        settings.ai_coach.has_openai_key = has_ai_api_key_for_provider("openai");
+        settings.ai_coach.has_api_key = match settings.ai_coach.provider.as_str() {
+            "gemini" => settings.ai_coach.has_gemini_key,
+            "openai" => settings.ai_coach.has_openai_key,
+            _ => has_ai_api_key(),
+        };
+    }
     Ok(settings)
+}
+
+pub fn load_settings(conn: &Connection) -> AppResult<UserSettings> {
+    load_settings_with_options(conn, true, None)
 }
 
 pub fn save_settings(conn: &Connection, settings: &UserSettings) -> AppResult<()> {
@@ -2419,7 +2689,10 @@ pub fn save_riot_proxy_token(token: &str) -> AppResult<bool> {
         let _ = entry.delete_credential();
         return Ok(false);
     }
-    if cleaned.len() > 512 || cleaned.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if cleaned.len() > 512
+        || !cleaned.is_ascii()
+        || cleaned.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err(AppError::Credential(
             "Proxy Bearer token must be 1-512 non-whitespace ASCII characters".to_string(),
         ));
@@ -3354,6 +3627,496 @@ pub fn delete_matchup_note(conn: &Connection, id: &str) -> AppResult<()> {
     Ok(())
 }
 
+pub fn upsert_lesson_card(
+    conn: &Connection,
+    id: Option<&str>,
+    role: &str,
+    champion: &str,
+    title: &str,
+    content: &str,
+    source: &str,
+) -> AppResult<LessonCardRecord> {
+    let clean_role = normalize_coached_role(role, "jungle");
+    let clean_champ = champion.trim().to_ascii_lowercase();
+    let clean_title: String = title.trim().chars().take(120).collect();
+    let clean_content: String = content.trim().chars().take(600).collect();
+    let clean_source: String = source.trim().chars().take(32).collect();
+    if clean_title.is_empty() || clean_content.is_empty() {
+        return Err(AppError::Storage(
+            "Lesson card requires non-empty title and content".to_string(),
+        ));
+    }
+    let now = chrono::Utc::now();
+    let now_str = now.to_rfc3339();
+    let next_review = (now + chrono::Duration::days(1)).to_rfc3339();
+    let card_id = id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("lesson-{}", now.timestamp_millis()));
+
+    conn.execute(
+        "INSERT INTO lesson_cards (
+            id, role, champion, title, content, source, box_num, next_review_at, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?8)
+         ON CONFLICT(id) DO UPDATE SET
+            role = excluded.role,
+            champion = excluded.champion,
+            title = excluded.title,
+            content = excluded.content,
+            source = excluded.source,
+            updated_at = excluded.updated_at",
+        params![
+            card_id,
+            clean_role,
+            clean_champ,
+            clean_title,
+            clean_content,
+            clean_source,
+            next_review,
+            now_str
+        ],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+
+    conn.query_row(
+        "SELECT id, role, champion, title, content, source, box_num, next_review_at, created_at, updated_at
+         FROM lesson_cards WHERE id = ?1",
+        params![card_id],
+        |row| {
+            Ok(LessonCardRecord {
+                id: row.get(0)?,
+                role: row.get(1)?,
+                champion: row.get(2)?,
+                title: row.get(3)?,
+                content: row.get(4)?,
+                source: row.get(5)?,
+                box_num: row.get(6)?,
+                next_review_at: row.get(7)?,
+                created_at: row.get(8)?,
+                updated_at: row.get(9)?,
+            })
+        },
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))
+}
+
+pub fn list_lesson_cards(
+    conn: &Connection,
+    role: Option<&str>,
+    limit: usize,
+) -> AppResult<Vec<LessonCardRecord>> {
+    let lim = limit.clamp(1, 200) as i64;
+    let role_filter = role.map(|r| normalize_coached_role(r, "jungle"));
+    let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<LessonCardRecord> {
+        Ok(LessonCardRecord {
+            id: row.get(0)?,
+            role: row.get(1)?,
+            champion: row.get(2)?,
+            title: row.get(3)?,
+            content: row.get(4)?,
+            source: row.get(5)?,
+            box_num: row.get(6)?,
+            next_review_at: row.get(7)?,
+            created_at: row.get(8)?,
+            updated_at: row.get(9)?,
+        })
+    };
+    let mut out = Vec::new();
+    if let Some(rf) = role_filter {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, role, champion, title, content, source, box_num, next_review_at, created_at, updated_at
+                 FROM lesson_cards WHERE role = ?1 ORDER BY next_review_at ASC LIMIT ?2",
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![rf, lim], map_row)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        for r in rows {
+            out.push(r.map_err(|e| AppError::Storage(e.to_string()))?);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, role, champion, title, content, source, box_num, next_review_at, created_at, updated_at
+                 FROM lesson_cards ORDER BY next_review_at ASC LIMIT ?1",
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![lim], map_row)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        for r in rows {
+            out.push(r.map_err(|e| AppError::Storage(e.to_string()))?);
+        }
+    }
+    Ok(out)
+}
+
+pub fn review_lesson_card(
+    conn: &Connection,
+    id: &str,
+    remembered: bool,
+) -> AppResult<LessonCardRecord> {
+    let current_box: i64 = conn
+        .query_row(
+            "SELECT box_num FROM lesson_cards WHERE id = ?1",
+            params![id.trim()],
+            |row| row.get(0),
+        )
+        .map_err(|e| AppError::Storage(format!("Lesson card not found: {e}")))?;
+    let next_box = if remembered {
+        (current_box + 1).clamp(1, 5)
+    } else {
+        1
+    };
+    let days = match next_box {
+        1 => 1,
+        2 => 3,
+        3 => 7,
+        4 => 14,
+        _ => 30,
+    };
+    let now = chrono::Utc::now();
+    let next_review = (now + chrono::Duration::days(days)).to_rfc3339();
+    let updated_at = now.to_rfc3339();
+    conn.execute(
+        "UPDATE lesson_cards SET box_num = ?2, next_review_at = ?3, updated_at = ?4 WHERE id = ?1",
+        params![id.trim(), next_box, next_review, updated_at],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    conn.query_row(
+        "SELECT id, role, champion, title, content, source, box_num, next_review_at, created_at, updated_at
+         FROM lesson_cards WHERE id = ?1",
+        params![id.trim()],
+        |row| {
+            Ok(LessonCardRecord {
+                id: row.get(0)?,
+                role: row.get(1)?,
+                champion: row.get(2)?,
+                title: row.get(3)?,
+                content: row.get(4)?,
+                source: row.get(5)?,
+                box_num: row.get(6)?,
+                next_review_at: row.get(7)?,
+                created_at: row.get(8)?,
+                updated_at: row.get(9)?,
+            })
+        },
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))
+}
+
+pub fn delete_lesson_card(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM lesson_cards WHERE id = ?1", params![id.trim()])
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(())
+}
+
+pub fn save_readiness_checkin(
+    conn: &Connection,
+    mood: &str,
+    note: &str,
+) -> AppResult<ReadinessCheckinRecord> {
+    let clean_mood = match mood.trim().to_ascii_lowercase().as_str() {
+        "focused" | "ready" => "ready",
+        "tired" | "fatigued" => "fatigued",
+        _ => "neutral",
+    }
+    .to_string();
+    let clean_note: String = note.trim().chars().take(300).collect();
+    let now = chrono::Utc::now();
+    let id = format!("ready-{}", now.timestamp_millis());
+    let created_at = now.to_rfc3339();
+    conn.execute(
+        "INSERT INTO readiness_checkins (id, mood, note, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![id, clean_mood, clean_note, created_at],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(ReadinessCheckinRecord {
+        id,
+        mood: clean_mood,
+        note: clean_note,
+        created_at,
+    })
+}
+
+pub fn list_readiness_checkins(
+    conn: &Connection,
+    limit: usize,
+) -> AppResult<Vec<ReadinessCheckinRecord>> {
+    let lim = limit.clamp(1, 50) as i64;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, mood, note, created_at FROM readiness_checkins ORDER BY created_at DESC LIMIT ?1",
+        )
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let rows = stmt
+        .query_map(params![lim], |row| {
+            Ok(ReadinessCheckinRecord {
+                id: row.get(0)?,
+                mood: row.get(1)?,
+                note: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| AppError::Storage(e.to_string()))?);
+    }
+    Ok(out)
+}
+
+pub fn save_puzzle_attempt(
+    conn: &Connection,
+    match_id: &str,
+    moment_key: &str,
+    chosen_index: i64,
+    correct: bool,
+) -> AppResult<PuzzleAttemptRecord> {
+    let mid = match_id.trim();
+    let mkey = moment_key.trim();
+    if mid.is_empty() || mkey.is_empty() {
+        return Err(AppError::Storage(
+            "Puzzle attempt requires non-empty matchId and momentKey".to_string(),
+        ));
+    }
+    let id = format!("{mid}:{mkey}");
+    let created_at = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO puzzle_attempts (id, match_id, moment_key, chosen_index, correct, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(match_id, moment_key) DO UPDATE SET
+            chosen_index = excluded.chosen_index,
+            correct = excluded.correct,
+            created_at = excluded.created_at",
+        params![id, mid, mkey, chosen_index, i64::from(correct), created_at],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(PuzzleAttemptRecord {
+        id,
+        match_id: mid.to_string(),
+        moment_key: mkey.to_string(),
+        chosen_index,
+        correct,
+        created_at,
+    })
+}
+
+pub fn list_puzzle_attempts(
+    conn: &Connection,
+    match_id: Option<&str>,
+    limit: usize,
+) -> AppResult<Vec<PuzzleAttemptRecord>> {
+    let lim = limit.clamp(1, 200) as i64;
+    let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<PuzzleAttemptRecord> {
+        Ok(PuzzleAttemptRecord {
+            id: row.get(0)?,
+            match_id: row.get(1)?,
+            moment_key: row.get(2)?,
+            chosen_index: row.get(3)?,
+            correct: row.get::<_, i64>(4)? != 0,
+            created_at: row.get(5)?,
+        })
+    };
+    let mut out = Vec::new();
+    if let Some(mid) = match_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, match_id, moment_key, chosen_index, correct, created_at
+                 FROM puzzle_attempts WHERE match_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![mid, lim], map_row)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        for r in rows {
+            out.push(r.map_err(|e| AppError::Storage(e.to_string()))?);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, match_id, moment_key, chosen_index, correct, created_at
+                 FROM puzzle_attempts ORDER BY created_at DESC LIMIT ?1",
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![lim], map_row)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        for r in rows {
+            out.push(r.map_err(|e| AppError::Storage(e.to_string()))?);
+        }
+    }
+    Ok(out)
+}
+
+pub fn upsert_if_then_plan(
+    conn: &Connection,
+    id: Option<&str>,
+    role: &str,
+    trigger_text: &str,
+    action_text: &str,
+    active: bool,
+) -> AppResult<IfThenPlanRecord> {
+    let clean_role = normalize_coached_role(role, "jungle");
+    let clean_trigger: String = trigger_text.trim().chars().take(200).collect();
+    let clean_action: String = action_text.trim().chars().take(200).collect();
+    if clean_trigger.is_empty() || clean_action.is_empty() {
+        return Err(AppError::Storage(
+            "If-Then plan requires both trigger and action text".to_string(),
+        ));
+    }
+    let now = chrono::Utc::now();
+    let now_str = now.to_rfc3339();
+    let plan_id = id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("ifthen-{}", now.timestamp_millis()));
+    conn.execute(
+        "INSERT INTO if_then_plans (id, role, trigger_text, action_text, active, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+         ON CONFLICT(id) DO UPDATE SET
+            role = excluded.role,
+            trigger_text = excluded.trigger_text,
+            action_text = excluded.action_text,
+            active = excluded.active,
+            updated_at = excluded.updated_at",
+        params![
+            plan_id,
+            clean_role,
+            clean_trigger,
+            clean_action,
+            i64::from(active),
+            now_str
+        ],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    conn.query_row(
+        "SELECT id, role, trigger_text, action_text, active, created_at, updated_at
+         FROM if_then_plans WHERE id = ?1",
+        params![plan_id],
+        |row| {
+            Ok(IfThenPlanRecord {
+                id: row.get(0)?,
+                role: row.get(1)?,
+                trigger_text: row.get(2)?,
+                action_text: row.get(3)?,
+                active: row.get::<_, i64>(4)? != 0,
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        },
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))
+}
+
+pub fn list_if_then_plans(
+    conn: &Connection,
+    role: Option<&str>,
+) -> AppResult<Vec<IfThenPlanRecord>> {
+    let role_filter = role.map(|r| normalize_coached_role(r, "jungle"));
+    let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<IfThenPlanRecord> {
+        Ok(IfThenPlanRecord {
+            id: row.get(0)?,
+            role: row.get(1)?,
+            trigger_text: row.get(2)?,
+            action_text: row.get(3)?,
+            active: row.get::<_, i64>(4)? != 0,
+            created_at: row.get(5)?,
+            updated_at: row.get(6)?,
+        })
+    };
+    let mut out = Vec::new();
+    if let Some(rf) = role_filter {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, role, trigger_text, action_text, active, created_at, updated_at
+                 FROM if_then_plans WHERE role = ?1 ORDER BY updated_at DESC LIMIT 30",
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![rf], map_row)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        for r in rows {
+            out.push(r.map_err(|e| AppError::Storage(e.to_string()))?);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, role, trigger_text, action_text, active, created_at, updated_at
+                 FROM if_then_plans ORDER BY updated_at DESC LIMIT 50",
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], map_row)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        for r in rows {
+            out.push(r.map_err(|e| AppError::Storage(e.to_string()))?);
+        }
+    }
+    Ok(out)
+}
+
+pub fn delete_if_then_plan(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute(
+        "DELETE FROM if_then_plans WHERE id = ?1",
+        params![id.trim()],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(())
+}
+
+pub fn delete_all_keyring_secrets() {
+    for account in [
+        KEYRING_USER,
+        KEYRING_PROXY_TOKEN_USER,
+        KEYRING_AI_USER,
+        KEYRING_AI_GEMINI_USER,
+        KEYRING_AI_OPENAI_USER,
+    ] {
+        if let Ok(entry) = Entry::new(KEYRING_SERVICE, account) {
+            let _ = entry.delete_credential();
+        }
+    }
+}
+
+pub fn delete_all_local_data(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(
+        r#"
+        BEGIN IMMEDIATE;
+        DELETE FROM settings;
+        DELETE FROM ddragon_cache;
+        DELETE FROM match_summaries;
+        DELETE FROM match_details_cache;
+        DELETE FROM climb_goals;
+        DELETE FROM climb_goals_v2;
+        DELETE FROM meta_snapshots;
+        DELETE FROM lp_history;
+        DELETE FROM matches_fact;
+        DELETE FROM match_metrics;
+        DELETE FROM match_events;
+        DELETE FROM mistake_hits;
+        DELETE FROM baselines;
+        DELETE FROM recordings;
+        DELETE FROM recording_sync_points;
+        DELETE FROM recording_clips;
+        DELETE FROM high_elo_match_samples;
+        DELETE FROM ai_feedback;
+        DELETE FROM focus_checkins;
+        DELETE FROM matchup_notes;
+        DELETE FROM lesson_cards;
+        DELETE FROM readiness_checkins;
+        DELETE FROM puzzle_attempts;
+        DELETE FROM if_then_plans;
+        COMMIT;
+        "#,
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(())
+}
+
 pub fn delete_recording_clip(conn: &Connection, clip_id: &str) -> AppResult<()> {
     conn.execute(
         "DELETE FROM recording_clips WHERE id = ?1",
@@ -3580,7 +4343,7 @@ mod tests {
         let user_ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(user_ver, 9);
+        assert_eq!(user_ver, 10);
 
         let sample_detail = serde_json::json!({
             "matchId": "EUW1_9001",
@@ -4095,11 +4858,13 @@ mod tests {
         )
         .expect("seed stale baseline");
 
-        run_migrations(&conn).expect("upgrade v3 to v9");
+        run_migrations(&conn).expect("upgrade v3 to v10");
         let new_ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read new user_version");
-        assert_eq!(new_ver, 9);
+        assert_eq!(new_ver, 10);
+        assert!(table_exists(&conn, "lesson_cards").expect("lesson_cards exists"));
+        assert!(table_exists(&conn, "if_then_plans").expect("if_then_plans exists"));
         assert!(table_has_column(&conn, "matches_fact", "role").expect("check role col"));
         assert!(table_has_column(&conn, "match_metrics", "damage_share").expect("check dmg col"));
         let v4_role: String = conn
@@ -4440,6 +5205,75 @@ mod tests {
         drop(reader);
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persists_v10_coaching_tables_and_deletes_all_local_data() {
+        let conn = Connection::open_in_memory().expect("in-memory v10");
+        run_migrations(&conn).expect("migrate v10");
+
+        let card = upsert_lesson_card(
+            &conn,
+            None,
+            "jungle",
+            "LeeSin",
+            "Track enemy start",
+            "Ward enemy raptors at 1:15",
+            "matchup",
+        )
+        .expect("upsert lesson card");
+        assert_eq!(card.box_num, 1);
+        let reviewed = review_lesson_card(&conn, &card.id, true).expect("promote box");
+        assert_eq!(reviewed.box_num, 2);
+        assert_eq!(
+            list_lesson_cards(&conn, Some("jungle"), 10)
+                .expect("list cards")
+                .len(),
+            1
+        );
+
+        let readiness =
+            save_readiness_checkin(&conn, "focused", "Well rested").expect("save readiness");
+        assert_eq!(readiness.mood, "ready");
+        assert_eq!(
+            list_readiness_checkins(&conn, 5)
+                .expect("list readiness")
+                .len(),
+            1
+        );
+
+        let attempt =
+            save_puzzle_attempt(&conn, "EUW1_100", "m1", 1, true).expect("save puzzle attempt");
+        assert!(attempt.correct);
+        assert_eq!(
+            list_puzzle_attempts(&conn, Some("EUW1_100"), 10)
+                .expect("list puzzle attempts")
+                .len(),
+            1
+        );
+
+        let plan = upsert_if_then_plan(
+            &conn,
+            None,
+            "jungle",
+            "Enemy jungler shows top at 3:15",
+            "Take bot Scuttle and check Dragon",
+            true,
+        )
+        .expect("save if-then plan");
+        assert!(plan.active);
+        assert_eq!(
+            list_if_then_plans(&conn, Some("jungle"))
+                .expect("list plans")
+                .len(),
+            1
+        );
+
+        delete_all_local_data(&conn).expect("wipe all tables");
+        assert!(list_lesson_cards(&conn, None, 10).unwrap().is_empty());
+        assert!(list_if_then_plans(&conn, None).unwrap().is_empty());
+        assert!(list_puzzle_attempts(&conn, None, 10).unwrap().is_empty());
+        assert!(list_readiness_checkins(&conn, 10).unwrap().is_empty());
     }
 
     #[test]

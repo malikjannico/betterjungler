@@ -3,6 +3,8 @@ import type { SkillOrderAdvice } from './skillOrderEngine';
 import type { AdcWinConditionPlan } from './adc/types';
 import type {
   AdaptiveBuildPlan,
+  AppThemeMode,
+  ColorblindMode,
   HudLayoutPreset,
   HudWidgetMap,
   JungleRoute,
@@ -12,6 +14,39 @@ import type {
   WinConditionPlan,
 } from '../types/coaching';
 import type { GamePhase } from '../types/riot';
+
+export function resolveThemeMode(theme?: AppThemeMode): 'dark' | 'high-contrast' | 'light' {
+  if (theme === 'high-contrast' || theme === 'light' || theme === 'dark') {
+    return theme;
+  }
+  if (
+    theme === 'system' &&
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: light)').matches
+  ) {
+    return 'light';
+  }
+  return 'dark';
+}
+
+export function applyAppearancePreferencesToDocument(opts: {
+  theme?: AppThemeMode;
+  colorblindMode?: ColorblindMode;
+  textScalePct?: number;
+}): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.setAttribute('data-theme', resolveThemeMode(opts.theme));
+  const cb = opts.colorblindMode && opts.colorblindMode !== 'none' ? opts.colorblindMode : 'none';
+  if (cb === 'none') {
+    root.removeAttribute('data-colorblind');
+  } else {
+    root.setAttribute('data-colorblind', cb);
+  }
+  const scalePct = Math.max(90, Math.min(130, Number(opts.textScalePct ?? 100) || 100));
+  root.style.setProperty('--bj-text-scale', String(scalePct / 100));
+}
 
 export const HUD_LAYOUT_PRESETS: Record<HudLayoutPreset, HudWidgetMap> = {
   minimap_cluster: {
@@ -34,6 +69,14 @@ export const HUD_LAYOUT_PRESETS: Record<HudLayoutPreset, HudWidgetMap> = {
     objectives: { enabled: true, xPct: 69, yPct: 79 },
     build: { enabled: false, xPct: 69, yPct: 89 },
     cs: { enabled: true, xPct: 69, yPct: 71.5 },
+    skillOrder: { enabled: false, xPct: 42.5, yPct: 75.5 },
+    gamePlan: { enabled: false, xPct: 1.5, yPct: 14 },
+    cue: { enabled: true, xPct: 35, yPct: 4.5 },
+  },
+  focus: {
+    objectives: { enabled: true, xPct: 69, yPct: 79 },
+    build: { enabled: false, xPct: 69, yPct: 89 },
+    cs: { enabled: false, xPct: 69, yPct: 71.5 },
     skillOrder: { enabled: false, xPct: 42.5, yPct: 75.5 },
     gamePlan: { enabled: false, xPct: 1.5, yPct: 14 },
     cue: { enabled: true, xPct: 35, yPct: 4.5 },
@@ -131,6 +174,7 @@ export interface HudCardModel {
   cueCard: HudCueCard | null;
   offRoleFundamentals?: OffRoleLiveFundamentals | null;
   focusGoalTitle?: string | null;
+  focusGoalFaded?: boolean;
   isUrgent: boolean;
 }
 
@@ -153,6 +197,8 @@ export interface DeriveHudCardsInput {
   adcWinPlan?: AdcWinConditionPlan | null;
   smiteStatus?: SmiteTierStatus | null;
   focusGoalTitle?: string | null;
+  focusGoalHitsStreak?: number;
+  hudFocusFadeStreak?: number;
   showAdaptiveBuilds?: boolean;
 }
 
@@ -184,9 +230,9 @@ function toShortObjectiveName(kind: ObjectiveBadgeKind): string {
 }
 
 function toShortActionChip(obj: ObjectiveWindow): string {
-  if (obj.status === 'live') return 'CONTEST NOW';
-  if (obj.status === 'prep_vision') return 'RESET · WARD · SWEEP';
-  if (obj.secondsRemaining <= 90) return 'CYCLE & SETUP';
+  if (obj.status === 'live') return 'LIVE WINDOW';
+  if (obj.status === 'prep_vision') return 'VISION WINDOW';
+  if (obj.secondsRemaining <= 90) return 'SETUP WINDOW';
   return 'TRACK SPAWN';
 }
 
@@ -279,6 +325,10 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
   const isOffRole = effectiveRole === 'off_role';
   const showAdaptiveBuilds = input.showAdaptiveBuilds !== false;
   const focusGoalTitle = input.focusGoalTitle?.trim() || null;
+  const fadeThreshold = Math.max(0, input.hudFocusFadeStreak ?? 0);
+  const focusGoalFaded = Boolean(
+    focusGoalTitle && fadeThreshold > 0 && (input.focusGoalHitsStreak ?? 0) >= fadeThreshold
+  );
 
   const statusChip: HudStatusChip = {
     dotTone: isUrgent
@@ -452,6 +502,7 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
     cueCard,
     offRoleFundamentals,
     focusGoalTitle,
+    focusGoalFaded,
     isUrgent,
   };
 }

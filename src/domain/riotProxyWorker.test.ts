@@ -11,6 +11,7 @@ import {
 const TEST_ENV: Env = {
   RIOT_API_KEY: 'RGAPI-secret-server-key',
   ALLOWED_CLIENT: 'betterjungler',
+  ALLOW_UNAUTHENTICATED_DEV: 'true',
 };
 
 function makeRequest(
@@ -201,10 +202,14 @@ describe('Cloudflare Worker Riot API Proxy', () => {
         RIOT_QUOTA_PER_2MIN: '10',
       }
     );
+    const quotaNames: string[] = [];
     const envWithDo: Env = {
       ...TEST_ENV,
       GLOBAL_RIOT_QUOTA: {
-        idFromName: () => 'global',
+        idFromName: (name) => {
+          quotaNames.push(name);
+          return name;
+        },
         get: () => ({
           fetch: (input, init) => quotaObj.fetch(new Request(input, init)),
         }),
@@ -241,6 +246,7 @@ describe('Cloudflare Worker Riot API Proxy', () => {
     expect(r2.status).toBe(200);
     expect(r3.status).toBe(429);
     expect(r3.headers.get('Retry-After')).toBe('1');
+    expect(quotaNames[0]).toBe('riot-quota:euw1');
   });
 
   it('rejects disallowed hosts, disallowed path prefixes, traversal attempts, and unallowlisted query params', async () => {
@@ -445,5 +451,96 @@ describe('Cloudflare Worker Riot API Proxy', () => {
       }
     );
     expect(rateMap.size).toBeLessThanOrEqual(2);
+  });
+
+  it('fails closed without auth secrets, rejects future iatSec, defaults 30d expiry, strips cached rate headers, and validates nosniff', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ match: 'EUW1_1' }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-App-Rate-Limit': '20:1,100:120',
+          'X-App-Rate-Limit-Count': '1:1,1:120',
+        },
+      })
+    );
+
+    // 1. Fails closed when neither PROXY_TOKEN_SECRET nor PROXY_HMAC_SECRET is configured
+    const unconfiguredRes = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data'),
+      { RIOT_API_KEY: 'RGAPI-secret-server-key' },
+      { fetchFn: fetchSpy, rateMap: new Map() }
+    );
+    expect(unconfiguredRes.status).toBe(500);
+    expect(unconfiguredRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    // 2. issueInstallToken defaults to 30-day TTL and future iatSec > now + 60 is rejected
+    const tokenSecret = 'install-signing-secret-v2';
+    const nowMs = 1_700_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const defaultToken = await issueInstallToken(tokenSecret, 'desktop_default_30d', nowSec);
+    const parts = defaultToken.split('.');
+    expect(Number(parts[3]) - Number(parts[2])).toBe(30 * 86_400);
+
+    const futureToken = await issueInstallToken(tokenSecret, 'desktop_future', nowSec + 120, nowSec + 3600);
+    const futureRes = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { Authorization: `Bearer ${futureToken}` },
+      }),
+      { ...TEST_ENV, PROXY_TOKEN_SECRET: tokenSecret },
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
+    );
+    expect(futureRes.status).toBe(403);
+    expect(await futureRes.text()).not.toContain('expired');
+
+    // 3. Immutable match-v5 caching strips forwarded rate-limit headers before edgeCache.put and supports ctx.waitUntil
+    const store = new Map<string, Response>();
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const fakeCache = {
+      match: async (req: RequestInfo | URL) => {
+        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+        return store.get(key)?.clone();
+      },
+      put: async (req: RequestInfo | URL, resp: Response) => {
+        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+        store.set(key, resp.clone());
+      },
+    } as unknown as Cache;
+
+    const missRes = await handleRiotProxyRequest(
+      makeRequest('/europe/lol/match/v5/matches/EUW1_123456'),
+      TEST_ENV,
+      {
+        fetchFn: fetchSpy,
+        nowFn: () => nowMs,
+        rateMap: new Map(),
+        cacheStorage: fakeCache,
+        ctx: {
+          waitUntil: (p) => {
+            waitUntilPromises.push(p);
+          },
+        },
+      }
+    );
+    expect(missRes.status).toBe(200);
+    expect(missRes.headers.get('X-Proxy-Cache')).toBe('MISS');
+    expect(missRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(missRes.headers.get('X-App-Rate-Limit')).toBe('20:1,100:120');
+    await Promise.all(waitUntilPromises);
+
+    const hitRes = await handleRiotProxyRequest(
+      makeRequest('/europe/lol/match/v5/matches/EUW1_123456'),
+      TEST_ENV,
+      {
+        fetchFn: fetchSpy,
+        nowFn: () => nowMs,
+        rateMap: new Map(),
+        cacheStorage: fakeCache,
+      }
+    );
+    expect(hitRes.status).toBe(200);
+    expect(hitRes.headers.get('X-Proxy-Cache')).toBe('HIT');
+    expect(hitRes.headers.get('X-App-Rate-Limit')).toBeNull();
+    expect(hitRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
   });
 });

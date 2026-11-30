@@ -20,7 +20,7 @@
   --md-sys-color-on-surface: #e0e6e4;
   --md-sys-color-on-surface-variant: #bec9c5;
   --md-sys-color-outline: #9aa4a1;
-  --md-sys-color-outline-variant: #3f4946;
+  --md-sys-color-outline-variant: #66736f;
   --md-sys-color-inverse-surface: #e0e6e4;
   --md-sys-color-inverse-on-surface: #2a3230;
   --md-sys-color-inverse-primary: #0f766e;
@@ -57,6 +57,7 @@
   --md-ext-on-warning-container: #ffdea6;
 
   /* Colorblind-safe gameplay & telemetry tokens (blue/orange Okabe-Ito split) */
+  --bj-text-scale: 1;
   --bj-ally: #38bdf8;
   --bj-ally-fill: rgba(56, 189, 248, 0.24);
   --bj-enemy: #fb923c;
@@ -68,12 +69,26 @@
   /* Live HUD overlay tokens (transparent overlay surface, legible over bright/dark terrain) */
   --hud-plate: rgba(11, 15, 18, var(--hud-alpha, 0.86));
   --hud-plate-opaque: #0b0f12;
-  --hud-plate-border: rgba(255, 255, 255, 0.14);
+  --hud-plate-border: rgba(255, 255, 255, 0.2);
   --hud-text-1: #eef4f2;
-  --hud-text-2: #b9c7c3;
-  --hud-label: 12px;
-  --hud-value: 18px;
-  --hud-hero: 22px;
+  --hud-text-2: #c2d0cc;
+  --hud-on-badge-dark: #061012;
+  --hud-surface-pill: rgba(255, 255, 255, 0.1);
+  --hud-border-subtle: rgba(255, 255, 255, 0.16);
+  --hud-ring-track: rgba(255, 255, 255, 0.14);
+  --hud-accent: var(--md-sys-color-primary);
+  --hud-accent-soft: rgba(95, 216, 197, 0.2);
+  --hud-glow-caution: rgba(251, 191, 36, 0.24);
+  --hud-glow-danger: rgba(248, 113, 113, 0.28);
+  --hud-badge-live-bg: rgba(95, 216, 197, 0.22);
+  --hud-badge-caution-bg: rgba(251, 191, 36, 0.2);
+  --hud-badge-danger-bg: rgba(248, 113, 113, 0.22);
+  --hud-badge-ally-bg: rgba(56, 189, 248, 0.22);
+  --hud-badge-enemy-bg: rgba(251, 146, 60, 0.24);
+  --hud-label: calc(12px * var(--bj-text-scale, 1));
+  --hud-value: calc(18px * var(--bj-text-scale, 1));
+  --hud-hero: calc(22px * var(--bj-text-scale, 1));
+  --hud-state-ready: var(--bj-positive);
   --hud-state-safe: var(--bj-positive);
   --hud-state-caution: var(--bj-warning);
   --hud-state-danger: var(--bj-danger);
@@ -127,7 +142,7 @@
   --md-sys-color-on-surface: #ffffff;
   --md-sys-color-on-surface-variant: #dce6e3;
   --md-sys-color-outline: #b4c2be;
-  --md-sys-color-outline-variant: #6b7b77;
+  --md-sys-color-outline-variant: #7d8d89;
   --md-sys-color-primary: #7df4e0;
   --md-sys-color-on-primary: #00201c;
   --md-sys-color-primary-container: #115e59;
@@ -164,7 +179,7 @@
   --md-sys-color-on-surface: #141d1c;
   --md-sys-color-on-surface-variant: #3f4b48;
   --md-sys-color-outline: #525e5b;
-  --md-sys-color-outline-variant: #becac7;
+  --md-sys-color-outline-variant: #75827e;
   --md-sys-color-inverse-surface: #273230;
   --md-sys-color-inverse-on-surface: #eff5f3;
   --md-sys-color-inverse-primary: #5fd8c5;
@@ -199,4 +214,67 @@
   --bj-positive: #0b665f;
   --bj-warning: #92400e;
   --bj-danger: #b91c1c;
+}
+
+/* Colorblind-safe Okabe-Ito overrides */
+:root[data-colorblind='deuteranopia'],
+:root[data-colorblind='deuteranopia'] .m3-shell,
+:root[data-colorblind='protanopia'],
+:root[data-colorblind='protanopia'] .m3-shell {
+  --bj-ally: #56b4e9;
+  --bj-ally-fill: rgba(86, 180, 233, 0.25);
+  --bj-enemy: #e69f00;
+  --bj-enemy-fill: rgba(230, 159, 0, 0.25);
+  --bj-positive: #56b4e9;
+  --bj-warning: #f0e442;
+  --bj-danger: #ff944d;
+}
+
+:root[data-theme='light'][data-colorblind='deuteranopia'],
+:root[data-theme='light'][data-colorblind='deuteranopia'] .m3-shell,
+:root[data-theme='light'][data-colorblind='protanopia'],
+:root[data-theme='light'][data-colorblind='protanopia'] .m3-shell {
+  --bj-ally: #0072b2;
+  --bj-enemy: #a93606;
+  --bj-positive: #0072b2;
+  --bj-warning: #7c4a00;
+  --bj-danger: #a93606;
+}
+
+:root[data-colorblind='tritanopia'],
+:root[data-colorblind='tritanopia'] .m3-shell {
+  --bj-ally: #2dd4bf;
+  --bj-ally-fill: rgba(45, 212, 191, 0.24);
+  --bj-enemy: #f472b6;
+  --bj-enemy-fill: rgba(244, 114, 182, 0.24);
+  --bj-positive: #5eead4;
+  --bj-warning: #fbbf24;
+  --bj-danger: #fb7185;
+}
+
+:root[data-theme='light'][data-colorblind='tritanopia'],
+:root[data-theme='light'][data-colorblind='tritanopia'] .m3-shell {
+  --bj-ally: #0b665f;
+  --bj-enemy: #be185d;
+  --bj-positive: #0b665f;
+  --bj-warning: #92400e;
+  --bj-danger: #be185d;
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  .m3-shell {
+    --md-sys-color-outline-variant: var(--md-sys-color-outline);
+    --hud-plate-border: var(--hud-text-2);
+  }
+}
+
+@media (forced-colors: active) {
+  .hud-card,
+  .hud-plate,
+  .m3-card,
+  .m3-btn {
+    border: 1px solid CanvasText;
+    forced-color-adjust: auto;
+  }
 }

@@ -1103,10 +1103,23 @@ fn classify_provider_http_error(
     }
 }
 
-async fn read_capped_error_body(res: reqwest::Response) -> String {
-    let bytes = res.bytes().await.unwrap_or_default();
-    let capped = &bytes[..bytes.len().min(8_192)];
-    String::from_utf8_lossy(capped).to_string()
+async fn read_capped_error_body(mut res: reqwest::Response) -> String {
+    const MAX_BYTES: usize = 8_192;
+    let mut buf = Vec::with_capacity(1024);
+    while buf.len() < MAX_BYTES {
+        match res.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = MAX_BYTES - buf.len();
+                let take = chunk.len().min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if take < chunk.len() {
+                    break;
+                }
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).to_string()
 }
 
 async fn read_capped_json_body(mut res: reqwest::Response, provider: &str) -> AppResult<Value> {
@@ -1139,15 +1152,69 @@ fn validate_model_name(model: &str, default_model: &str) -> AppResult<String> {
     } else {
         model.trim()
     };
-    if !candidate
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    if candidate.len() > 128
+        || candidate.starts_with('.')
+        || candidate.contains("..")
+        || !candidate
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
     {
         return Err(AppError::SecurityPolicy(
             "AI model identifier contains unsupported characters".to_string(),
         ));
     }
     Ok(candidate.to_string())
+}
+
+fn is_pii_key(key: &str) -> bool {
+    let normalized: String = key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        normalized.as_str(),
+        "puuid"
+            | "summonerid"
+            | "accountid"
+            | "riotid"
+            | "gamename"
+            | "tagline"
+            | "summonername"
+            | "playername"
+            | "email"
+            | "apikey"
+            | "token"
+            | "authorization"
+            | "secret"
+            | "password"
+    )
+}
+
+fn strip_pii_from_value(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|k, _| !is_pii_key(k));
+            for v in map.values_mut() {
+                strip_pii_from_value(v);
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                strip_pii_from_value(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Strips player-identifying and credential fields recursively from AI match-context JSON.
+pub fn sanitize_ai_context_json(context: &str) -> AppResult<String> {
+    let mut parsed: Value = serde_json::from_str(context).map_err(|e| {
+        AppError::SecurityPolicy(format!("AI match context must be valid JSON: {e}"))
+    })?;
+    strip_pii_from_value(&mut parsed);
+    serde_json::to_string(&parsed).map_err(|e| AppError::AiCoach(e.to_string()))
 }
 
 async fn call_ai_provider(
@@ -1783,5 +1850,25 @@ __4.__ Past S14 / patch16.23, 1:02:15 (total 1,234,567) keeps vision near 3.2.";
         .await
         .expect("repaired JSON reply should succeed");
         assert!(repaired.contains("\"moments\""));
+    }
+
+    #[test]
+    fn sanitize_ai_context_json_strips_pii_keys_and_validate_model_name_rejects_traversal() {
+        let raw = r#"{"role":"jungle","puuid":"secret-puuid","game_name":"Foo","tagLine":"NA1","nested":[{"summonerName":"Bar","championName":"Vi"}],"kpis":{"csPerMin":6.4}}"#;
+        let sanitized = sanitize_ai_context_json(raw).expect("sanitize should succeed");
+        assert!(!sanitized.contains("secret-puuid"));
+        assert!(!sanitized.contains("Foo"));
+        assert!(!sanitized.contains("NA1"));
+        assert!(!sanitized.contains("Bar"));
+        assert!(sanitized.contains("\"championName\":\"Vi\""));
+        assert!(sanitized.contains("6.4"));
+
+        assert!(validate_model_name("../etc/passwd", "gpt-5.4-nano").is_err());
+        assert!(validate_model_name(".hidden", "gpt-5.4-nano").is_err());
+        assert!(validate_model_name(&"a".repeat(129), "gpt-5.4-nano").is_err());
+        assert_eq!(
+            validate_model_name("gpt-5.4-nano", "gpt-5.4-nano").unwrap(),
+            "gpt-5.4-nano"
+        );
     }
 }

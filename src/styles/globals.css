@@ -8,6 +8,7 @@
     height: 100%;
     margin: 0;
     padding: 0;
+    font-size: calc(16px * var(--bj-text-scale, 1));
     font-family: var(--md-ref-typeface-plain, 'Roboto Flex Variable', 'Segoe UI Variable', system-ui, sans-serif);
     -webkit-font-smoothing: antialiased;
   }
@@ -69,6 +70,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
   .lg-route-flow {
     animation: none;
   }

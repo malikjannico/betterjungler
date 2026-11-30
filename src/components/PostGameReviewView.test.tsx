@@ -175,6 +175,7 @@ describe('PostGameReviewView stacked match cards, ADC grading & role normalizati
           endpoint: 'http://127.0.0.1:11434',
           hasApiKey: true,
         }}
+        aiDisclosureAccepted
         canSyncLive={false}
         isTauri
         onSyncMatches={vi.fn(async () => {})}
@@ -200,6 +201,7 @@ describe('PostGameReviewView stacked match cards, ADC grading & role normalizati
           endpoint: 'http://127.0.0.1:11434',
           hasApiKey: true,
         }}
+        aiDisclosureAccepted
         canSyncLive={false}
         isTauri
         onSyncMatches={vi.fn(async () => {})}
@@ -221,6 +223,7 @@ describe('PostGameReviewView stacked match cards, ADC grading & role normalizati
           endpoint: 'http://127.0.0.1:11434',
           hasApiKey: true,
         }}
+        aiDisclosureAccepted
         canSyncLive={false}
         isTauri
         onSyncMatches={vi.fn(async () => {})}
@@ -264,6 +267,7 @@ describe('PostGameReviewView stacked match cards, ADC grading & role normalizati
           endpoint: 'http://127.0.0.1:11434',
           hasApiKey: true,
         }}
+        aiDisclosureAccepted
         canSyncLive={false}
         isTauri
         onSyncMatches={vi.fn(async () => {})}
@@ -294,6 +298,7 @@ describe('PostGameReviewView stacked match cards, ADC grading & role normalizati
           endpoint: 'http://127.0.0.1:11434',
           hasApiKey: true,
         }}
+        aiDisclosureAccepted
         canSyncLive={false}
         isTauri
         onSyncMatches={vi.fn(async () => {})}
@@ -314,5 +319,55 @@ describe('PostGameReviewView stacked match cards, ADC grading & role normalizati
     ).not.toBeInTheDocument();
 
     spyFail.mockRestore();
+  });
+
+  it('requires external telemetry disclosure consent before calling a remote AI provider', async () => {
+    const match = {
+      ...DEMO_POST_GAME_MATCHES[0]!,
+      role: 'JUNGLE',
+    };
+    const onAcceptAiDisclosure = vi.fn(async () => {});
+    const spyDebrief = vi
+      .spyOn(tauriBridge, 'generateAiDebrief')
+      .mockResolvedValueOnce('Disclosed debrief: contest with 1 Control Ward ready.');
+
+    render(
+      <PostGameReviewView
+        matches={[match]}
+        targetDivision="PLATINUM IV"
+        patchVersion="16.23.1"
+        aiConfig={{
+          provider: 'gemini',
+          model: 'gemini-3.8-flash',
+          endpoint: 'http://127.0.0.1:11434',
+          hasApiKey: true,
+        }}
+        aiDisclosureAccepted={false}
+        onAcceptAiDisclosure={onAcceptAiDisclosure}
+        canSyncLive={false}
+        isTauri
+        onSyncMatches={vi.fn(async () => {})}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Open Viego, vs Nocturne/i }));
+    const consentBtn = screen.getByRole('button', {
+      name: 'Accept Telemetry Disclosure & Generate',
+    });
+    expect(consentBtn).toBeInTheDocument();
+    expect(screen.getByText(/Privacy notice:/i)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(consentBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onAcceptAiDisclosure).toHaveBeenCalledTimes(1);
+    expect(spyDebrief).toHaveBeenCalledTimes(1);
+    expect(
+      await screen.findByText('Disclosed debrief: contest with 1 Control Ward ready.')
+    ).toBeInTheDocument();
+    spyDebrief.mockRestore();
   });
 });

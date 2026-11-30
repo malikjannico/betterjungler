@@ -7,7 +7,10 @@ use tauri::{AppHandle, State};
 use crate::commands::run_blocking;
 use crate::error::{AppError, AppResult};
 use crate::riot_api::{self, ApiKeyHealthStatus};
-use crate::storage::{self, UserSettings};
+use crate::storage::{
+    self, IfThenPlanRecord, LessonCardRecord, PuzzleAttemptRecord, ReadinessCheckinRecord,
+    UserSettings,
+};
 use crate::updater::{self, AppMetaInfo, UpdateCheckResult};
 use crate::{commands, SharedState};
 
@@ -19,19 +22,23 @@ pub async fn get_settings(state: State<'_, Arc<SharedState>>) -> AppResult<UserS
             .db_read
             .lock()
             .map_err(|e| AppError::Storage(e.to_string()))?;
-        let loaded = storage::load_settings(&conn)?;
-        s.update_settings_cache(&loaded);
-        Ok(loaded)
+        storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))
     })
     .await
 }
 
 #[tauri::command]
 pub async fn save_settings(
+    app: AppHandle,
     state: State<'_, Arc<SharedState>>,
     mut settings: UserSettings,
 ) -> AppResult<()> {
     settings.update_mode = updater::normalize_update_mode(&settings.update_mode);
+    settings.theme = storage::normalize_theme(&settings.theme);
+    settings.colorblind_mode = storage::normalize_colorblind_mode(&settings.colorblind_mode);
+    settings.text_scale_pct = settings.text_scale_pct.clamp(90, 130);
+    settings.hud_focus_fade_streak = settings.hud_focus_fade_streak.min(10);
+    settings.hud_layout_preset = storage::normalize_hud_layout_preset(&settings.hud_layout_preset);
     settings.primary_role = storage::normalize_coached_role(&settings.primary_role, "jungle");
     settings.secondary_role = storage::normalize_coached_role(&settings.secondary_role, "bottom");
     settings.audio_callouts_mode =
@@ -41,14 +48,22 @@ pub async fn save_settings(
     settings.recording.preset = storage::normalize_recording_preset(&settings.recording.preset);
     settings.recording.max_storage_gb = settings.recording.max_storage_gb.clamp(1, 50);
     settings.recording.keep_last_n_games = settings.recording.keep_last_n_games.clamp(1, 100);
+
+    let prev_install_path = state.get_cached_settings().lol_install_path;
     let trimmed_install = settings.lol_install_path.trim().to_string();
     settings.lol_install_path = if trimmed_install.is_empty() {
+        String::new()
+    } else if trimmed_install == prev_install_path.trim()
+        && !std::path::Path::new(&trimmed_install).exists()
+    {
+        // Unchanged missing default path must never block unrelated settings saves.
         String::new()
     } else {
         crate::replay_api::validate_lol_install_path(&trimmed_install)?
             .to_string_lossy()
             .to_string()
     };
+
     let trimmed_ollama = settings.ai_coach.endpoint.trim().to_string();
     if !trimmed_ollama.is_empty() {
         crate::ai_coach::validate_ollama_endpoint(&trimmed_ollama)?;
@@ -61,32 +76,33 @@ pub async fn save_settings(
         riot_api::validate_proxy_url(&trimmed_proxy)?
     };
     let shared = state.inner().clone();
-    run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
-        // Window bounds & overlay state are owned by dedicated handlers; preserve stored values
-        if let Ok(existing) = storage::load_settings(&conn) {
+    let saved = run_blocking(&shared, move |s| {
+        s.update_settings(|existing| {
+            // Window bounds & overlay layout fields are owned by dedicated handlers; preserve stored values.
             settings.window_width = existing.window_width;
             settings.window_height = existing.window_height;
             settings.window_x = existing.window_x;
             settings.window_y = existing.window_y;
-            settings.hud_corner = existing.hud_corner;
-            settings.overlay_hotkey = existing.overlay_hotkey;
-            settings.bookmark_hotkey = existing.bookmark_hotkey;
+            settings.hud_corner = existing.hud_corner.clone();
+            settings.overlay_hotkey = existing.overlay_hotkey.clone();
+            settings.bookmark_hotkey = existing.bookmark_hotkey.clone();
             settings.hud_opacity = existing.hud_opacity;
             settings.hud_scale = existing.hud_scale;
-            settings.hud_monitor = existing.hud_monitor;
-            settings.minimap_side = existing.minimap_side;
+            settings.hud_monitor = existing.hud_monitor.clone();
+            settings.minimap_side = existing.minimap_side.clone();
             settings.hud_x = existing.hud_x;
             settings.hud_y = existing.hud_y;
             settings.hud_locked = existing.hud_locked;
-            settings.hud_widgets = existing.hud_widgets;
-        }
-        storage::save_settings(&conn, &settings)?;
-        let refreshed = storage::load_settings(&conn).unwrap_or(settings);
-        s.update_settings_cache(&refreshed);
-        Ok(())
+            settings.hud_widgets = existing.hud_widgets.clone();
+            *existing = settings;
+            Ok(())
+        })
     })
-    .await
+    .await?;
+    state
+        .overlay
+        .sync_appearance_preferences(Some(&app), &saved);
+    Ok(())
 }
 
 #[tauri::command]
@@ -97,8 +113,11 @@ pub async fn save_riot_api_key(
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
         storage::save_riot_api_key(&api_key)?;
+        s.keyring_flags.refresh_from_keyring();
         if let Ok(conn) = s.db_read.lock() {
-            if let Ok(loaded) = storage::load_settings(&conn) {
+            if let Ok(loaded) =
+                storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))
+            {
                 s.update_settings_cache(&loaded);
             }
         }
@@ -115,8 +134,11 @@ pub async fn save_riot_proxy_token(
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
         let configured = storage::save_riot_proxy_token(&token)?;
+        s.keyring_flags.refresh_from_keyring();
         if let Ok(conn) = s.db_read.lock() {
-            if let Ok(loaded) = storage::load_settings(&conn) {
+            if let Ok(loaded) =
+                storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))
+            {
                 s.update_settings_cache(&loaded);
             }
         }
@@ -267,6 +289,229 @@ pub async fn save_ddragon_catalog(
     run_blocking(&shared, move |s| {
         let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
         storage::save_ddragon_catalog(&conn, &patch_version, &payload)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_all_local_data(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> AppResult<()> {
+    let shared = state.inner().clone();
+    let defaults = run_blocking(&shared, |s| {
+        storage::delete_all_keyring_secrets();
+        s.keyring_flags.refresh_from_keyring();
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::delete_all_local_data(&conn)?;
+        let defaults = storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))?;
+        s.update_settings_cache(&defaults);
+        Ok(defaults)
+    })
+    .await?;
+    if let Ok(mut rt) = state.runtime.lock() {
+        rt.summoner_profile = None;
+    }
+    state
+        .overlay
+        .sync_appearance_preferences(Some(&app), &defaults);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn log_frontend_error(source: String, message: String, stack: Option<String>) {
+    let clean_source: String = source.trim().chars().take(64).collect();
+    let clean_msg: String = message.trim().chars().take(500).collect();
+    let clean_stack: String = stack
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(1200)
+        .collect();
+    tracing::error!(
+        frontend_source = %clean_source,
+        error = %clean_msg,
+        stack = %clean_stack,
+        "Frontend runtime error reported"
+    );
+}
+
+#[tauri::command]
+pub async fn list_lesson_cards(
+    state: State<'_, Arc<SharedState>>,
+    role: Option<String>,
+    limit: Option<usize>,
+) -> AppResult<Vec<LessonCardRecord>> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::list_lesson_cards(&conn, role.as_deref(), limit.unwrap_or(100))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn upsert_lesson_card(
+    state: State<'_, Arc<SharedState>>,
+    id: Option<String>,
+    role: String,
+    champion: String,
+    title: String,
+    content: String,
+    source: String,
+) -> AppResult<LessonCardRecord> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::upsert_lesson_card(
+            &conn,
+            id.as_deref(),
+            &role,
+            &champion,
+            &title,
+            &content,
+            &source,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn review_lesson_card(
+    state: State<'_, Arc<SharedState>>,
+    id: String,
+    remembered: bool,
+) -> AppResult<LessonCardRecord> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::review_lesson_card(&conn, &id, remembered)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_lesson_card(state: State<'_, Arc<SharedState>>, id: String) -> AppResult<()> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::delete_lesson_card(&conn, &id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_readiness_checkin(
+    state: State<'_, Arc<SharedState>>,
+    mood: String,
+    note: String,
+) -> AppResult<ReadinessCheckinRecord> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::save_readiness_checkin(&conn, &mood, &note)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_readiness_checkins(
+    state: State<'_, Arc<SharedState>>,
+    limit: Option<usize>,
+) -> AppResult<Vec<ReadinessCheckinRecord>> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::list_readiness_checkins(&conn, limit.unwrap_or(20))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_puzzle_attempt(
+    state: State<'_, Arc<SharedState>>,
+    match_id: String,
+    moment_key: String,
+    chosen_index: i64,
+    correct: bool,
+) -> AppResult<PuzzleAttemptRecord> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::save_puzzle_attempt(&conn, &match_id, &moment_key, chosen_index, correct)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_puzzle_attempts(
+    state: State<'_, Arc<SharedState>>,
+    match_id: Option<String>,
+    limit: Option<usize>,
+) -> AppResult<Vec<PuzzleAttemptRecord>> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::list_puzzle_attempts(&conn, match_id.as_deref(), limit.unwrap_or(100))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_if_then_plans(
+    state: State<'_, Arc<SharedState>>,
+    role: Option<String>,
+) -> AppResult<Vec<IfThenPlanRecord>> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::list_if_then_plans(&conn, role.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn upsert_if_then_plan(
+    state: State<'_, Arc<SharedState>>,
+    id: Option<String>,
+    role: String,
+    trigger_text: String,
+    action_text: String,
+    active: bool,
+) -> AppResult<IfThenPlanRecord> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::upsert_if_then_plan(
+            &conn,
+            id.as_deref(),
+            &role,
+            &trigger_text,
+            &action_text,
+            active,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_if_then_plan(state: State<'_, Arc<SharedState>>, id: String) -> AppResult<()> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::delete_if_then_plan(&conn, &id)
     })
     .await
 }

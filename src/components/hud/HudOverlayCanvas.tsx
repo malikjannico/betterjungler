@@ -17,6 +17,7 @@ import { DEFAULT_HUD_WIDGETS } from '../../services/tauriBridge';
 import type {
   AdaptiveBuildPlan,
   HudLayoutPreset,
+  HudSafeZone,
   HudScalePercent,
   HudWidgetId,
   HudWidgetMap,
@@ -37,11 +38,11 @@ import {
 
 export const HUD_WIDGET_META: ReadonlyArray<{ id: HudWidgetId; label: string; previewHint: string }> = [
   { id: 'objectives', label: 'Objectives', previewHint: 'DRG 1:42 · GRB 2:10' },
-  { id: 'build', label: 'Next Item', previewHint: 'Kraken Slayer · −350g' },
+  { id: 'build', label: 'Next Item', previewHint: 'Next Core Item · −350g' },
   { id: 'cs', label: 'CS / min', previewHint: '7.4 / 7.2 CS/min (+0.2)' },
   { id: 'skillOrder', label: 'Skill Order', previewHint: 'LEVEL Q NOW · R > Q > E > W' },
-  { id: 'gamePlan', label: 'Lv2 & Spikes', previewHint: 'Lv2 Plan · 1-Item Spike' },
-  { id: 'cue', label: 'Macro Cue', previewHint: 'Setup Dragon Vision (45s)' },
+  { id: 'gamePlan', label: 'Lv2 & Spikes', previewHint: 'Phase Plan · Spike' },
+  { id: 'cue', label: 'Macro Cue', previewHint: 'Dragon Vision Window (45s)' },
 ];
 
 interface HudOverlayCanvasProps {
@@ -69,6 +70,11 @@ interface HudOverlayCanvasProps {
   adcWinPlan?: AdcWinConditionPlan | null;
   smiteStatus?: SmiteTierStatus | null;
   focusGoalTitle?: string | null;
+  focusGoalHitsStreak?: number;
+  hudFocusFadeStreak?: number;
+  hudCaptionsEnabled?: boolean;
+  liveCaption?: string | null;
+  customSafeZones?: HudSafeZone[];
   showAdaptiveBuilds?: boolean;
   bookmarkToast?: LiveBookmarkEvent | null;
   onSaveWidgets?: (widgets: HudWidgetMap) => void;
@@ -92,26 +98,24 @@ function ObjectiveBroadcastBadge({
 }) {
   const tone =
     kind === 'scuttle'
-      ? 'border-cyan-400/55 bg-cyan-500/20 text-cyan-300'
-      : kind === 'grubs'
-        ? 'border-violet-400/55 bg-violet-500/20 text-violet-300'
-        : kind === 'herald'
-          ? 'border-fuchsia-400/55 bg-fuchsia-500/20 text-fuchsia-300'
-          : kind === 'baron'
-            ? 'border-purple-400/60 bg-purple-500/25 text-purple-200'
-            : kind === 'objective'
-              ? 'border-slate-400/55 bg-slate-500/20 text-slate-200'
-              : 'border-emerald-400/55 bg-emerald-500/20 text-emerald-300';
+      ? 'border-[var(--hud-state-ally)] bg-[var(--hud-badge-ally-bg)] text-[var(--hud-state-ally)]'
+      : kind === 'grubs' || kind === 'herald'
+        ? 'border-[var(--hud-state-caution)] bg-[var(--hud-badge-caution-bg)] text-[var(--hud-state-caution)]'
+        : kind === 'baron'
+          ? 'border-[var(--hud-state-enemy)] bg-[var(--hud-badge-enemy-bg)] text-[var(--hud-state-enemy)]'
+          : kind === 'objective'
+            ? 'border-[var(--hud-plate-border)] bg-[var(--hud-surface-pill)] text-[var(--hud-text-2)]'
+            : 'border-[var(--hud-state-ready)] bg-[var(--hud-badge-live-bg)] text-[var(--hud-state-ready)]';
 
   const clampedUrgency = Math.max(0, Math.min(100, urgencyPct));
   const radius = 12;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - clampedUrgency / 100);
   const ringStroke = isLive
-    ? 'var(--hud-state-ready, #34d399)'
+    ? 'var(--hud-state-ready)'
     : clampedUrgency >= 70
-      ? 'var(--hud-state-caution, #fbbf24)'
-      : 'var(--hud-accent, #5eead4)';
+      ? 'var(--hud-state-caution)'
+      : 'var(--hud-accent)';
 
   return (
     <span
@@ -127,7 +131,7 @@ function ObjectiveBroadcastBadge({
           cy="14"
           r={radius}
           fill="none"
-          stroke="rgba(255,255,255,0.12)"
+          stroke="var(--hud-ring-track)"
           strokeWidth="2"
         />
         <circle
@@ -170,11 +174,12 @@ const PRESET_LABELS: ReadonlyArray<{ id: HudLayoutPreset; label: string }> = [
   { id: 'minimap_cluster', label: 'Minimap Cluster' },
   { id: 'left_stack', label: 'Left Stack' },
   { id: 'minimal', label: 'Minimal' },
+  { id: 'focus', label: 'Focus' },
 ];
 
 function SampleBadge() {
   return (
-    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-400/40">
+    <span className="rounded bg-[var(--hud-badge-caution-bg)] px-1.5 py-0.5 text-xs font-bold uppercase tracking-wider text-[var(--hud-state-caution)] ring-1 ring-[var(--hud-state-caution)]">
       SAMPLE
     </span>
   );
@@ -210,6 +215,11 @@ export function HudOverlayCanvas({
   adcWinPlan,
   smiteStatus,
   focusGoalTitle = null,
+  focusGoalHitsStreak = 0,
+  hudFocusFadeStreak = 3,
+  hudCaptionsEnabled = true,
+  liveCaption = null,
+  customSafeZones = [],
   showAdaptiveBuilds = true,
   bookmarkToast = null,
   onSaveWidgets,
@@ -241,6 +251,8 @@ export function HudOverlayCanvas({
     adcWinPlan,
     smiteStatus,
     focusGoalTitle,
+    focusGoalHitsStreak,
+    hudFocusFadeStreak,
     showAdaptiveBuilds,
   });
 
@@ -462,7 +474,15 @@ export function HudOverlayCanvas({
     const vw = typeof window !== 'undefined' ? Math.max(640, window.innerWidth || 1920) : 1920;
     const vh = typeof window !== 'undefined' ? Math.max(360, window.innerHeight || 1080) : 1080;
     const size = getMeasuredWidgetSize(id);
-    return detectSafeZoneCollision(pos.xPct, pos.yPct, size.width, size.height, vw, vh);
+    return detectSafeZoneCollision(
+      pos.xPct,
+      pos.yPct,
+      size.width,
+      size.height,
+      vw,
+      vh,
+      customSafeZones
+    );
   }
 
   function framePropsFor(id: HudWidgetId, label: string, testId: string, className: string) {
@@ -535,16 +555,16 @@ export function HudOverlayCanvas({
       {/* League Safe-Zone Guide overlays shown strictly during HUD Edit Mode */}
       {isEditMode && (
         <div aria-hidden="true" data-testid="hud-safe-zone-guides" className="pointer-events-none fixed inset-0 z-10">
-          <div className="fixed right-2 bottom-2 flex h-[22%] w-[16%] items-center justify-center rounded border border-dashed border-cyan-400/35 bg-cyan-500/5 text-[10px] font-semibold uppercase tracking-wider text-cyan-200/60">
+          <div className="fixed right-2 bottom-2 flex h-[25%] w-[15%] items-center justify-center rounded border border-dashed border-[var(--hud-state-ally)] bg-[var(--hud-badge-ally-bg)] text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]">
             LoL Minimap Safe Zone
           </div>
-          <div className="fixed bottom-1 left-1/2 flex h-[14%] w-[36%] -translate-x-1/2 items-center justify-center rounded border border-dashed border-cyan-400/35 bg-cyan-500/5 text-[10px] font-semibold uppercase tracking-wider text-cyan-200/60">
+          <div className="fixed bottom-1 left-1/2 flex h-[14%] w-[38%] -translate-x-1/2 items-center justify-center rounded border border-dashed border-[var(--hud-state-ally)] bg-[var(--hud-badge-ally-bg)] text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]">
             LoL Ability &amp; Item Bar Safe Zone
           </div>
-          <div className="fixed top-1.5 right-2 flex h-[6%] w-[18%] items-center justify-center rounded border border-dashed border-cyan-400/35 bg-cyan-500/5 text-[10px] font-semibold uppercase tracking-wider text-cyan-200/60">
+          <div className="fixed top-1.5 right-2 flex h-[6%] w-[22%] items-center justify-center rounded border border-dashed border-[var(--hud-state-ally)] bg-[var(--hud-badge-ally-bg)] text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]">
             LoL Scoreboard / FPS Safe Zone
           </div>
-          <div className="fixed bottom-6 left-2 flex h-[22%] w-[20%] items-center justify-center rounded border border-dashed border-cyan-400/35 bg-cyan-500/5 text-[10px] font-semibold uppercase tracking-wider text-cyan-200/60">
+          <div className="fixed bottom-6 left-2 flex h-[24%] w-[22%] items-center justify-center rounded border border-dashed border-[var(--hud-state-ally)] bg-[var(--hud-badge-ally-bg)] text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]">
             LoL Chat Safe Zone
           </div>
         </div>
@@ -552,23 +572,23 @@ export function HudOverlayCanvas({
 
       {/* Floating Layout Editor Toolbar (only visible when HUD is unlocked for dragging) */}
       {isEditMode && (
-        <div className="pointer-events-auto fixed top-3 left-1/2 z-50 flex max-w-[96vw] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-amber-400/45 bg-[#0c1018]/95 px-3 py-2 text-xs text-white shadow-2xl">
-          <span className="font-semibold text-amber-300">
+        <div className="pointer-events-auto fixed top-3 left-1/2 z-50 flex max-w-[96vw] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-[var(--hud-state-caution)] bg-[var(--hud-plate-opaque)] px-3 py-2 text-xs text-[var(--hud-text-1)] shadow-2xl">
+          <span className="font-semibold text-[var(--hud-state-caution)]">
             HUD Layout Edit — Drag or select &amp; use Arrow keys (Shift = fine)
           </span>
-          <div className="flex flex-wrap items-center gap-1 border-l border-white/15 pl-2">
+          <div className="flex flex-wrap items-center gap-1 border-l border-[var(--hud-border-subtle)] pl-2">
             {PRESET_LABELS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
                 onClick={() => applyPreset(preset.id)}
-                className="min-h-6 rounded-md border border-teal-400/35 bg-teal-500/15 px-2 py-0.5 text-[11px] font-semibold text-teal-200 hover:bg-teal-500/25"
+                className="min-h-6 rounded-md border border-[var(--hud-accent)] bg-[var(--hud-accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--hud-accent)] hover:opacity-90"
               >
                 {preset.label}
               </button>
             ))}
           </div>
-          <div className="flex flex-wrap items-center gap-1 border-l border-white/15 pl-2">
+          <div className="flex flex-wrap items-center gap-1 border-l border-[var(--hud-border-subtle)] pl-2">
             {HUD_WIDGET_META.map((meta) => {
               const active = hudWidgets[meta.id].enabled;
               return (
@@ -577,10 +597,10 @@ export function HudOverlayCanvas({
                   type="button"
                   aria-pressed={active}
                   onClick={() => toggleWidgetEnabled(meta.id)}
-                  className={`min-h-6 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition ${
+                  className={`min-h-6 rounded-md border px-2 py-0.5 text-xs font-semibold transition ${
                     active
-                      ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                      : 'border-white/15 bg-white/[0.05] text-slate-400'
+                      ? 'border-[var(--hud-state-ready)] bg-[var(--hud-badge-live-bg)] text-[var(--hud-state-ready)]'
+                      : 'border-[var(--hud-border-subtle)] bg-[var(--hud-surface-pill)] text-[var(--hud-text-2)]'
                   }`}
                 >
                   {meta.label}
@@ -592,7 +612,7 @@ export function HudOverlayCanvas({
             <button
               type="button"
               onClick={onResetWidgets}
-              className="flex min-h-6 items-center gap-1 rounded-md border border-white/15 bg-white/[0.08] px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-white/[0.15]"
+              className="flex min-h-6 items-center gap-1 rounded-md border border-[var(--hud-border-subtle)] bg-[var(--hud-surface-pill)] px-2 py-1 text-xs font-semibold text-[var(--hud-text-1)] hover:opacity-90"
             >
               <RotateCcw className="h-3 w-3" /> Reset Layout
             </button>
@@ -601,7 +621,7 @@ export function HudOverlayCanvas({
             <button
               type="button"
               onClick={handleLockClick}
-              className="flex min-h-6 items-center gap-1 rounded-md bg-emerald-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-emerald-300"
+              className="flex min-h-6 items-center gap-1 rounded-md bg-[var(--hud-state-ready)] px-2.5 py-1 text-xs font-bold text-[var(--hud-on-badge-dark)] hover:opacity-90"
             >
               <Lock className="h-3 w-3" /> Lock &amp; Save
             </button>
@@ -617,16 +637,31 @@ export function HudOverlayCanvas({
           data-testid="hud-bookmark-toast"
           className="pointer-events-none fixed top-14 left-1/2 z-40 -translate-x-1/2"
         >
-          <HudCard pill className="flex items-center gap-2 border border-teal-400/50 px-3 py-1.5 shadow-lg">
-            <Bookmark className="h-3.5 w-3.5 text-teal-300" />
-            <span className="text-[11px] font-semibold text-white">
+          <HudCard pill className="flex items-center gap-2 border border-[var(--hud-accent)] px-3 py-1.5 shadow-lg">
+            <Bookmark className="h-3.5 w-3.5 text-[var(--hud-accent)]" />
+            <span className="text-xs font-semibold text-[var(--hud-text-1)]">
               Bookmark saved: {bookmarkToast.label}
             </span>
             {bookmarkToast.savedToClip && (
-              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
+              <span className="rounded bg-[var(--hud-badge-live-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--hud-state-ready)]">
                 VOD clip
               </span>
             )}
+          </HudCard>
+        </div>
+      )}
+
+      {/* Live Audio Captions Pill (when HUD captions enabled) */}
+      {hudCaptionsEnabled && liveCaption && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="hud-live-caption"
+          className="pointer-events-none fixed bottom-16 left-1/2 z-40 -translate-x-1/2"
+        >
+          <HudCard pill className="flex items-center gap-2 border border-[var(--hud-accent)] px-3 py-1.5">
+            <span className="text-xs font-semibold text-[var(--hud-accent)]">CAPTION</span>
+            <span className="text-xs font-semibold text-[var(--hud-text-1)]">{liveCaption}</span>
           </HudCard>
         </div>
       )}
@@ -635,16 +670,16 @@ export function HudOverlayCanvas({
       {!anyWidgetVisible && (
         <div className="fixed bottom-3 right-3">
           <HudCard pill className="flex items-center gap-2 px-2.5 py-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-teal-300" />
-            <span className="t-micro text-white/[0.86]">{model.statusChip.label}</span>
-            <kbd aria-label={`Expand hotkey ${hotkey}`} className="hud-kbd t-micro">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--hud-accent)]" />
+            <span className="text-xs text-[var(--hud-text-1)]">{model.statusChip.label}</span>
+            <kbd aria-label={`Expand hotkey ${hotkey}`} className="hud-kbd text-xs">
               {hotkey}
             </kbd>
             {!clickThrough && (
               <button
                 type="button"
                 onClick={onExpand}
-                className="pointer-events-auto rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-white/80 hover:bg-white/20"
+                className="pointer-events-auto rounded bg-[var(--hud-surface-pill)] px-2 py-0.5 text-xs font-semibold text-[var(--hud-text-1)] hover:opacity-90"
               >
                 Expand
               </button>
@@ -664,14 +699,14 @@ export function HudOverlayCanvas({
           )}
         >
           <HudCard urgent={model.isUrgent} className="px-3 py-2">
-            <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            <div className="mb-1 flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]">
               <span className="flex items-center gap-1.5">
                 {isOffRoleMode ? 'OFF-ROLE · FUNDAMENTALS' : routeCard ? 'OPENING CLEAR' : 'OBJECTIVES'}
                 {isEditMode && !isLiveMatch && <SampleBadge />}
               </span>
-              {isEditMode && <GripVertical className="h-3.5 w-3.5 text-amber-300" />}
+              {isEditMode && <GripVertical className="h-3.5 w-3.5 text-[var(--hud-state-caution)]" />}
               {!isEditMode && (
-                <kbd aria-label={`Expand hotkey ${hotkey}`} className="hud-kbd t-micro">
+                <kbd aria-label={`Expand hotkey ${hotkey}`} className="hud-kbd text-xs">
                   {hotkey}
                 </kbd>
               )}
@@ -679,15 +714,15 @@ export function HudOverlayCanvas({
             {routeCard ? (
               <div className="space-y-0.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-emerald-300">{routeCard.title}</span>
+                  <span className="font-semibold text-[var(--hud-state-ready)]">{routeCard.title}</span>
                   <span
                     style={CONDENSED_NUMERAL_STYLE}
-                    className="tabular-nums font-mono text-[10px] text-slate-300"
+                    className="tabular-nums font-mono text-xs text-[var(--hud-text-2)]"
                   >
                     {routeCard.timeWindow}
                   </span>
                 </div>
-                <div className="text-[11px] font-medium text-white/[0.9]">{routeCard.campsLine}</div>
+                <div className="text-xs font-medium text-[var(--hud-text-1)]">{routeCard.campsLine}</div>
               </div>
             ) : objCard ? (
               <div className="space-y-1">
@@ -699,8 +734,8 @@ export function HudOverlayCanvas({
                       isLive={objCard.isLive}
                     />
                     <div>
-                      <div className="font-bold tracking-wide text-white">{objCard.shortName}</div>
-                      <div className="text-[10px] font-semibold text-amber-200/90">
+                      <div className="font-bold tracking-wide text-[var(--hud-text-1)]">{objCard.shortName}</div>
+                      <div className="text-xs font-semibold text-[var(--hud-state-caution)]">
                         {objCard.actionChip}
                       </div>
                     </div>
@@ -710,35 +745,35 @@ export function HudOverlayCanvas({
                     style={CONDENSED_NUMERAL_STYLE}
                     className={`hud-numeral tabular-nums font-mono text-lg font-extrabold leading-none ${
                       objCard.isLive
-                        ? 'text-emerald-300'
+                        ? 'text-[var(--hud-state-ready)]'
                         : objCard.isPrep
-                          ? 'text-amber-300'
-                          : 'text-white'
+                          ? 'text-[var(--hud-state-caution)]'
+                          : 'text-[var(--hud-text-1)]'
                     }`}
                   >
                     {objCard.timerText}
                   </div>
                 </div>
                 {objCard.secondary && (
-                  <div className="flex items-center justify-between border-t border-white/[0.08] pt-1 text-[11px] text-slate-300">
+                  <div className="flex items-center justify-between border-t border-[var(--hud-border-subtle)] pt-1 text-xs text-[var(--hud-text-2)]">
                     <span>Next · {objCard.secondary.name}</span>
                     <span
                       style={CONDENSED_NUMERAL_STYLE}
-                      className="hud-numeral tabular-nums font-mono font-bold text-white"
+                      className="hud-numeral tabular-nums font-mono font-bold text-[var(--hud-text-1)]"
                     >
                       {objCard.secondary.timerText}
                     </span>
                   </div>
                 )}
                 {isOffRoleMode && offRoleFundamentals && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-1 text-[10px] text-slate-300">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hud-border-subtle)] pt-1 text-xs text-[var(--hud-text-2)]">
                     <span style={CONDENSED_NUMERAL_STYLE} className="tabular-nums font-mono">
                       CS {offRoleFundamentals.csPerMin.toFixed(1)}/m ({offRoleFundamentals.currentCs})
                     </span>
                     {offRoleFundamentals.plateRemainingSec !== null && (
                       <span
                         style={CONDENSED_NUMERAL_STYLE}
-                        className="tabular-nums font-mono text-amber-200"
+                        className="tabular-nums font-mono text-[var(--hud-state-caution)]"
                       >
                         Plates {formatClockSafe(offRoleFundamentals.plateRemainingSec)}
                       </span>
@@ -746,7 +781,7 @@ export function HudOverlayCanvas({
                     {offRoleFundamentals.currentGold !== null && (
                       <span
                         style={CONDENSED_NUMERAL_STYLE}
-                        className="tabular-nums font-mono text-teal-200"
+                        className="tabular-nums font-mono text-[var(--hud-accent)]"
                       >
                         {offRoleFundamentals.currentGold}g
                       </span>
@@ -755,16 +790,16 @@ export function HudOverlayCanvas({
                 )}
               </div>
             ) : isOffRoleMode && offRoleFundamentals ? (
-              <div className="space-y-1 text-[11px]">
-                <div className="font-semibold text-white">{offRoleFundamentals.objectiveSummary}</div>
-                <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-300">
+              <div className="space-y-1 text-xs">
+                <div className="font-semibold text-[var(--hud-text-1)]">{offRoleFundamentals.objectiveSummary}</div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--hud-text-2)]">
                   <span style={CONDENSED_NUMERAL_STYLE} className="tabular-nums font-mono">
                     {offRoleFundamentals.csPerMin.toFixed(1)} CS/m
                   </span>
                   {offRoleFundamentals.plateRemainingSec !== null && (
                     <span
                       style={CONDENSED_NUMERAL_STYLE}
-                      className="tabular-nums font-mono text-amber-200"
+                      className="tabular-nums font-mono text-[var(--hud-state-caution)]"
                     >
                       Plates {formatClockSafe(offRoleFundamentals.plateRemainingSec)}
                     </span>
@@ -772,7 +807,7 @@ export function HudOverlayCanvas({
                   {offRoleFundamentals.currentGold !== null && (
                     <span
                       style={CONDENSED_NUMERAL_STYLE}
-                      className="tabular-nums font-mono text-teal-200"
+                      className="tabular-nums font-mono text-[var(--hud-accent)]"
                     >
                       {offRoleFundamentals.currentGold}g
                     </span>
@@ -781,8 +816,8 @@ export function HudOverlayCanvas({
               </div>
             ) : (
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-white">DRG 1:42 · GRB 2:10</span>
-                <span className="font-mono text-[11px] text-emerald-300">TRACKING</span>
+                <span className="font-semibold text-[var(--hud-text-1)]">DRG 1:42 · GRB 2:10</span>
+                <span className="font-mono text-xs text-[var(--hud-state-ready)]">TRACKING</span>
               </div>
             )}
           </HudCard>
@@ -804,7 +839,7 @@ export function HudOverlayCanvas({
             className="px-3 py-2"
           >
             {isEditMode && (
-              <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider text-amber-300">
+              <div className="mb-1 flex items-center justify-between text-xs uppercase tracking-wider text-[var(--hud-state-caution)]">
                 <span className="flex items-center gap-1.5">
                   Next Buy {!isLiveMatch && <SampleBadge />}
                 </span>
@@ -816,18 +851,18 @@ export function HudOverlayCanvas({
                 <img
                   src={getItemIconUrl(buyCard.itemId, patchVersion)}
                   alt={buyCard.itemName}
-                  className="h-8 w-8 shrink-0 rounded-[4px] border border-white/15 bg-black/50"
+                  className="h-8 w-8 shrink-0 rounded-[4px] border border-[var(--hud-border-subtle)] bg-[var(--hud-plate-opaque)]"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate font-semibold text-white">{buyCard.itemName}</div>
-                  <div className="truncate text-[10px] text-slate-400">{buyCard.trinketName}</div>
+                  <div className="truncate font-semibold text-[var(--hud-text-1)]">{buyCard.itemName}</div>
+                  <div className="truncate text-xs text-[var(--hud-text-2)]">{buyCard.trinketName}</div>
                 </div>
                 <span
                   style={CONDENSED_NUMERAL_STYLE}
-                  className={`hud-numeral tabular-nums font-mono shrink-0 rounded px-2 py-0.5 text-[11px] font-extrabold ${
+                  className={`hud-numeral tabular-nums font-mono shrink-0 rounded px-2 py-0.5 text-xs font-extrabold ${
                     buyCard.affordableNow
-                      ? 'bg-[#009E73]/25 text-[#6ee7b7] ring-1 ring-[#009E73]/55'
-                      : 'bg-white/[0.08] text-[#fde68a]'
+                      ? 'bg-[var(--hud-badge-live-bg)] text-[var(--hud-state-ready)] ring-1 ring-[var(--hud-state-ready)]'
+                      : 'bg-[var(--hud-surface-pill)] text-[var(--hud-state-caution)]'
                   }`}
                 >
                   {buyCard.goldStatusText}
@@ -835,12 +870,14 @@ export function HudOverlayCanvas({
               </div>
             ) : (
               <div className="flex items-center justify-between gap-3">
-                <span className="font-semibold text-white">Kraken Slayer</span>
+                <span className="font-semibold text-[var(--hud-text-1)]">
+                  {isLiveMatch ? 'Awaiting build context' : 'Next Core Item'}
+                </span>
                 <span
                   style={CONDENSED_NUMERAL_STYLE}
-                  className="font-mono text-[11px] font-bold text-amber-200"
+                  className="font-mono text-xs font-bold text-[var(--hud-state-caution)]"
                 >
-                  −350g
+                  {isLiveMatch ? '—' : '−350g'}
                 </span>
               </div>
             )}
@@ -854,32 +891,32 @@ export function HudOverlayCanvas({
           {...framePropsFor('cs', 'CS per minute pace', 'hud-widget-cs', 'min-w-[175px]')}
         >
           <HudCard dimmed={!isEditMode && isLiveMatch && !model.isUrgent} className="px-3 py-1.5">
-            <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-slate-400">
+            <div className="flex items-center justify-between gap-2 text-xs uppercase tracking-wider text-[var(--hud-text-2)]">
               <span className="flex items-center gap-1.5">
                 CS / MIN VS {csCard?.targetLabel ?? 'TARGET'}
                 {isEditMode && !isLiveMatch && <SampleBadge />}
               </span>
-              {isEditMode && <GripVertical className="h-3.5 w-3.5 text-amber-300" />}
+              {isEditMode && <GripVertical className="h-3.5 w-3.5 text-[var(--hud-state-caution)]" />}
             </div>
             {csCard ? (
               <div className="mt-0.5 flex items-baseline justify-between gap-2.5">
                 <div
                   style={CONDENSED_NUMERAL_STYLE}
-                  className="hud-numeral tabular-nums font-mono text-base font-extrabold text-white"
+                  className="hud-numeral tabular-nums font-mono text-base font-extrabold text-[var(--hud-text-1)]"
                 >
                   {csCard.csPerMin.toFixed(1)}{' '}
-                  <span className="text-[11px] font-medium text-slate-400">
+                  <span className="text-xs font-medium text-[var(--hud-text-2)]">
                     / {csCard.targetCsPerMin.toFixed(1)}
                   </span>
                 </div>
                 <span
                   style={CONDENSED_NUMERAL_STYLE}
-                  className={`tabular-nums rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                  className={`tabular-nums rounded px-1.5 py-0.5 text-xs font-bold ${
                     csCard.status === 'ahead'
-                      ? 'bg-[#56B4E9]/20 text-[#93c5fd]'
+                      ? 'bg-[var(--hud-badge-ally-bg)] text-[var(--hud-state-ally)]'
                       : csCard.status === 'behind'
-                        ? 'bg-[#D55E00]/25 text-[#fdba74]'
-                        : 'bg-white/[0.10] text-slate-200'
+                        ? 'bg-[var(--hud-badge-enemy-bg)] text-[var(--hud-state-enemy)]'
+                        : 'bg-[var(--hud-surface-pill)] text-[var(--hud-text-1)]'
                   }`}
                 >
                   {csCard.deltaPerMin >= 0 ? `+${csCard.deltaPerMin.toFixed(1)}` : csCard.deltaPerMin.toFixed(1)} · {csCard.currentCs} CS
@@ -889,11 +926,11 @@ export function HudOverlayCanvas({
               <div className="mt-0.5 flex items-baseline justify-between gap-2">
                 <span
                   style={CONDENSED_NUMERAL_STYLE}
-                  className="hud-numeral tabular-nums font-mono text-base font-extrabold text-white"
+                  className="hud-numeral tabular-nums font-mono text-base font-extrabold text-[var(--hud-text-1)]"
                 >
                   7.4 / 7.2
                 </span>
-                <span className="text-[11px] font-bold text-[#93c5fd]">+0.2</span>
+                <span className="text-xs font-bold text-[var(--hud-state-ally)]">+0.2</span>
               </div>
             )}
           </HudCard>
@@ -911,11 +948,11 @@ export function HudOverlayCanvas({
           )}
         >
           <HudCard urgent={Boolean(skillCard && skillCard.unspentPoints > 0)} className="px-3 py-1.5">
-            <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-slate-400">
+            <div className="flex items-center justify-between gap-2 text-xs uppercase tracking-wider text-[var(--hud-text-2)]">
               <span className="flex items-center gap-1.5">
                 SKILL ORDER {isEditMode && !isLiveMatch && <SampleBadge />}
               </span>
-              {isEditMode && <GripVertical className="h-3.5 w-3.5 text-amber-300" />}
+              {isEditMode && <GripVertical className="h-3.5 w-3.5 text-[var(--hud-state-caution)]" />}
             </div>
             {skillCard ? (
               <div className="mt-0.5 flex items-center justify-between gap-2.5">
@@ -928,9 +965,9 @@ export function HudOverlayCanvas({
                         className={`flex h-6 w-6 items-center justify-center rounded text-xs font-extrabold ${
                           isNext
                             ? skillCard.unspentPoints > 0
-                              ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-200'
-                              : 'bg-sky-400/25 text-sky-200 ring-1 ring-sky-400/60'
-                            : 'bg-white/[0.06] text-slate-400'
+                              ? 'bg-[var(--hud-state-caution)] text-[var(--hud-on-badge-dark)] ring-2 ring-[var(--hud-state-caution)]'
+                              : 'bg-[var(--hud-badge-ally-bg)] text-[var(--hud-state-ally)] ring-1 ring-[var(--hud-state-ally)]'
+                            : 'bg-[var(--hud-surface-pill)] text-[var(--hud-text-2)]'
                         }`}
                       >
                         {k}
@@ -939,14 +976,14 @@ export function HudOverlayCanvas({
                   })}
                 </div>
                 <div className="text-right">
-                  <div className="text-[11px] font-bold text-amber-200">{skillCard.promptLabel}</div>
-                  <div className="text-[10px] text-slate-400">{skillCard.maxOrderLabel}</div>
+                  <div className="text-xs font-bold text-[var(--hud-state-caution)]">{skillCard.promptLabel}</div>
+                  <div className="text-xs text-[var(--hud-text-2)]">{skillCard.maxOrderLabel}</div>
                 </div>
               </div>
             ) : (
               <div className="mt-0.5 flex items-center justify-between gap-2">
-                <span className="font-bold text-amber-300">LEVEL Q NOW</span>
-                <span className="text-[10px] text-slate-400">R &gt; Q &gt; E &gt; W</span>
+                <span className="font-bold text-[var(--hud-state-caution)]">LEVEL Q NOW</span>
+                <span className="text-xs text-[var(--hud-text-2)]">R &gt; Q &gt; E &gt; W</span>
               </div>
             )}
           </HudCard>
@@ -965,14 +1002,14 @@ export function HudOverlayCanvas({
         >
           <HudCard dimmed={!isEditMode && isLiveMatch && !model.isUrgent} className="px-3 py-2">
             <div className="mb-1 flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-teal-300">
-                {gamePlanCard?.phaseTitle ?? 'Level-2 Plan'}
+              <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--hud-accent)]">
+                {gamePlanCard?.phaseTitle ?? 'Game Plan'}
                 {gamePlanCard?.phaseWindow ? ` · ${gamePlanCard.phaseWindow}` : ''}
                 {isEditMode && !isLiveMatch && <SampleBadge />}
               </span>
-              {isEditMode && <GripVertical className="h-3.5 w-3.5 text-amber-300" />}
+              {isEditMode && <GripVertical className="h-3.5 w-3.5 text-[var(--hud-state-caution)]" />}
               {!isEditMode && gamePlanCard?.smiteBadge && (
-                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">
+                <span className="rounded bg-[var(--hud-badge-live-bg)] px-1.5 py-0.5 text-xs font-bold text-[var(--hud-state-ready)]">
                   {gamePlanCard.smiteBadge}
                 </span>
               )}
@@ -980,23 +1017,30 @@ export function HudOverlayCanvas({
             {model.focusGoalTitle && (
               <div
                 data-testid="hud-focus-goal"
-                className="mb-1 flex items-center gap-1.5 rounded bg-teal-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-teal-200 ring-1 ring-teal-400/35"
+                className={`mb-1 flex items-center gap-1.5 rounded px-1.5 py-0.5 text-xs font-semibold ${
+                  model.focusGoalFaded
+                    ? 'bg-[var(--hud-surface-pill)] text-[var(--hud-text-2)]'
+                    : 'bg-[var(--hud-accent-soft)] text-[var(--hud-accent)] ring-1 ring-[var(--hud-accent)]'
+                }`}
               >
-                <span>Focus:</span>
+                <span>{model.focusGoalFaded ? 'Habit:' : 'Focus:'}</span>
                 <span className="truncate">{model.focusGoalTitle}</span>
               </div>
             )}
             {gamePlanCard ? (
-              <div className="space-y-1 text-[11px]">
-                <p className="leading-snug text-white/[0.92]">{gamePlanCard.planSummary}</p>
-                <div className="border-t border-white/[0.08] pt-1 text-[10px] text-amber-200">
+              <div className="space-y-1 text-xs">
+                <p className="leading-snug text-[var(--hud-text-1)]">{gamePlanCard.planSummary}</p>
+                <div className="border-t border-[var(--hud-border-subtle)] pt-1 text-xs text-[var(--hud-state-caution)]">
                   Spike: {gamePlanCard.powerSpikeLabel}
                 </div>
               </div>
             ) : (
-              <div className="space-y-1 text-[11px]">
-                <p className="text-white/[0.9]">Wave 1 + 3 melees on wave 2 for Lv2 window</p>
-                <div className="text-[10px] text-amber-200">Spike: 1-Item Kraken + Q Evolve</div>
+              <div className="space-y-1 text-xs">
+                <p className="text-[var(--hud-text-2)]">
+                  {isLiveMatch
+                    ? 'Awaiting draft or live telemetry for this match plan.'
+                    : 'Preview: Opening plan and item spikes appear here in game.'}
+                </p>
               </div>
             )}
           </HudCard>
@@ -1019,15 +1063,15 @@ export function HudOverlayCanvas({
             className="px-3 py-2"
           >
             <div className="flex items-start justify-between gap-2">
-              <div className="line-clamp-2 text-[11px] leading-snug text-white/[0.95]">
-                <span className="font-bold text-amber-200">
+              <div className="line-clamp-2 text-xs leading-snug text-[var(--hud-text-1)]">
+                <span className="font-bold text-[var(--hud-state-caution)]">
                   {cueCard?.title ?? 'Dragon Window (45s)'}
                 </span>
                 {cueCard?.detail ? ` — ${cueCard.detail}` : ' — River vision & wave priority window.'}
               </div>
               <span className="flex items-center gap-1">
                 {isEditMode && !isLiveMatch && <SampleBadge />}
-                {isEditMode && <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />}
+                {isEditMode && <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--hud-state-caution)]" />}
               </span>
             </div>
           </HudCard>

@@ -251,11 +251,12 @@ pub struct RecorderManager {
 }
 
 impl RecorderManager {
-    pub fn start_recording(
+    pub fn start_recording_with_cache(
         &self,
         recordings_dir: &Path,
         preset: &str,
         lol_install_path: &str,
+        cached_hw: Option<&HardwareEncoderStatus>,
     ) -> AppResult<StartedRecordingMeta> {
         if self
             .starting
@@ -286,8 +287,11 @@ impl RecorderManager {
             }
         }
 
-        // Perform slow Media Foundation probe + WGC setup OUTSIDE self.inner mutex
-        let probe = probe_hardware_encoder(lol_install_path);
+        // Reuse validated hardware encoder probe when cached, avoiding blocking MF startup path.
+        let probe = match cached_hw {
+            Some(hw) if hw.hardware_available => hw.clone(),
+            _ => probe_hardware_encoder(lol_install_path),
+        };
         if !probe.hardware_available {
             if let Ok(mut err_guard) = self.last_error.lock() {
                 *err_guard = Some(probe.message.clone());
@@ -485,7 +489,7 @@ fn spawn_wgc_capture_thread(output_path: &Path, preset: &str) -> AppResult<Spawn
     use windows_capture::window::Window;
 
     let windows = Window::enumerate()
-        .map_err(|e| AppError::Storage(format!("Failed to enumerate windows for capture: {e}")))?;
+        .map_err(|e| AppError::Recorder(format!("Failed to enumerate windows for capture: {e}")))?;
 
     // Strict match on the League game client HWND + process verification (never LeagueClient or browser tabs)
     let mut target_window: Option<Window> = None;
@@ -513,11 +517,11 @@ fn spawn_wgc_capture_thread(output_path: &Path, preset: &str) -> AppResult<Spawn
     let window = target_window.ok_or_else(|| {
         let msg =
             "League of Legends (TM) Client window not found (desktop windows are never recorded).";
-        AppError::Storage(msg.to_string())
+        AppError::Recorder(msg.to_string())
     })?;
     let rect = window
         .rect()
-        .map_err(|e| AppError::Storage(format!("Unable to read game window bounds: {e}")))?;
+        .map_err(|e| AppError::Recorder(format!("Unable to read game window bounds: {e}")))?;
     let raw_w = (rect.right - rect.left).max(0) as u32;
     let raw_h = (rect.bottom - rect.top).max(0) as u32;
     let (width, height, fps, bitrate) = resolve_preset_spec(preset, raw_w, raw_h);
@@ -667,7 +671,7 @@ fn spawn_wgc_capture_thread(output_path: &Path, preset: &str) -> AppResult<Spawn
 
     let control = LeagueWgcHandler::start_free_threaded(settings).map_err(|err| {
         is_alive.store(false, Ordering::SeqCst);
-        AppError::Storage(format!("Unable to start Windows Graphics Capture: {err}"))
+        AppError::Recorder(format!("Unable to start Windows Graphics Capture: {err}"))
     })?;
 
     let alive_after_stop = is_alive.clone();

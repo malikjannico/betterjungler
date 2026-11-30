@@ -5,20 +5,15 @@ import type {
   PointerEvent as ReactPointerEvent,
   ReactNode,
 } from 'react';
-import type { HudWidgetId } from '../../types/coaching';
+import type { HudSafeZone, HudWidgetId } from '../../types/coaching';
 
-export interface HudSafeZoneRect {
-  xPct: number;
-  yPct: number;
-  wPct: number;
-  hPct: number;
-}
+export type HudSafeZoneRect = Omit<HudSafeZone, 'id' | 'label'>;
 
-const LOL_SAFE_ZONES: ReadonlyArray<{ id: string; rect: HudSafeZoneRect }> = [
-  { id: 'minimap', rect: { xPct: 84, yPct: 78, wPct: 16, hPct: 22 } },
-  { id: 'ability-bar', rect: { xPct: 32, yPct: 86, wPct: 36, hPct: 14 } },
-  { id: 'scoreboard', rect: { xPct: 82, yPct: 0, wPct: 18, hPct: 6 } },
-  { id: 'chat', rect: { xPct: 0, yPct: 72, wPct: 20, hPct: 22 } },
+const DEFAULT_LOL_SAFE_ZONES: ReadonlyArray<HudSafeZone> = [
+  { id: 'minimap', label: 'LoL Minimap Safe Zone', xPct: 85, yPct: 75, wPct: 15, hPct: 25 },
+  { id: 'ability-bar', label: 'LoL Ability & Item Bar Safe Zone', xPct: 31, yPct: 86, wPct: 38, hPct: 14 },
+  { id: 'scoreboard', label: 'LoL Scoreboard / FPS Safe Zone', xPct: 78, yPct: 0, wPct: 22, hPct: 6 },
+  { id: 'chat', label: 'LoL Chat Safe Zone', xPct: 0, yPct: 70, wPct: 22, hPct: 24 },
 ];
 
 export function detectSafeZoneCollision(
@@ -27,12 +22,17 @@ export function detectSafeZoneCollision(
   widthPx: number,
   heightPx: number,
   viewportW: number,
-  viewportH: number
+  viewportH: number,
+  customSafeZones?: HudSafeZone[]
 ): boolean {
   const wPct = Math.max(4, (widthPx / Math.max(640, viewportW)) * 100);
   const hPct = Math.max(4, (heightPx / Math.max(360, viewportH)) * 100);
   const r1 = { left: xPct, right: xPct + wPct, top: yPct, bottom: yPct + hPct };
-  return LOL_SAFE_ZONES.some(({ rect }) => {
+  const zones =
+    customSafeZones && customSafeZones.length > 0
+      ? [...DEFAULT_LOL_SAFE_ZONES, ...customSafeZones]
+      : DEFAULT_LOL_SAFE_ZONES;
+  return zones.some((rect) => {
     const r2 = {
       left: rect.xPct,
       right: rect.xPct + rect.wPct,
@@ -143,8 +143,8 @@ export function HudWidgetFrame({
       className={`fixed z-20 ${
         isEditMode
           ? collidesSafeZone
-            ? 'pointer-events-auto cursor-grab active:cursor-grabbing ring-2 ring-[var(--hud-state-danger,#f87171)] shadow-[0_0_24px_rgba(248,113,113,0.28)] focus:outline-none focus:ring-2 focus:ring-white'
-            : 'pointer-events-auto cursor-grab active:cursor-grabbing ring-1 ring-[var(--hud-state-caution,#fbbf24)]/80 shadow-[0_0_24px_rgba(251,191,36,0.22)] focus:outline-none focus:ring-2 focus:ring-[var(--hud-state-caution,#fbbf24)]'
+            ? 'pointer-events-auto cursor-grab active:cursor-grabbing ring-2 ring-[var(--hud-state-danger)] shadow-[0_0_24px_var(--hud-glow-danger)] focus:outline-none focus:ring-2 focus:ring-[var(--hud-text-1)]'
+            : 'pointer-events-auto cursor-grab active:cursor-grabbing ring-1 ring-[var(--hud-state-caution)] shadow-[0_0_24px_var(--hud-glow-caution)] focus:outline-none focus:ring-2 focus:ring-[var(--hud-state-caution)]'
           : 'pointer-events-none'
       } ${className}`}
     >
@@ -152,7 +152,7 @@ export function HudWidgetFrame({
       {isEditMode && collidesSafeZone && (
         <div
           role="status"
-          className="mt-1 inline-flex items-center rounded bg-[var(--hud-state-danger,#f87171)]/90 px-1.5 py-0.5 text-[10px] font-bold text-slate-950"
+          className="mt-1 inline-flex items-center rounded bg-[var(--hud-state-danger)] px-1.5 py-0.5 text-xs font-bold text-[var(--hud-on-badge-dark)]"
         >
           Overlaps League UI zone
         </div>

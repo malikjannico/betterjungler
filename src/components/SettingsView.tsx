@@ -214,6 +214,7 @@ interface SettingsViewProps {
   onStageUpdate: () => Promise<void>;
   onInstallPatchPack?: (envelopeJson: string) => Promise<void>;
   onCheckRemotePatchPack?: () => Promise<RemotePatchPackSyncResult | null>;
+  onResetAllLocalData?: () => void;
 }
 
 export function SettingsView({
@@ -242,6 +243,7 @@ export function SettingsView({
   onStageUpdate,
   onInstallPatchPack,
   onCheckRemotePatchPack,
+  onResetAllLocalData,
 }: SettingsViewProps) {
   // null → stacked Category List (default); id → dedicated subpage.
   const [activeSection, setActiveSection] = useState<SettingsSectionId | null>(() =>
@@ -906,6 +908,7 @@ export function SettingsView({
           onProfileLoaded={onProfileLoaded}
           onPatchSynced={onPatchSynced}
           onApiKeyHealthChanged={onApiKeyHealthChanged}
+          onResetAllLocalData={onResetAllLocalData}
         />
       )}
 

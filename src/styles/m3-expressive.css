@@ -77,14 +77,19 @@
     font-weight: 500;
     letter-spacing: 0.5px;
   }
+  .m3-body-l {
+    font-family: var(--md-ref-typeface-plain);
+    font-size: calc(16px * var(--bj-text-scale, 1));
+    line-height: 24px;
+  }
   .m3-body-m {
     font-family: var(--md-ref-typeface-plain);
-    font-size: 14px;
+    font-size: calc(14px * var(--bj-text-scale, 1));
     line-height: 20px;
   }
   .m3-body-s {
     font-family: var(--md-ref-typeface-plain);
-    font-size: 12px;
+    font-size: calc(12px * var(--bj-text-scale, 1));
     line-height: 16px;
     letter-spacing: 0.2px;
   }
@@ -972,6 +977,13 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
   .m3-state::before,
   .m3-spring,
   .m3-card--interactive,

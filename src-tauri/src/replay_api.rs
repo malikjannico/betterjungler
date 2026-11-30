@@ -16,7 +16,7 @@ pub fn validate_lol_install_path(raw: &str) -> AppResult<PathBuf> {
             "League install path cannot be empty.".to_string(),
         ));
     }
-    if trimmed.starts_with(r"\\") {
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
         return Err(AppError::SecurityPolicy(
             "League install path cannot be a network UNC share.".to_string(),
         ));
@@ -30,6 +30,15 @@ pub fn validate_lol_install_path(raw: &str) -> AppResult<PathBuf> {
     }
     let canon = std::fs::canonicalize(&root)
         .map_err(|e| AppError::ReplayApi(format!("Invalid League install directory: {e}")))?;
+    let canon_str = canon.to_string_lossy();
+    if canon_str.starts_with(r"\\?\UNC\")
+        || canon_str.starts_with(r"\\?\unc\")
+        || canon_str.starts_with("//")
+    {
+        return Err(AppError::SecurityPolicy(
+            "League install path cannot resolve to a network UNC share.".to_string(),
+        ));
+    }
     let has_client = canon.join("LeagueClient.exe").is_file();
     let has_game = canon.join("Game").join("League of Legends.exe").is_file();
     if !has_client && !has_game {
@@ -570,6 +579,9 @@ mod tests {
             strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\League")),
             r"\\server\share\League"
         );
+        assert!(validate_lol_install_path(r"\\server\share\League").is_err());
+        assert!(validate_lol_install_path("//server/share/League").is_err());
+        assert!(validate_lol_install_path("").is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

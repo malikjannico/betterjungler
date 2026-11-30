@@ -7,6 +7,7 @@ import {
 } from '../data/jungleKnowledgePack';
 import {
   analyzeTeamComposition,
+  computePersonalBanSuggestions,
   computePersonalChampStats,
   inferEnemyJunglerId,
   recommendJunglePicks,
@@ -293,5 +294,45 @@ describe('champSelectEngine', () => {
     );
     expect(scored.reasons.some((r) => r.includes('Strong combo synergy with Jinx'))).toBe(true);
     expect(scored.reasons).toContain('Durable armor-scaling frontline vs AD-heavy enemies');
+  });
+
+  it('computes personal ban suggestions strictly from >=3 local matches below 50% WR', () => {
+    const baseMatch = {
+      matchId: 'EUW1_1',
+      playedAt: '2026-11-30T10:00:00Z',
+      durationSeconds: 1800,
+      patch: '16.23.1',
+      queueId: 420,
+      role: 'JUNGLE',
+      win: false,
+      mapSide: 'blue' as const,
+      playerParticipantId: 2,
+      championId: 234,
+      championName: 'Viego',
+      enemyJunglerChampionId: 64,
+      enemyJunglerName: 'LeeSin',
+      kills: 2,
+      deaths: 5,
+      assists: 4,
+      cs: 160,
+      visionScore: 18,
+      controlWardsBought: 2,
+      teamKills: 14,
+      teamObjectives: 2,
+      enemyObjectives: 4,
+      items: [],
+      frames: [],
+      events: [],
+    };
+    const matches = [
+      baseMatch,
+      { ...baseMatch, matchId: 'EUW1_2' },
+      { ...baseMatch, matchId: 'EUW1_3' },
+      { ...baseMatch, matchId: 'EUW1_4', enemyJunglerChampionId: 121, enemyJunglerName: 'Khazix', win: true },
+    ];
+    const bans = computePersonalBanSuggestions(matches, 'jungle');
+    expect(bans).toHaveLength(1);
+    expect(bans[0]!.championId).toBe(64);
+    expect(bans[0]!.winRatePct).toBe(0);
   });
 });

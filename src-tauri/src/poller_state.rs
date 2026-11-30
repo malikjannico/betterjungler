@@ -121,6 +121,19 @@ impl PollerStateMachine {
                 }
             }
             LiveClientPollResult::Loading => {
+                if prev_phase == "in_game"
+                    && next_misses < 3
+                    && !is_terminal_post_game_flow(gameflow_phase)
+                {
+                    return PollerPhaseTransition {
+                        phase: "in_game".to_string(),
+                        live_client_connected: false,
+                        clear_live_game: false,
+                        miss_streak_reset: false,
+                        clear_champ_select: false,
+                        recording_action: PollerRecordingAction::None,
+                    };
+                }
                 self.post_game_latch_ticks = 0;
                 self.rec_attempted_for_match = false;
                 PollerPhaseTransition {
@@ -227,5 +240,20 @@ mod tests {
         assert_eq!(tr_terminal.phase, "post_game");
         assert!(tr_terminal.clear_live_game);
         assert_eq!(sm.post_game_latch_ticks, 10);
+
+        sm.rec_attempted_for_match = true;
+        let tr_loading_glitch = sm.evaluate_transition(
+            "in_game",
+            true,
+            "InProgress",
+            None,
+            &LiveClientPollResult::Loading,
+            1,
+            false,
+            false,
+        );
+        assert_eq!(tr_loading_glitch.phase, "in_game");
+        assert!(!tr_loading_glitch.clear_live_game);
+        assert!(sm.rec_attempted_for_match);
     }
 }

@@ -25,8 +25,11 @@ pub async fn save_ai_api_key(
             Some(target_provider.as_str())
         };
         storage::save_ai_api_key_for_provider(target_opt, &api_key)?;
-        if let Ok(conn) = s.db.lock() {
-            if let Ok(loaded) = storage::load_settings(&conn) {
+        s.keyring_flags.refresh_from_keyring();
+        if let Ok(conn) = s.db_read.lock() {
+            if let Ok(loaded) =
+                storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))
+            {
                 s.update_settings_cache(&loaded);
             }
         }
@@ -40,6 +43,7 @@ pub async fn generate_ai_debrief(
     state: State<'_, Arc<SharedState>>,
     context: String,
 ) -> AppResult<String> {
+    let sanitized_context = ai_coach::sanitize_ai_context_json(&context)?;
     let shared = state.inner().clone();
     let (config, api_key) = run_blocking(&shared, |s| {
         let config = s.get_cached_settings().ai_coach;
@@ -47,7 +51,7 @@ pub async fn generate_ai_debrief(
         Ok((config, key))
     })
     .await?;
-    ai_coach::generate_ai_debrief(&state.ai_client, &config, api_key, &context).await
+    ai_coach::generate_ai_debrief(&state.ai_client, &config, api_key, &sanitized_context).await
 }
 
 #[tauri::command]

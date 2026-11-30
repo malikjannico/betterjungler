@@ -1,4 +1,4 @@
-# System Architecture — BetterJungler (`v2.5.0`)
+# System Architecture — BetterJungler (`v3.0.0`)
 
 ## 1. High-Level Two-Window Architecture
 
@@ -21,9 +21,9 @@ flowchart LR
         LCUMod["lcu.rs + live_client.rs (Loopback TLS Pinned + Solo/Duo & Flex Anonymizer)"]
         RiotMod["riot_api.rs + rate_limiter.rs + high_elo_sampler.rs"]
         PackMod["patch_pack.rs (Strict Ed25519 Verify + Anti-Rollback + Version Gate)"]
-        Store["storage.rs (SQLite v9 Writer + Read Pool + Windows Credential Manager)"]
+        Store["storage.rs (SQLite v10 Writer + Read Pool + Windows Credential Manager)"]
         Media["recorder.rs (GPU H.264 MFT) + replay_api.rs (.rofl Seek)"]
-        AiMod["ai_coach.rs (BYOK LLM + Bounded Stream + Numeric Fact Validator)"]
+        AiMod["ai_coach.rs (BYOK LLM + PII Stripper + Bounded Stream + Fact Validator)"]
         Overlay["overlay.rs + updater.rs (Dynamic Hotkeys, Bookmark Clips, Tray, Signed NSIS)"]
     end
 
@@ -86,23 +86,24 @@ Jungle and ADC engines share pure primitives (`formatClock`, `formatChampionName
 - **ADC Domain (`src/domain/adc/`)**: `src/data/adcKnowledgePack.ts` (22 Patch `16.23.1` ADCs + verified item/perk allowlists), `adcDraftEngine.ts` (Support Synergy & `Likely` 2v2 matchup), `adcGamePlanEngine.ts` (`0:30` Level-2 plan, `2:15–2:55` gank window, `14:00` plates, `5:00` Dragon, Bot → Mid swap), `adcLiveEngine.ts`, `adcBenchmarks.ts`, `adcKpis.ts`, `adcDetectors.ts`, and `adcPostGameEngine.ts`.
 - **AI Coach & Grounding (`ai_coach.rs`, `aiFactValidator.ts`, `aiResponseCache.ts`)**: Optional BYOK Gemini, OpenAI, or loopback Ollama integration with `429`/`402` diagnostics, curated presets, unit-scoped numeric & cross-role claim validation, and persistent cache keys.
 
-## 5. Local SQLite Schema (`PRAGMA user_version = 9`)
+## 5. Local SQLite Schema (`PRAGMA user_version = 10`)
 
-`storage.rs` manages schema migrations cleanly through `v9` with WAL mode and a separate read-only SQLite connection pool (`db_read`) alongside the serialized writer (`db`):
-- `settings`: JSON configuration (account/proxy, `primaryRole`/`secondaryRole`/`autoDetectRole`, overlay bounds, `bookmark_hotkey`, `audio_callouts_enabled`/`audio_callouts_mode`, `stop_loss_streak`/`max_session_minutes`, WGC recording prefs, AI Coach config).
+`storage.rs` manages schema migrations cleanly through `v10` with WAL mode, `PRAGMA optimize` on shutdown, and a separate read-only SQLite connection pool (`db_read`) alongside the serialized writer (`db`):
+- `settings`: JSON configuration (account/proxy, `primaryRole`/`secondaryRole`/`autoDetectRole`, `themeMode`/`colorblindMode`/`textScale`, `focusFadeStreak`, `audioCalloutsLiveCaptions`, `aiDisclosureAccepted`, overlay bounds, `bookmark_hotkey`, WGC recording prefs, AI Coach config).
 - `ddragon_cache` & `patch_pack_cache`: Hydrated champion/item catalogs and Ed25519-verified patch packs (`knowledge/<patch>.json` supporting `objective_timings`, `smite_thresholds`, `meta_tier_overrides`, and `role_benchmarks.bottom`).
 - `match_details_cache`, `matches_fact`, `match_metrics`: Normalized Match-V5 details & timelines including normalized `role` (`JUNGLE` / `BOTTOM` / `TOP` / `MIDDLE` / `UTILITY`), `allyPositions`, `jungleMinionsKilled`, `currentGold`, `lane_opponent_gold_diff_15`, `damage_share_pct`, `deaths_pre_14`, `turret_plates_taken`, and `level_2_time_sec`.
 - `mistake_hits` & `baselines`: Deterministic mistake hits (`JUNGLE` and `BOTTOM` queried independently via `load_personal_learning_summary_for_role`).
 - `climb_goals_v2`, `focus_checkins`, `matchup_notes`: Role-scoped Climb goals, 1-tap post-game focus adherence check-ins, and personal per-matchup notes.
+- `lesson_cards`, `readiness_checkins`, `puzzle_attempts`, `if_then_plans`: SQLite v10 coaching retention tables backing Leitner spaced-repetition lessons, pre-queue readiness guardrails, active-recall post-game puzzles, and If-Then implementation intentions (wiped alongside caches/secrets via `delete_all_local_data`).
 - `recordings`, `recording_clips`, & `recording_sync_points`: Fragmented MP4 paths under `$APPLOCALDATA/recordings` (plus legacy `$APPDATA/recordings`), byte sizes, pinned status, bookmark clips, and monotonic clock offsets.
 - `meta_snapshots`: Cached high-elo jungle Match-V5 meta samples.
 
 ## 6. Security Boundaries
 
-- **Credentials (`keyring` Windows Credential Manager)**: `riot_api_key`, `riot_proxy_token`, and per-provider `ai_api_key_*` secrets are stored strictly under service `"betterjungler"`, redacted in `Debug` output, and never persisted in plaintext SQLite or exposed in IPC responses/logs.
-- **Cloudflare Proxy Zero-Trust (`proxy/src/index.ts`)**: Enforces fail-closed `CF-Connecting-IP` checks, `GlobalRiotQuotaLimiter` Durable Object distributed rate limiting, revocable `Bearer bj1.*` install tokens (`PROXY_TOKEN_SECRET` / `REVOKED_TOKENS`), HMAC v2 canonical query + `X-App-Nonce` replay rejection, and strict path/query allowlists.
-- **Loopback TLS Pinning & Origin Guards**: Only `lcu.rs`, `live_client.rs`, and `replay_api.rs` accept Riot's bundled self-signed certificate (`src-tauri/certs/riotgames.pem`), asserting `host == 127.0.0.1` (`loopback_only`). External Riot proxy URLs enforce HTTPS non-private origins (`validate_proxy_url` rejects localhost/RFC1918/link-local), and `ai_coach.rs` restricts Ollama endpoints to loopback ports `11434..=11440` with bounded streaming caps.
-- **Ed25519 Signed Artifacts**: Hot-swapped patch packs (`patch_pack.rs`) verify strict length-prefixed canonical bytes, `is_app_version_compatible`, and UTC anti-rollback checks; Tauri v2 updates (`updater.rs`) verify installer signatures against the pinned public key while gating installs outside active gameplay.
-- **Scoped Asset Protocol & Least-Privilege Capabilities**: `tauri.conf.json` restricts media streaming strictly to `$APPLOCALDATA/recordings/**` and `$APPDATA/recordings/**`, and `capabilities/default.json` prohibits broad wildcard grants (`global-shortcut:default` removed).
+- **Credentials (`keyring` Windows Credential Manager)**: `riot_api_key`, `riot_proxy_token`, and per-provider `ai_api_key_*` secrets are stored strictly under service `"betterjungler"`, redacted in `Debug` output, cached by flag metadata (`CachedKeyringFlags`), and never persisted in plaintext SQLite or exposed in IPC responses/logs.
+- **Cloudflare Proxy Zero-Trust (`proxy/src/index.ts`)**: Fail-closed authentication when secrets are unset (`ALLOW_UNAUTHENTICATED_DEV === 'true'` opt-in only), fail-closed `CF-Connecting-IP` checks, per-region Durable Object quota sharding (`riot-quota:${routingHost}`), revocable `Bearer bj1.*` install tokens (30-day default TTL via `issueInstallToken`, `PROXY_TOKEN_SECRET`, `REVOKED_TOKENS`), HMAC v2 canonical query + clock-skew guard + pre-cache global `X-App-Nonce` replay rejection, and strict path/query allowlists.
+- **Loopback TLS Pinning, Path & Origin Guards**: Only `lcu.rs`, `live_client.rs`, and `replay_api.rs` accept Riot's bundled self-signed certificate (`src-tauri/certs/riotgames.pem`), asserting `host == 127.0.0.1` (`loopback_only`) and rejecting UNC/network paths in `replay_api.rs`. External Riot proxy URLs enforce HTTPS non-private origins (`validate_proxy_url` rejects localhost/RFC1918/CGNAT `100.64.0.0/10`/IPv4-mapped IPv6/link-local), and `ai_coach.rs` restricts Ollama endpoints to loopback ports `11434..=11440` with PII stripping and 8 KB streaming error caps.
+- **Ed25519 Signed Artifacts**: Hot-swapped patch packs (`patch_pack.rs`) verify strict length-prefixed canonical bytes, rotated-key size bounds, `minAppVersion` / `is_app_version_compatible`, and UTC anti-rollback checks; Tauri v2 updates (`updater.rs`) verify installer signatures against the pinned public key while gating installs outside active gameplay.
+- **Scoped Asset Protocol & Least-Privilege Capabilities**: `tauri.conf.json` enables `freezePrototype: true` and restricts media streaming strictly to `$APPLOCALDATA/recordings/**` and `$APPDATA/recordings/**`; `capabilities/default.json` prohibits broad wildcard grants (`global-shortcut:default` removed).
 
 See also: [ADR 0001](adr/0001-tauri-v2-desktop-overlay.md), [ADR 0002](adr/0002-deterministic-engine-and-hybrid-meta.md), [ADR 0003](adr/0003-signed-patch-packs-and-grounded-ai.md), [ADR 0004](adr/0004-two-window-m3-expressive-and-multi-role-core.md).

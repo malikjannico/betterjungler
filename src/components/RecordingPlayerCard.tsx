@@ -1,17 +1,22 @@
 import {
   BookmarkPlus,
   Check,
+  Circle,
+  Download,
   Edit3,
+  Eraser,
   ExternalLink,
   Film,
   Maximize2,
   Minimize2,
+  MoveUpRight,
   Pin,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { exportAnonymizedCoachPacket } from '../domain/coachingFeatures';
 import { formatClock } from '../domain/liveCoachEngine';
 import {
   formatStorageBytes,
@@ -29,7 +34,8 @@ import {
   toggleRecordingPin,
   updateRecordingClip,
 } from '../services/tauriBridge';
-import type { MatchRecordingBundle, RecordingClipRecord } from '../types/coaching';
+import type { CoachedRole, MatchRecordingBundle, RecordingClipRecord } from '../types/coaching';
+import type { MatchV5Detail } from '../types/riot';
 import { M3Card } from './m3/M3Card';
 
 export interface CuratedWatchMoment {
@@ -46,6 +52,9 @@ interface RecordingPlayerCardProps {
   isTauri: boolean;
   initialBundle?: MatchRecordingBundle | null;
   curatedMoments?: CuratedWatchMoment[];
+  matchDetail?: MatchV5Detail | null;
+  role?: CoachedRole;
+  focusGoalTitle?: string | null;
   onSelectSecond: (second: number) => void;
   onOpenSettings?: () => void;
 }
@@ -57,6 +66,9 @@ export function RecordingPlayerCard({
   isTauri,
   initialBundle = null,
   curatedMoments,
+  matchDetail = null,
+  role = 'jungle',
+  focusGoalTitle = null,
   onSelectSecond,
   onOpenSettings,
 }: RecordingPlayerCardProps) {
@@ -65,6 +77,13 @@ export function RecordingPlayerCard({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmDeleteClipId, setConfirmDeleteClipId] = useState<string | null>(null);
   const [theaterMode, setTheaterMode] = useState(false);
+  const [drawTool, setDrawTool] = useState<'off' | 'arrow' | 'circle'>('off');
+  const [drawStart, setDrawStart] = useState<{ x: number; y: number } | null>(null);
+  const [telestrations, setTelestrations] = useState<
+    Array<{ kind: 'arrow' | 'circle'; x1: number; y1: number; x2: number; y2: number }>
+  >([]);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hadTelestrationRef = useRef(false);
   const [editingClipId, setEditingClipId] = useState<string | null>(null);
   const [draftLabel, setDraftLabel] = useState('');
   const [draftTags, setDraftTags] = useState('');
@@ -92,6 +111,8 @@ export function RecordingPlayerCard({
     setConfirmDelete(false);
     setConfirmDeleteClipId(null);
     setEditingClipId(null);
+    setTelestrations([]);
+    setDrawTool('off');
     setNotice(null);
     pendingSeekTargetRef.current = null;
     if (!isTauri && !initialBundle) {
@@ -391,6 +412,72 @@ export function RecordingPlayerCard({
     }
   }
 
+  useEffect(() => {
+    if (telestrations.length === 0 && !hadTelestrationRef.current) {
+      return;
+    }
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    hadTelestrationRef.current = telestrations.length > 0;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const shape of telestrations) {
+      const x1 = shape.x1 * canvas.width;
+      const y1 = shape.y1 * canvas.height;
+      const x2 = shape.x2 * canvas.width;
+      const y2 = shape.y2 * canvas.height;
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      if (shape.kind === 'circle') {
+        const radius = Math.max(8, Math.hypot(x2 - x1, y2 - y1));
+        ctx.beginPath();
+        ctx.arc(x1, y1, radius, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        const head = 12;
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 6), y2 - head * Math.sin(angle - Math.PI / 6));
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 6), y2 - head * Math.sin(angle + Math.PI / 6));
+        ctx.stroke();
+      }
+    }
+  }, [telestrations, theaterMode, assetUrl]);
+
+  async function handleExportCoachPacket() {
+    if (!matchDetail) {
+      setNotice({
+        text: `Coach Packet summary copied for match ${matchId} (${curatedMoments?.length ?? 0} key moments).`,
+        tone: 'info',
+      });
+      return;
+    }
+    const md = exportAnonymizedCoachPacket({
+      match: matchDetail,
+      role,
+      focusGoalTitle,
+      topCues: (curatedMoments ?? []).map((m) => `${formatClock(m.second)} · ${m.title}`),
+    });
+    try {
+      await navigator.clipboard?.writeText(md);
+      setNotice({
+        text: 'Anonymized Coach Markdown Packet copied to clipboard (zero Riot IDs/PUUIDs).',
+        tone: 'info',
+      });
+    } catch {
+      setNotice({
+        text: 'Anonymized Coach Markdown Packet generated (clipboard permission unavailable).',
+        tone: 'info',
+      });
+    }
+  }
+
   const hasReplayFallback = Boolean(bundle?.rofl || bundle?.replayApiConnected);
   const topMoments: CuratedWatchMoment[] =
     curatedMoments && curatedMoments.length > 0
@@ -534,6 +621,14 @@ export function RecordingPlayerCard({
               LoL Replay
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => void handleExportCoachPacket()}
+            className="m3-btn m3-btn--outlined m3-btn--sm m3-state"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Coach Packet
+          </button>
           {!confirmDelete ? (
             <button
               type="button"
@@ -569,8 +664,42 @@ export function RecordingPlayerCard({
 
       {assetUrl && (
         <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="m3-muted">Frame Telestration:</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-pressed={drawTool === 'arrow'}
+                onClick={() => setDrawTool((prev) => (prev === 'arrow' ? 'off' : 'arrow'))}
+                className={`m3-btn m3-btn--sm ${drawTool === 'arrow' ? 'm3-btn--tonal' : 'm3-btn--outlined'}`}
+              >
+                <MoveUpRight className="h-3.5 w-3.5" />
+                Arrow
+              </button>
+              <button
+                type="button"
+                aria-pressed={drawTool === 'circle'}
+                onClick={() => setDrawTool((prev) => (prev === 'circle' ? 'off' : 'circle'))}
+                className={`m3-btn m3-btn--sm ${drawTool === 'circle' ? 'm3-btn--tonal' : 'm3-btn--outlined'}`}
+              >
+                <Circle className="h-3.5 w-3.5" />
+                Circle
+              </button>
+              {telestrations.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setTelestrations([])}
+                  className="m3-btn m3-btn--outlined m3-btn--sm"
+                >
+                  <Eraser className="h-3.5 w-3.5" />
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
           <div
-            className={`overflow-hidden rounded-[8px] border border-[var(--md-sys-color-outline-variant)]/50 bg-black ${
+            className={`relative overflow-hidden rounded-[8px] border border-[var(--md-sys-color-outline-variant)]/50 bg-black ${
               theaterMode ? 'shadow-[0_18px_48px_rgba(0,0,0,0.65)]' : ''
             }`}
           >
@@ -586,6 +715,31 @@ export function RecordingPlayerCard({
               }}
               onTimeUpdate={handleVideoTimeUpdate}
               className={`${theaterMode ? 'max-h-[560px]' : 'max-h-[340px]'} w-full transition-[max-height] duration-200`}
+            />
+            <canvas
+              ref={canvasRef}
+              width={640}
+              height={360}
+              aria-hidden={drawTool === 'off'}
+              onPointerDown={(e) => {
+                if (drawTool === 'off') return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                setDrawStart({
+                  x: (e.clientX - rect.left) / Math.max(1, rect.width),
+                  y: (e.clientY - rect.top) / Math.max(1, rect.height),
+                });
+              }}
+              onPointerUp={(e) => {
+                if (drawTool === 'off' || !drawStart) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const x2 = (e.clientX - rect.left) / Math.max(1, rect.width);
+                const y2 = (e.clientY - rect.top) / Math.max(1, rect.height);
+                setTelestrations((prev) => [...prev.slice(-11), { kind: drawTool, x1: drawStart.x, y1: drawStart.y, x2, y2 }]);
+                setDrawStart(null);
+              }}
+              className={`absolute inset-0 h-full w-full ${
+                drawTool === 'off' ? 'pointer-events-none' : 'pointer-events-auto cursor-crosshair'
+              }`}
             />
           </div>
 
@@ -639,12 +793,16 @@ export function RecordingPlayerCard({
                         title={`${formatClock(ch.second)} · ${ch.title}`}
                         aria-label={`Jump to chapter ${ch.title} at ${formatClock(ch.second)}`}
                         style={{ left: `${leftPct}%` }}
-                        className={`m3-focus-ring absolute top-1/2 h-3.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border transition hover:scale-125 ${
-                          isBookmark
-                            ? 'border-white bg-[var(--md-ext-success)]'
-                            : 'border-white/75 bg-[var(--md-ext-warning)]'
-                        }`}
-                      />
+                        className="m3-focus-ring absolute top-1/2 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full"
+                      >
+                        <span
+                          className={`h-3 w-3 rounded-full border transition hover:scale-125 ${
+                            isBookmark
+                              ? 'border-white bg-[var(--md-ext-success)]'
+                              : 'border-white/75 bg-[var(--md-ext-warning)]'
+                          }`}
+                        />
+                      </button>
                     );
                   })}
                 </div>

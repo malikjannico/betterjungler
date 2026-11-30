@@ -204,6 +204,13 @@ export function GoldXpDiffChart({
           aria-label={`${metric === 'goldDiff' ? 'Gold' : 'XP'} difference timeline chart against ${opponentLabel}`}
           className="w-full rounded-[10px]"
         >
+          <title>
+            {metric === 'goldDiff' ? 'Gold' : 'XP'} Difference Timeline vs {opponentLabel}
+          </title>
+          <desc>
+            Minute-by-minute advantage curve across {series.points.length} frames; peak lead{' '}
+            {peakMetricLead}. Use Left and Right arrow keys on the chart container to scrub.
+          </desc>
           <defs>
             <clipPath id={clipPosId}>
               <rect x={0} y={0} width={width} height={zeroY} />

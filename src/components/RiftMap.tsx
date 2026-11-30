@@ -172,6 +172,12 @@ function RouteRiftMap({
             aria-label="Summoner's Rift Jungle Route and Ward Map"
             className="h-full w-full"
           >
+            <title>{route ? route.label : 'Summoner’s Rift Vision Targets'}</title>
+            <desc>
+              {route
+                ? `${steps.length} clear steps starting at ${steps[0]?.campName ?? 'opening camp'}.`
+                : `${wardSpots.length} ward placement targets.`}
+            </desc>
             <defs>
               <marker
                 id={arrowMarkerId}

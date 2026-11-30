@@ -46,29 +46,39 @@ import type { AdcDraftRecommendation, InferredEnemyBotLane } from '../domain/adc
 import {
   type PersonalChampRecord,
   analyzeTeamComposition,
+  computePersonalBanSuggestions,
   computePersonalBaselineWinRate,
   inferEnemyJunglerId,
   recommendJunglePicks,
   sanitizeChampSelectSession,
   scoreChampion,
 } from '../domain/champSelectEngine';
+import { suggestIfThenPlanFromMistake } from '../domain/coachingFeatures';
 import type { CoachedRole } from '../domain/roles/types';
 import type { RoleResolutionSource } from '../domain/sessionContext';
 import { resolveChampionSkillSpec } from '../domain/skillOrderEngine';
 import { getChampionIconUrl, getItemIconUrl } from '../services/ddragonService';
-import { applyRunesAndSpells, listMatchupNotes } from '../services/tauriBridge';
+import {
+  applyRunesAndSpells,
+  deleteIfThenPlan,
+  listIfThenPlans,
+  listMatchupNotes,
+  upsertIfThenPlan,
+} from '../services/tauriBridge';
 import type {
   AdcKpiKey,
   ChampSelectRecommendation,
   ChampionTierOverride,
   ClimbGoal,
   HighEloMetaSnapshot,
+  IfThenPlanRecord,
   MatchupNoteRecord,
   RunePageSpec,
 } from '../types/coaching';
 import type {
   ChampSelectPlayerSlot,
   LcuChampSelectSession,
+  MatchV5Detail,
   SummonerProfileSummary,
 } from '../types/riot';
 import { M3Button, M3Card, M3Chip, M3ListItem, M3SegmentedButton, cx } from './m3';
@@ -79,6 +89,7 @@ interface ChampSelectViewProps {
   summonerProfile: SummonerProfileSummary | null;
   highEloMeta: HighEloMetaSnapshot | null;
   personalStats?: Record<number, PersonalChampRecord>;
+  recentMatches?: MatchV5Detail[];
   metaTierOverrides?: ChampionTierOverride[];
   focusGoal?: ClimbGoal | null;
   /** Coached role currently driving the draft tools. `'bottom'` = ADC mode. */
@@ -534,6 +545,7 @@ export function ChampSelectView({
   summonerProfile,
   highEloMeta,
   personalStats,
+  recentMatches,
   metaTierOverrides,
   focusGoal,
   activeRole,
@@ -552,6 +564,9 @@ export function ChampSelectView({
   const [showScoreBreakdown, setShowScoreBreakdown] = useState(false);
   const [draftFocusMode, setDraftFocusMode] = useState(false);
   const [matchupNotes, setMatchupNotes] = useState<MatchupNoteRecord[]>([]);
+  const [ifThenPlans, setIfThenPlans] = useState<IfThenPlanRecord[]>([]);
+  const [newIfTrigger, setNewIfTrigger] = useState('');
+  const [newIfAction, setNewIfAction] = useState('');
   const [applyState, setApplyState] = useState<{
     key: string;
     status: string | null;
@@ -565,10 +580,20 @@ export function ChampSelectView({
         if (active) setMatchupNotes(rows);
       })
       .catch(() => {});
+    void listIfThenPlans(role)
+      .then((rows) => {
+        if (active) setIfThenPlans(rows);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
   }, [role]);
+
+  const banSuggestions = useMemo(
+    () => computePersonalBanSuggestions(recentMatches ?? [], role),
+    [recentMatches, role]
+  );
 
   function matchedNotesFor(myChampName: string, opponentNames: string[] = []): MatchupNoteRecord[] {
     const myKey = myChampName.trim().toLowerCase();
@@ -1317,6 +1342,119 @@ export function ChampSelectView({
           enemyFooter={enemyFooter}
           bannedCount={bannedIds.filter((id) => id > 0).length}
         />
+
+        {(banSuggestions.length > 0 || ifThenPlans.length > 0 || !draftFocusMode) && (
+          <div className="grid gap-3 md:grid-cols-2">
+            <M3Card variant="module" className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="m3-title-s">Personal Ban Suggestions</span>
+                <M3Chip size="sm" tone="plain">Local history only</M3Chip>
+              </div>
+              {banSuggestions.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {banSuggestions.map((b) => (
+                    <M3Chip key={b.championId} size="sm" tone="warning" title={b.reason}>
+                      {b.championName} · {b.winRatePct}% ({b.games}G)
+                    </M3Chip>
+                  ))}
+                </div>
+              ) : (
+                <p className={cx('m3-body-s', MUTED)}>
+                  Sync 3+ matches vs an opponent below 50% WR to surface data-driven bans.
+                </p>
+              )}
+            </M3Card>
+
+            <M3Card variant="module" className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="m3-title-s">Active If-Then Intention</span>
+                <M3Button
+                  size="sm"
+                  variant="text"
+                  onClick={() => {
+                    const preset = suggestIfThenPlanFromMistake(undefined, role);
+                    setNewIfTrigger(preset.triggerText);
+                    setNewIfAction(preset.actionText);
+                  }}
+                >
+                  Suggest
+                </M3Button>
+              </div>
+              {ifThenPlans.length > 0 && (
+                <div className="space-y-1">
+                  {ifThenPlans.slice(0, 2).map((p) => (
+                    <div key={p.id} className="flex items-center justify-between gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void upsertIfThenPlan({ ...p, active: !p.active })
+                            .then((saved) =>
+                              setIfThenPlans((prev) => prev.map((x) => (x.id === saved.id ? saved : x)))
+                            )
+                            .catch(() => {});
+                        }}
+                        className={`text-left ${p.active ? 'font-semibold text-[var(--md-sys-color-primary)]' : MUTED}`}
+                      >
+                        IF {p.triggerText} -&gt; THEN {p.actionText}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Delete plan"
+                        onClick={() => {
+                          void deleteIfThenPlan(p.id)
+                            .then(() => setIfThenPlans((prev) => prev.filter((x) => x.id !== p.id)))
+                            .catch(() => {});
+                        }}
+                        className="text-xs opacity-60 hover:opacity-100"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="grid gap-1.5 sm:grid-cols-[1fr_1fr_auto]">
+                <input
+                  type="text"
+                  value={newIfTrigger}
+                  onChange={(e) => setNewIfTrigger(e.target.value)}
+                  placeholder="IF trigger..."
+                  aria-label="If condition"
+                  className="min-w-0 rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] px-2 py-1 text-xs"
+                />
+                <input
+                  type="text"
+                  value={newIfAction}
+                  onChange={(e) => setNewIfAction(e.target.value)}
+                  placeholder="THEN action..."
+                  aria-label="Then action"
+                  className="min-w-0 rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] px-2 py-1 text-xs"
+                />
+                <M3Button
+                  size="sm"
+                  variant="tonal"
+                  disabled={!newIfTrigger.trim() || !newIfAction.trim()}
+                  onClick={() => {
+                    void upsertIfThenPlan({
+                      role,
+                      triggerText: newIfTrigger,
+                      actionText: newIfAction,
+                      active: true,
+                    })
+                      .then((saved) => {
+                        setIfThenPlans((prev) => [saved, ...prev.filter((x) => x.id !== saved.id)]);
+                        setNewIfTrigger('');
+                        setNewIfAction('');
+                      })
+                      .catch(() => {});
+                  }}
+                >
+                  Save
+                </M3Button>
+              </div>
+            </M3Card>
+          </div>
+        )}
 
         {!draftFocusMode && (
           <ChampionPickerStrip

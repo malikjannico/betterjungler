@@ -603,25 +603,37 @@ pub fn load_active_patch_pack_with_keys_and_hwm(
     let mut status = load_active_patch_pack_with_key_and_hwm(pack_dir, first_key, hwm_issued_at)?;
     if status.source == "embedded_fallback" && trusted_keys.len() > 1 {
         let hot_path = pack_dir.join(ACTIVE_KNOWLEDGE_FILENAME);
-        if let Ok(raw) = fs::read_to_string(&hot_path) {
-            if let Ok((env, payload)) =
-                verify_and_decode_knowledge_pack_with_keys(&raw, trusted_keys)
-            {
-                let hwm_ok = hwm_issued_at
-                    .map(|hwm| ensure_not_older(&env.issued_at, hwm).is_ok())
-                    .unwrap_or(true);
-                if hwm_ok && ensure_not_older(&env.issued_at, &status.issued_at).is_ok() {
-                    let expiry_warning = ensure_not_expired(&payload);
-                    status = ActivePatchPackStatus {
-                        patch: env.patch,
-                        issued_at: env.issued_at,
-                        verified: true,
-                        meta_verified: status.meta_verified,
-                        source: "hot_swapped".to_string(),
-                        fallback_reason: expiry_warning,
-                        payload,
-                        meta_payload: status.meta_payload.clone(),
-                    };
+        let within_size_limit = fs::metadata(&hot_path)
+            .map(|m| m.len() <= MAX_PACK_BYTES as u64)
+            .unwrap_or(false);
+        if within_size_limit {
+            if let Ok(raw) = fs::read_to_string(&hot_path) {
+                if let Ok((env, payload)) =
+                    verify_and_decode_knowledge_pack_with_keys(&raw, trusted_keys)
+                {
+                    let version_ok = is_app_version_compatible(
+                        env!("CARGO_PKG_VERSION"),
+                        payload.min_app_version.as_deref(),
+                    );
+                    let hwm_ok = hwm_issued_at
+                        .map(|hwm| ensure_not_older(&env.issued_at, hwm).is_ok())
+                        .unwrap_or(true);
+                    if version_ok
+                        && hwm_ok
+                        && ensure_not_older(&env.issued_at, &status.issued_at).is_ok()
+                    {
+                        let expiry_warning = ensure_not_expired(&payload);
+                        status = ActivePatchPackStatus {
+                            patch: env.patch,
+                            issued_at: env.issued_at,
+                            verified: true,
+                            meta_verified: status.meta_verified,
+                            source: "hot_swapped".to_string(),
+                            fallback_reason: expiry_warning,
+                            payload,
+                            meta_payload: status.meta_payload.clone(),
+                        };
+                    }
                 }
             }
         }
@@ -1154,5 +1166,27 @@ mod tests {
         assert!(
             verify_and_decode_knowledge_pack_with_keys(&signed_by_untrusted, &trusted).is_err()
         );
+
+        let dir = std::env::temp_dir().join(format!(
+            "bj_pack_rotation_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create pack temp dir");
+        fs::write(dir.join(ACTIVE_KNOWLEDGE_FILENAME), &signed_by_new).expect("write rotated pack");
+        let loaded = load_active_patch_pack_with_keys_and_hwm(&dir, &trusted, None)
+            .expect("load rotated hot pack");
+        assert_eq!(loaded.source, "hot_swapped");
+        assert_eq!(loaded.patch, "16.25.1");
+
+        // Oversized hot file must be rejected even if readable
+        let huge = format!("{signed_by_new}{}", " ".repeat(MAX_PACK_BYTES));
+        fs::write(dir.join(ACTIVE_KNOWLEDGE_FILENAME), huge).expect("write oversized pack");
+        let fallback = load_active_patch_pack_with_keys_and_hwm(&dir, &trusted, None)
+            .expect("fallback on oversized pack");
+        assert_eq!(fallback.source, "embedded_fallback");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -138,6 +138,47 @@ export function ClimbTrendCharts({
     ? `${formatTitleDivision(summonerProfile.tier, summonerProfile.rank)} · ${summonerProfile.leaguePoints} LP`
     : lpSummary.currentLabel;
 
+  const rollingWinRatePct = useMemo(() => {
+    const decided = lpHistory.filter((pt) => typeof pt.win === 'boolean');
+    if (decided.length === 0) return null;
+    const recent = decided.slice(-10);
+    const wins = recent.filter((pt) => pt.win).length;
+    return Math.round((wins / recent.length) * 100);
+  }, [lpHistory]);
+
+  const hexBins = useMemo(() => {
+    // Bin map deaths into a perceptual 8x8 hex-staggered density grid across 0..1000 space
+    const cols = 8;
+    const cellW = 1000 / cols;
+    const buckets = new Map<string, { cx: number; cy: number; count: number; preObj: number }>();
+    for (const pt of heatmap.points) {
+      const col = Math.max(0, Math.min(cols - 1, Math.floor(pt.x / cellW)));
+      const row = Math.max(0, Math.min(cols - 1, Math.floor(pt.y / cellW)));
+      const key = `${col}:${row}`;
+      const staggerX = row % 2 === 1 ? cellW * 0.25 : 0;
+      const cx = col * cellW + cellW * 0.5 + staggerX;
+      const cy = row * cellW + cellW * 0.5;
+      const cur = buckets.get(key) ?? { cx, cy, count: 0, preObj: 0 };
+      cur.count += 1;
+      if (pt.isPreObjective) cur.preObj += 1;
+      buckets.set(key, cur);
+    }
+    const maxCount = Math.max(1, ...Array.from(buckets.values(), (b) => b.count));
+    return Array.from(buckets.values()).map((b) => {
+      const ratio = b.count / maxCount;
+      // Cividis perceptual colorblind-safe ramp: deep navy -> slate -> olive-gold -> bright yellow
+      const fill =
+        ratio >= 0.75
+          ? '#ffea46'
+          : ratio >= 0.5
+            ? '#a69d75'
+            : ratio >= 0.25
+              ? '#575c6d'
+              : '#1e385c';
+      return { ...b, fill, radius: cellW * 0.44 };
+    });
+  }, [heatmap.points]);
+
   const zoneEntries = useMemo(
     () =>
       (Object.entries(heatmap.zoneCounts) as Array<[string, number]>)
@@ -159,6 +200,15 @@ export function ClimbTrendCharts({
             <M3Chip size="sm" tone="plain" className="num">
               {lpHistory.length} {lpHistory.length === 1 ? 'game' : 'games'}
             </M3Chip>
+            {rollingWinRatePct !== null && (
+              <M3Chip
+                size="sm"
+                tone={rollingWinRatePct >= 52 ? 'success' : 'plain'}
+                className="num"
+              >
+                {rollingWinRatePct}% Recent WR
+              </M3Chip>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[12px]">
             <span
@@ -216,6 +266,11 @@ export function ClimbTrendCharts({
               aria-label={`LP Progression Chart across ${lpHistory.length} games`}
               className="block h-auto w-full"
             >
+              <title>Ranked LP Progression Chart</title>
+              <desc>
+                LP history across {lpHistory.length} recorded snapshots. Net change:{' '}
+                {lpSummary.netLpChange >= 0 ? `+${lpSummary.netLpChange}` : lpSummary.netLpChange} LP.
+              </desc>
               <defs>
                 <linearGradient id={lpGradId} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="var(--bj-ally)" stopOpacity="0.26" />
@@ -412,13 +467,18 @@ export function ClimbTrendCharts({
           ))}
         </div>
 
-        <div className="mx-auto aspect-square w-full max-w-[232px] overflow-hidden rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[#080b11] p-1">
+        <div className="mx-auto aspect-square w-full max-w-[340px] overflow-hidden rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[#080b11] p-1">
           <svg
             viewBox="0 0 1000 1000"
             role="img"
             aria-label="Multi-Game Death Heatmap"
             className="h-full w-full rounded-[12px]"
           >
+            <title>Multi-Game Death Heatmap (Cividis Density Grid)</title>
+            <desc>
+              {heatmap.totalDeaths} deaths across filtered matches; top danger zone:{' '}
+              {heatmap.topDangerZone ?? 'Balanced'}.
+            </desc>
             <defs>
               <radialGradient id={heatPreId}>
                 <stop offset="0%" stopColor="#ef4444" stopOpacity="0.88" />
@@ -431,6 +491,29 @@ export function ClimbTrendCharts({
             </defs>
 
             <OfficialRiftMapBase patchVersion={patchVersion} />
+
+            {hexBins.map((bin, idx) => {
+              const r = bin.radius;
+              const pts = Array.from({ length: 6 }, (_, i) => {
+                const angle = (Math.PI / 3) * i - Math.PI / 6;
+                return `${Math.round(bin.cx + r * Math.cos(angle))},${Math.round(
+                  bin.cy + r * Math.sin(angle)
+                )}`;
+              }).join(' ');
+              return (
+                <polygon
+                  key={`hex-${idx}`}
+                  points={pts}
+                  fill={bin.fill}
+                  fillOpacity={0.56}
+                  stroke={bin.preObj > 0 ? '#ffea46' : '#ffffff'}
+                  strokeOpacity={0.38}
+                  strokeWidth={2}
+                >
+                  <title>{`${bin.count} death(s) (${bin.preObj} pre-objective)`}</title>
+                </polygon>
+              );
+            })}
 
             {heatmap.points.map((pt) => (
               <g key={pt.id}>

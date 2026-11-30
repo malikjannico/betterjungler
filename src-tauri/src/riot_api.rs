@@ -204,17 +204,28 @@ fn is_disallowed_proxy_host(raw_host: &str) -> bool {
     {
         return true;
     }
+    fn is_disallowed_ipv4(v4: std::net::Ipv4Addr) -> bool {
+        let octets = v4.octets();
+        let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+        v4.is_private()
+            || v4.is_loopback()
+            || v4.is_link_local()
+            || v4.is_unspecified()
+            || v4.is_broadcast()
+            || v4.is_multicast()
+            || is_cgnat
+            || octets[0] == 0
+    }
+
     if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
         return match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_private()
-                    || v4.is_loopback()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-                    || v4.is_multicast()
-            }
+            std::net::IpAddr::V4(v4) => is_disallowed_ipv4(v4),
             std::net::IpAddr::V6(v6) => {
+                if v6.to_ipv4_mapped().is_some_and(is_disallowed_ipv4)
+                    || v6.to_ipv4().is_some_and(is_disallowed_ipv4)
+                {
+                    return true;
+                }
                 let seg0 = v6.segments()[0];
                 let is_ula = (seg0 & 0xfe00) == 0xfc00;
                 let is_link_local = (seg0 & 0xffc0) == 0xfe80;
@@ -600,10 +611,19 @@ pub async fn riot_get_json<T: for<'de> Deserialize<'de>>(
         for (k, v) in &auth_headers {
             req = req.header(*k, v);
         }
-        let res = req
-            .send()
-            .await
-            .map_err(|e| AppError::RiotApi(e.to_string()))?;
+        let res = match req.send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                if attempt + 1 < MAX_ATTEMPTS {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        200 * (attempt as u64 + 1),
+                    ))
+                    .await;
+                    continue;
+                }
+                return Err(AppError::RiotApi(e.to_string()));
+            }
+        };
 
         let status = res.status().as_u16();
         let headers = res.headers().clone();
@@ -637,6 +657,11 @@ pub async fn riot_get_json<T: for<'de> Deserialize<'de>>(
             let det = detail.as_deref();
             let classified = classify_probe_status(status, None, "Riot API", empty_ts, det);
             return Err(AppError::Unauthorized(classified.message));
+        }
+
+        if status >= 500 && attempt + 1 < MAX_ATTEMPTS {
+            tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt as u64 + 1))).await;
+            continue;
         }
 
         if !res.status().is_success() {
@@ -807,7 +832,7 @@ pub fn urlencoding_segment(input: &str) -> String {
         .trim()
         .bytes()
         .map(|b| {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'~') {
                 (b as char).to_string()
             } else {
                 format!("%{b:02X}")
@@ -866,10 +891,10 @@ pub async fn fetch_match_detail_and_timeline(
         "https://{regional}.api.riotgames.com/lol/match/v5/matches/{safe_match_id}/timeline"
     );
 
-    let match_json: Value =
-        riot_get_json(client, limiter, "match-v5-detail", &match_url, auth).await?;
-    let timeline_json: Value =
-        riot_get_json(client, limiter, "match-v5-timeline", &timeline_url, auth).await?;
+    let (match_json, timeline_json): (Value, Value) = tokio::try_join!(
+        riot_get_json(client, limiter, "match-v5-detail", &match_url, auth),
+        riot_get_json(client, limiter, "match-v5-timeline", &timeline_url, auth),
+    )?;
 
     normalize_match_v5_detail(safe_match_id, puuid, &match_json, &timeline_json)
 }
@@ -1329,7 +1354,11 @@ mod tests {
         assert!(validate_proxy_url("https://10.0.0.1").is_err());
         assert!(validate_proxy_url("https://192.168.1.5").is_err());
         assert!(validate_proxy_url("https://169.254.169.254").is_err());
+        assert!(validate_proxy_url("https://100.64.0.1").is_err());
+        assert!(validate_proxy_url("https://[::ffff:127.0.0.1]").is_err());
+        assert!(validate_proxy_url("https://[::ffff:169.254.169.254]").is_err());
         assert!(validate_proxy_url("https://router.local").is_err());
+        assert_eq!(urlencoding_segment("../foo.bar"), "%2E%2E%2Ffoo%2Ebar");
         assert!(validate_proxy_url("").is_err());
         assert!(!format!("{:?}", RiotAuth::ApiKey("RGAPI-secret".to_string())).contains("RGAPI"));
 

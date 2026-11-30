@@ -18,11 +18,31 @@ import {
 import { findAdcChampionById, resolveAdcItem } from '../data/adcKnowledgePack';
 import { getChampionIconUrl, getItemIconUrl } from '../services/ddragonService';
 import {
+  deleteLessonCard,
   inspectReplayConfig,
   isTauriEnvironment,
   listFocusCheckins,
+  listLessonCards,
+  listPuzzleAttempts,
+  listReadinessCheckins,
+  reviewLessonCard,
+  saveReadinessCheckin,
+  upsertLessonCard,
 } from '../services/tauriBridge';
-import type { FocusCheckinRecord, GameCfgReplayStatus } from '../types/coaching';
+import type {
+  FocusCheckinRecord,
+  GameCfgReplayStatus,
+  LessonCardRecord,
+  PuzzleAttemptRecord,
+  ReadinessCheckinRecord,
+} from '../types/coaching';
+import {
+  buildWeeklyReviewDigest,
+  countDueLessonCards,
+  detectBaselineDrift,
+  evaluateReadiness,
+  isLessonCardDue,
+} from '../domain/coachingFeatures';
 import { buildChampionPoolPlan } from '../domain/champPoolPlanner';
 import {
   ADC_KPI_KEYS,
@@ -274,12 +294,34 @@ export function ClimbLadderView({
   const [syncError, setSyncError] = useState<string | null>(null);
   const [replayConfig, setReplayConfig] = useState<GameCfgReplayStatus | null>(null);
   const [recentCheckins, setRecentCheckins] = useState<FocusCheckinRecord[]>([]);
+  const [lessonCards, setLessonCards] = useState<LessonCardRecord[]>([]);
+  const [readinessHistory, setReadinessHistory] = useState<ReadinessCheckinRecord[]>([]);
+  const [puzzleAttempts, setPuzzleAttempts] = useState<PuzzleAttemptRecord[]>([]);
+  const [selectedMood, setSelectedMood] = useState<'focused' | 'calm' | 'tired' | 'tilted'>('focused');
+  const [readinessNote, setReadinessNote] = useState('');
+  const [newLessonTitle, setNewLessonTitle] = useState('');
+  const [newLessonContent, setNewLessonContent] = useState('');
   const isTauri = isTauriEnvironment();
   useEffect(() => {
     let active = true;
     void listFocusCheckins(role, 20)
       .then((rows) => {
         if (active) setRecentCheckins(rows);
+      })
+      .catch(() => {});
+    void listLessonCards(undefined, 100)
+      .then((rows) => {
+        if (active) setLessonCards(rows);
+      })
+      .catch(() => {});
+    void listReadinessCheckins(15)
+      .then((rows) => {
+        if (active) setReadinessHistory(rows);
+      })
+      .catch(() => {});
+    void listPuzzleAttempts(undefined, 60)
+      .then((rows) => {
+        if (active) setPuzzleAttempts(rows);
       })
       .catch(() => {});
     return () => {
@@ -1203,6 +1245,225 @@ export function ClimbLadderView({
         targetDivision={targetDivision}
         summonerProfile={summonerProfile}
       />
+
+      {/* Readiness Check-In, Spaced-Repetition Lessons Deck & Weekly Review Digest */}
+      {(() => {
+        const readiness = evaluateReadiness(selectedMood, readinessHistory);
+        const roleLessons = lessonCards.filter((c) => !c.role || c.role === role);
+        const dueCount = countDueLessonCards(roleLessons);
+        const dueCard = roleLessons.find((c) => isLessonCardDue(c)) ?? roleLessons[0] ?? null;
+        const baselineDrifts = detectBaselineDrift(personalLearning);
+        const weeklyDigest = buildWeeklyReviewDigest(roleMatches, personalLearning, puzzleAttempts);
+
+        return (
+          <div className="grid gap-4 lg:grid-cols-3">
+            <M3Card variant="hero" as="section" aria-label="Pre-Session Readiness" className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">Readiness Check</h3>
+                <M3Chip
+                  size="sm"
+                  tone={readiness.tone === 'ok' ? 'success' : readiness.tone === 'warn' ? 'warning' : 'error'}
+                >
+                  {readiness.label}
+                </M3Chip>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(['focused', 'calm', 'tired', 'tilted'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    aria-pressed={selectedMood === m}
+                    onClick={() => setSelectedMood(m)}
+                    className={`m3-focus-ring rounded-full border px-2.5 py-1 text-xs font-semibold capitalize transition ${
+                      selectedMood === m
+                        ? 'border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                        : 'border-[var(--md-sys-color-outline-variant)] text-[var(--md-sys-color-on-surface-variant)]'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+              <p className="m3-body-s text-[var(--md-sys-color-on-surface-variant)]">
+                {readiness.recommendation}
+              </p>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={readinessNote}
+                  onChange={(e) => setReadinessNote(e.target.value)}
+                  placeholder="Optional pre-queue intention..."
+                  aria-label="Readiness note"
+                  className="min-w-0 flex-1 rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-xs text-[var(--md-sys-color-on-surface)]"
+                />
+                <M3Button
+                  size="sm"
+                  variant="tonal"
+                  onClick={() => {
+                    void saveReadinessCheckin(selectedMood, readinessNote)
+                      .then((saved) => {
+                        setReadinessHistory((prev) => [saved, ...prev].slice(0, 15));
+                        setReadinessNote('');
+                      })
+                      .catch(() => {});
+                  }}
+                >
+                  Log Check
+                </M3Button>
+              </div>
+              {baselineDrifts.length > 0 && (
+                <div className="rounded-[10px] border border-[var(--md-ext-warning)]/45 bg-[var(--md-ext-warning-container)]/35 px-2.5 py-1.5 text-xs text-[var(--md-sys-color-on-surface)]">
+                  <strong>Baseline Drift:</strong> {baselineDrifts[0]!.message}
+                </div>
+              )}
+            </M3Card>
+
+            <M3Card variant="hero" as="section" aria-label="Lessons Deck" className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">Lessons Deck</h3>
+                <M3Chip size="sm" tone={dueCount > 0 ? 'primary' : 'plain'} className="num">
+                  {dueCount} due · {roleLessons.length} total
+                </M3Chip>
+              </div>
+              {dueCard ? (
+                <div className="space-y-2 rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-low)] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="m3-title-s text-[var(--md-sys-color-on-surface)]">{dueCard.title}</span>
+                    <span className="text-xs text-[var(--md-sys-color-on-surface-variant)]">
+                      Box {dueCard.boxNum}/5
+                    </span>
+                  </div>
+                  <p className="m3-body-s text-[var(--md-sys-color-on-surface-variant)]">{dueCard.content}</p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <M3Button
+                      size="sm"
+                      variant="tonal"
+                      onClick={() => {
+                        void reviewLessonCard(dueCard.id, true)
+                          .then((updated) =>
+                            setLessonCards((prev) =>
+                              prev.map((c) => (c.id === updated.id ? updated : c))
+                            )
+                          )
+                          .catch(() => {});
+                      }}
+                    >
+                      Remembered
+                    </M3Button>
+                    <M3Button
+                      size="sm"
+                      variant="outlined"
+                      onClick={() => {
+                        void reviewLessonCard(dueCard.id, false)
+                          .then((updated) =>
+                            setLessonCards((prev) =>
+                              prev.map((c) => (c.id === updated.id ? updated : c))
+                            )
+                          )
+                          .catch(() => {});
+                      }}
+                    >
+                      Reset Box
+                    </M3Button>
+                    <M3Button
+                      size="sm"
+                      variant="text"
+                      onClick={() => {
+                        void deleteLessonCard(dueCard.id)
+                          .then(() =>
+                            setLessonCards((prev) => prev.filter((c) => c.id !== dueCard.id))
+                          )
+                          .catch(() => {});
+                      }}
+                    >
+                      Delete
+                    </M3Button>
+                  </div>
+                </div>
+              ) : (
+                <p className="m3-body-s text-[var(--md-sys-color-on-surface-variant)]">
+                  Promote mistakes from Post-Game Puzzles or add a spaced-repetition cue below.
+                </p>
+              )}
+              <div className="grid gap-1.5 sm:grid-cols-[1fr_1fr_auto]">
+                <input
+                  type="text"
+                  value={newLessonTitle}
+                  onChange={(e) => setNewLessonTitle(e.target.value)}
+                  placeholder="Lesson title..."
+                  aria-label="New lesson title"
+                  className="min-w-0 rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] px-2 py-1 text-xs"
+                />
+                <input
+                  type="text"
+                  value={newLessonContent}
+                  onChange={(e) => setNewLessonContent(e.target.value)}
+                  placeholder="Concrete trigger/fix..."
+                  aria-label="New lesson detail"
+                  className="min-w-0 rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] px-2 py-1 text-xs"
+                />
+                <M3Button
+                  size="sm"
+                  variant="outlined"
+                  disabled={!newLessonTitle.trim() || !newLessonContent.trim()}
+                  onClick={() => {
+                    void upsertLessonCard({
+                      role,
+                      title: newLessonTitle,
+                      content: newLessonContent,
+                      source: 'manual',
+                    })
+                      .then((saved) => {
+                        setLessonCards((prev) => [saved, ...prev.filter((c) => c.id !== saved.id)]);
+                        setNewLessonTitle('');
+                        setNewLessonContent('');
+                      })
+                      .catch(() => {});
+                  }}
+                >
+                  Add
+                </M3Button>
+              </div>
+            </M3Card>
+
+            <M3Card variant="hero" as="section" aria-label="Weekly Review Digest" className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">Weekly Digest</h3>
+                <M3Chip size="sm" tone="plain" className="num">
+                  {weeklyDigest.wins}W/{weeklyDigest.totalGames - weeklyDigest.wins}L · {weeklyDigest.winRatePct}%
+                </M3Chip>
+              </div>
+              <div className="space-y-1 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+                <div>
+                  Top focus pattern:{' '}
+                  <strong className="text-[var(--md-sys-color-on-surface)]">
+                    {weeklyDigest.topMistakeLabel}
+                  </strong>
+                </div>
+                <div>
+                  Avg CS pace: <strong className="num text-[var(--md-sys-color-on-surface)]">{weeklyDigest.avgCsPerMin}/min</strong>
+                  {weeklyDigest.puzzleAccuracyPct !== null && (
+                    <>
+                      {' '}· Puzzle accuracy:{' '}
+                      <strong className="num text-[var(--md-sys-color-primary)]">
+                        {weeklyDigest.puzzleAccuracyPct}%
+                      </strong>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="rounded-[12px] border border-[var(--md-sys-color-primary)]/35 bg-[var(--md-sys-color-primary-container)]/35 p-2.5">
+                <div className="text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
+                  Practice Tool Drill: {weeklyDigest.practiceDrillTitle}
+                </div>
+                <p className="m3-body-s mt-0.5 text-[var(--md-sys-color-on-surface-variant)]">
+                  {weeklyDigest.practiceDrillSummary}
+                </p>
+              </div>
+            </M3Card>
+          </div>
+        );
+      })()}
 
       {/* Benchmarks KPI Matrix */}
       <M3Card variant="hero" as="section" aria-label="KPI benchmark matrix" className="space-y-3">

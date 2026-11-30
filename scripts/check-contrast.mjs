@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const TOKENS_PATH = resolve('src/styles/tokens.css');
@@ -66,10 +66,23 @@ function contrastRatio(fgHex, bgHex) {
   return (bright + 0.05) / (dark + 0.05);
 }
 
+function compositeOver(fgRgb, bgRgb, alpha) {
+  return [
+    Math.round(fgRgb[0] * alpha + bgRgb[0] * (1 - alpha)),
+    Math.round(fgRgb[1] * alpha + bgRgb[1] * (1 - alpha)),
+    Math.round(fgRgb[2] * alpha + bgRgb[2] * (1 - alpha)),
+  ];
+}
+
+function rgbToHex([r, g, b]) {
+  return `#${[r, g, b].map((c) => Math.max(0, Math.min(255, c)).toString(16).padStart(2, '0')).join('')}`;
+}
+
 const checks = [
   ['--md-sys-color-on-surface', '--md-sys-color-surface', 4.5],
   ['--md-sys-color-on-surface-variant', '--md-sys-color-surface-container-high', 4.5],
   ['--md-sys-color-outline', '--md-sys-color-surface-container-high', 4.5],
+  ['--md-sys-color-outline-variant', '--md-sys-color-surface', 3.0],
   ['--md-sys-color-primary', '--md-sys-color-surface-container', 4.5],
   ['--md-sys-color-on-primary', '--md-sys-color-primary', 4.5],
   ['--md-sys-color-on-primary-container', '--md-sys-color-primary-container', 4.5],
@@ -106,9 +119,61 @@ for (const [themeName, vars] of themes) {
   }
 }
 
+// Verify translucent HUD text/status legibility when composited over bright Summoner's Rift terrain swatches
+const RIFT_TERRAINS = [
+  ['bright-grass', '#749c54'],
+  ['river-water', '#5388a6'],
+  ['mid-lane-stone', '#b9aa86'],
+];
+const HUD_TOKENS_OVER_TERRAIN = [
+  ['--hud-text-1', 7.0],
+  ['--hud-text-2', 4.5],
+  ['--bj-positive', 4.5],
+  ['--bj-warning', 4.5],
+  ['--bj-danger', 4.5],
+  ['--bj-ally', 4.5],
+  ['--bj-enemy', 4.5],
+];
+for (const [terrainName, terrainHex] of RIFT_TERRAINS) {
+  const plateHex = resolveValue(darkVars, darkVars['--hud-plate-opaque']);
+  const compositedHex = rgbToHex(compositeOver(parseHex(plateHex), parseHex(terrainHex), 0.86));
+  for (const [fgToken, minRatio] of HUD_TOKENS_OVER_TERRAIN) {
+    const fgHex = resolveValue(darkVars, darkVars[fgToken]);
+    const ratio = contrastRatio(fgHex, compositedHex);
+    if (ratio < minRatio) {
+      failures += 1;
+      console.error(
+        `[hud-terrain-fail] terrain=${terrainName} ${fgToken} (${fgHex}) on composited HUD (${compositedHex}) = ${ratio.toFixed(2)}:1 < ${minRatio}:1`
+      );
+    }
+  }
+}
+
+// Guard against raw hardcoded hex/rgba/un-tokenized Tailwind color utilities in HUD components
+const hudFiles = [
+  resolve('src/HudApp.tsx'),
+  ...readdirSync(resolve('src/components/hud'))
+    .filter((f) => f.endsWith('.tsx'))
+    .map((f) => resolve('src/components/hud', f)),
+];
+const FORBIDDEN_HUD_COLOR_RE =
+  /#[0-9a-f]{3,8}|rgba?\(|text-(?:white|black|slate-\d+|gray-\d+|amber-\d+|emerald-\d+|teal-\d+|cyan-\d+|sky-\d+|purple-\d+|violet-\d+|fuchsia-\d+)|bg-(?:black|white\/|amber-\d+|emerald-\d+|teal-\d+)/i;
+for (const filePath of hudFiles) {
+  const src = readFileSync(filePath, 'utf8');
+  const lines = src.split('\n');
+  lines.forEach((line, idx) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('//') || trimmed.startsWith('*')) return;
+    if (FORBIDDEN_HUD_COLOR_RE.test(line)) {
+      failures += 1;
+      console.error(`[hud-token-fail] Raw color found at ${filePath}:${idx + 1}: ${trimmed}`);
+    }
+  });
+}
+
 if (failures > 0) {
   process.exit(1);
 }
 console.log(
-  `[check-contrast] Verified ${checks.length * themes.length} WCAG 2.2 AA contrast pairs across dark, high-contrast, and light themes.`
+  `[check-contrast] Verified ${checks.length * themes.length} theme pairs, ${RIFT_TERRAINS.length * HUD_TOKENS_OVER_TERRAIN.length} translucent HUD terrain pairs, and token-only HUD components.`
 );

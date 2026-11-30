@@ -2,16 +2,17 @@ import type { AudioCalloutsMode, ObjectiveWindow } from '../types/coaching';
 
 export type CalloutAlertBucket = '60s' | '30s' | 'live';
 
-export interface CalloutEvaluationOptions {
-  enabled: boolean;
-  mode: AudioCalloutsMode;
-}
-
 export interface TriggeredCallout {
   dedupeKey: string;
   objectiveId: string;
   bucket: CalloutAlertBucket;
   spokenText: string;
+}
+
+export interface CalloutEvaluationOptions {
+  enabled: boolean;
+  mode: AudioCalloutsMode;
+  onCaption?: (callout: TriggeredCallout) => void;
 }
 
 function resolveAlertBucket(win: ObjectiveWindow): CalloutAlertBucket | null {
@@ -73,7 +74,8 @@ function speakCue(text: string): void {
 
 /**
  * Evaluates live objective timers for non-intrusive opt-in Web Audio / Speech callouts.
- * Deduplicates alerts per `(objectiveId, bucket)` so each countdown fires once per spawn cycle.
+ * Deduplicates alerts per `(objectiveId, spawnCycle, bucket)` so each countdown fires once
+ * per spawn cycle and automatically re-arms after an objective respawns.
  */
 export function evaluateObjectiveAudioCallouts(
   objectives: ReadonlyArray<ObjectiveWindow>,
@@ -88,7 +90,8 @@ export function evaluateObjectiveAudioCallouts(
   for (const obj of objectives) {
     const bucket = resolveAlertBucket(obj);
     if (!bucket) continue;
-    const dedupeKey = `${obj.id}:${bucket}`;
+    const spawnCycle = obj.nextSpawnFormatted?.trim() || 'cycle';
+    const dedupeKey = `${obj.id}:${spawnCycle}:${bucket}`;
     if (announcedTracker.has(dedupeKey)) continue;
     announcedTracker.add(dedupeKey);
 
@@ -102,7 +105,9 @@ export function evaluateObjectiveAudioCallouts(
     } else {
       playSubtleChime(bucket);
     }
-    triggered.push({ dedupeKey, objectiveId: obj.id, bucket, spokenText });
+    const callout: TriggeredCallout = { dedupeKey, objectiveId: obj.id, bucket, spokenText };
+    options.onCaption?.(callout);
+    triggered.push(callout);
   }
   return triggered;
 }

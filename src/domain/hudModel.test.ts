@@ -101,7 +101,7 @@ describe('hudModel', () => {
     expect(mid.routeCard).toBeNull();
     expect(mid.objectiveCard?.kind).toBe('dragon');
     expect(mid.objectiveCard?.shortName).toBe('DRG');
-    expect(mid.objectiveCard?.actionChip).toBe('RESET · WARD · SWEEP');
+    expect(mid.objectiveCard?.actionChip).toBe('VISION WINDOW');
     expect(mid.objectiveCard?.timerText).toBe('0:42');
     expect(mid.buyCard?.goldStatusText).toBe('−420g');
     expect(mid.cueCard?.urgent).toBe(true);
@@ -340,5 +340,21 @@ describe('hudModel', () => {
     expect(hiddenBuild.buyCard).toBeNull();
     expect(hiddenBuild.focusGoalTitle).toBe('Reach 7.2 CS/min');
     expect(hiddenBuild.gamePlanCard?.focusGoalTitle).toBe('Reach 7.2 CS/min');
+    expect(hiddenBuild.focusGoalFaded).toBe(false);
+
+    const faded = deriveHudCards({
+      phase: 'in_game',
+      gameTime: 650,
+      objectives: [],
+      buildPlan: null,
+      topCue: null,
+      openingRoute: null,
+      hotkey: 'Alt+J',
+      focusGoalTitle: 'Reach 7.2 CS/min',
+      focusGoalHitsStreak: 3,
+      hudFocusFadeStreak: 3,
+    });
+    expect(faded.focusGoalFaded).toBe(true);
+    expect(faded.gamePlanCard).toBeNull();
   });
 });

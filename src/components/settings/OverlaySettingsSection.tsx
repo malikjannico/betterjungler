@@ -42,6 +42,7 @@ export type OverlayPatch = Partial<
     | 'minimapSide'
     | 'audioCalloutsEnabled'
     | 'audioCalloutsMode'
+    | 'hudCaptionsEnabled'
   >
 >;
 
@@ -120,6 +121,7 @@ const HUD_PRESET_OPTIONS: ReadonlyArray<{ value: HudLayoutPreset; label: string 
   { value: 'minimap_cluster', label: 'Minimap Cluster' },
   { value: 'left_stack', label: 'Left Stack' },
   { value: 'minimal', label: 'Minimal' },
+  { value: 'focus', label: 'Focus (2-Slot)' },
 ];
 
 const RECOMMENDED_LOL_HUD: Array<{ setting: string; value: string; why: string }> = [
@@ -379,6 +381,17 @@ export function OverlaySettingsSection({
               </option>
             </select>
           </div>
+        </SettingsRow>
+
+        <SettingsRow
+          label="Live HUD Audio Captions"
+          description="Displays accessible live caption pills inside the HUD window whenever objective countdowns trigger."
+        >
+          <SettingsSwitch
+            ariaLabel="Live HUD Audio Captions"
+            checked={draft.hudCaptionsEnabled !== false}
+            onChange={(checked) => onOverlayPatch({ hudCaptionsEnabled: checked })}
+          />
         </SettingsRow>
 
         <SettingsRow

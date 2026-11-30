@@ -21,6 +21,10 @@ import {
 } from '../domain/adc/adcLiveEngine';
 import type { AdcWinConditionPlan } from '../domain/adc/types';
 import { formatChampionName } from '../domain/championNames';
+import {
+  computeFocusGoalScaffoldState,
+  formatActiveIfThenCue,
+} from '../domain/coachingFeatures';
 import { selectLiveActiveRoute } from '../domain/jungleRoutingEngine';
 import {
   DEFAULT_OBJECTIVE_TIMINGS,
@@ -33,9 +37,12 @@ import { evaluatePracticeTrial } from '../domain/practiceTrials';
 import type { LivePlayedRole } from '../domain/sessionContext';
 import { evaluateObjectiveAudioCallouts } from '../services/audioCalloutService';
 import { getItemIconUrl } from '../services/ddragonService';
+import { listFocusCheckins, listIfThenPlans } from '../services/tauriBridge';
 import type {
   AdaptiveBuildPlan,
   AudioCalloutsMode,
+  FocusCheckinRecord,
+  IfThenPlanRecord,
   ItemRecommendation,
   MacroCue,
   ObjectiveWindow,
@@ -70,6 +77,8 @@ interface LiveCoachViewProps {
   showAdaptiveBuilds?: boolean;
   audioCalloutsEnabled?: boolean;
   audioCalloutsMode?: AudioCalloutsMode;
+  focusGoalTitle?: string | null;
+  hudFocusFadeStreak?: number;
 }
 
 const OFF_ROLE_SUPPRESSION_NOTE =
@@ -107,12 +116,34 @@ export function LiveCoachView({
   showAdaptiveBuilds = true,
   audioCalloutsEnabled = false,
   audioCalloutsMode = 'chime',
+  focusGoalTitle = null,
+  hudFocusFadeStreak = 3,
 }: LiveCoachViewProps) {
   const effectiveRole: LivePlayedRole = playedRole ?? (isJungleRole ? 'jungle' : 'off_role');
   const effectiveSide: MapSide = mapSide ?? adcWinPlan?.mapSide ?? 'blue';
   const [secondMonitorBoard, setSecondMonitorBoard] = useState(false);
   const [showPracticeTrial, setShowPracticeTrial] = useState(false);
+  const [ifThenPlans, setIfThenPlans] = useState<IfThenPlanRecord[]>([]);
+  const [focusCheckins, setFocusCheckins] = useState<FocusCheckinRecord[]>([]);
   const announcedCalloutsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    let active = true;
+    const roleKey = effectiveRole === 'bottom' ? 'bottom' : 'jungle';
+    void listIfThenPlans(roleKey)
+      .then((rows) => {
+        if (active) setIfThenPlans(rows);
+      })
+      .catch(() => {});
+    void listFocusCheckins(roleKey, 15)
+      .then((rows) => {
+        if (active) setFocusCheckins(rows);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [effectiveRole]);
 
   useEffect(() => {
     if (phase !== 'in_game' || !liveData) return;
@@ -164,11 +195,21 @@ export function LiveCoachView({
   const thresholds = smiteThresholds ?? DEFAULT_SMITE_THRESHOLDS;
   const smiteStatus =
     effectiveRole === 'jungle' ? computeSmiteProgression(liveData, thresholds) : null;
+  const activeIfThenCue = formatActiveIfThenCue(
+    ifThenPlans,
+    effectiveRole === 'bottom' ? 'bottom' : 'jungle'
+  );
+  const focusScaffold = computeFocusGoalScaffoldState(
+    focusCheckins,
+    focusGoalTitle,
+    hudFocusFadeStreak
+  );
 
   return (
     <div className="m3-view-enter space-y-4 pt-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 space-y-1">
+          <h2 className="sr-only">Live In-Game Telemetry Zones</h2>
           <RoleBanner role={effectiveRole} />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -231,6 +272,31 @@ export function LiveCoachView({
             ))}
           </div>
         </M3Card>
+      )}
+
+      {(activeIfThenCue || focusGoalTitle) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {focusGoalTitle && (
+            <M3Chip
+              size="sm"
+              tone={focusScaffold.faded ? 'plain' : 'primary'}
+              title={
+                focusScaffold.faded
+                  ? `Mastery scaffold faded after ${focusScaffold.hitStreak} consecutive hits`
+                  : 'Active match Focus Goal'
+              }
+            >
+              {focusScaffold.faded
+                ? `Habit (${focusScaffold.hitStreak} streak): ${focusGoalTitle}`
+                : `Focus Goal: ${focusGoalTitle}`}
+            </M3Chip>
+          )}
+          {activeIfThenCue && (
+            <M3Chip size="sm" tone="tertiary">
+              {activeIfThenCue}
+            </M3Chip>
+          )}
+        </div>
       )}
 
       <div

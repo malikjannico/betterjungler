@@ -6,6 +6,7 @@ import type {
   AppMetaInfo,
   AppThemeMode,
   ClimbGoal,
+  ColorblindMode,
   DdragonHydratedCatalog,
   FocusCheckinRecord,
   GameCfgReplayStatus,
@@ -14,16 +15,21 @@ import type {
   HudCorner,
   HudLayoutPreset,
   HudMonitorTarget,
+  HudSafeZone,
   HudScalePercent,
   HudWidgetId,
   HudWidgetLayout,
   HudWidgetMap,
+  IfThenPlanRecord,
+  LessonCardRecord,
   LiveBookmarkEvent,
   LpHistoryPoint,
   MatchRecordingBundle,
   MatchupNoteRecord,
   MinimapSide,
   OverlayMode,
+  PuzzleAttemptRecord,
+  ReadinessCheckinRecord,
   RecordingClipRecord,
   RecordingRecord,
   RecordingRuntimeStatus,
@@ -116,6 +122,12 @@ const DEFAULT_SETTINGS: UserSettings = {
   showAdaptiveBuilds: true,
   autoSwitchTabs: true,
   theme: 'dark' satisfies AppThemeMode,
+  colorblindMode: 'none',
+  textScalePct: 100,
+  hudCaptionsEnabled: true,
+  hudFocusFadeStreak: 3,
+  aiDisclosureAccepted: false,
+  customSafeZones: [],
   primaryRole: 'jungle',
   secondaryRole: 'bottom',
   autoDetectRole: true,
@@ -223,6 +235,14 @@ export interface HudPreferencesEvent {
   hudY?: number | null;
   hudLocked?: boolean;
   hudWidgets?: HudWidgetMap;
+  theme?: AppThemeMode;
+  colorblindMode?: ColorblindMode;
+  textScalePct?: number;
+  showAdaptiveBuilds?: boolean;
+  targetDivision?: string;
+  hudCaptionsEnabled?: boolean;
+  hudFocusFadeStreak?: number;
+  customSafeZones?: HudSafeZone[];
 }
 
 export async function setHudLocked(locked: boolean): Promise<void> {
@@ -1038,4 +1058,318 @@ export async function deleteMatchupNote(id: string): Promise<void> {
     return;
   }
   await invokeTauri<void>('delete_matchup_note', { id });
+}
+
+const LESSON_CARDS_STORAGE_KEY = 'betterjungler_lesson_cards_v1';
+const READINESS_STORAGE_KEY = 'betterjungler_readiness_v1';
+const PUZZLE_ATTEMPTS_STORAGE_KEY = 'betterjungler_puzzle_attempts_v1';
+const IF_THEN_PLANS_STORAGE_KEY = 'betterjungler_if_then_plans_v1';
+
+const LEITNER_BOX_DAYS = [1, 3, 7, 14, 30] as const;
+
+export async function deleteAllLocalData(): Promise<void> {
+  if (!isTauriEnvironment()) {
+    try {
+      localStorage.removeItem(GOALS_STORAGE_KEY);
+      localStorage.removeItem(SETTINGS_STORAGE_KEY);
+      localStorage.removeItem(FOCUS_CHECKINS_STORAGE_KEY);
+      localStorage.removeItem(MATCHUP_NOTES_STORAGE_KEY);
+      localStorage.removeItem(LESSON_CARDS_STORAGE_KEY);
+      localStorage.removeItem(READINESS_STORAGE_KEY);
+      localStorage.removeItem(PUZZLE_ATTEMPTS_STORAGE_KEY);
+      localStorage.removeItem(IF_THEN_PLANS_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  await invokeTauri<void>('delete_all_local_data');
+}
+
+export async function logFrontendError(
+  source: string,
+  message: string,
+  stack?: string
+): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  try {
+    await invokeTauri<void>('log_frontend_error', {
+      source,
+      message,
+      stack: stack ?? null,
+    });
+  } catch {
+    // avoid infinite recursion inside global error handlers
+  }
+}
+
+export async function listLessonCards(
+  role?: string,
+  limit = 100
+): Promise<LessonCardRecord[]> {
+  if (!isTauriEnvironment()) {
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(LESSON_CARDS_STORAGE_KEY) || '[]'
+      ) as LessonCardRecord[];
+      return items
+        .filter((c) => !role || c.role === role)
+        .slice(0, limit);
+    } catch {
+      return [];
+    }
+  }
+  return invokeTauri<LessonCardRecord[]>('list_lesson_cards', {
+    role: role ?? null,
+    limit,
+  });
+}
+
+export async function upsertLessonCard(input: {
+  id?: string;
+  role: string;
+  champion?: string;
+  title: string;
+  content: string;
+  source?: string;
+}): Promise<LessonCardRecord> {
+  if (!isTauriEnvironment()) {
+    const now = new Date().toISOString();
+    const record: LessonCardRecord = {
+      id: input.id ?? `lesson-${Date.now()}`,
+      role: input.role,
+      champion: input.champion ?? '',
+      title: input.title.trim(),
+      content: input.content.trim(),
+      source: input.source ?? 'manual',
+      boxNum: 1,
+      nextReviewAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(LESSON_CARDS_STORAGE_KEY) || '[]'
+      ) as LessonCardRecord[];
+      const next = [record, ...items.filter((i) => i.id !== record.id)].slice(0, 120);
+      localStorage.setItem(LESSON_CARDS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    return record;
+  }
+  return invokeTauri<LessonCardRecord>('upsert_lesson_card', {
+    id: input.id ?? null,
+    role: input.role,
+    champion: input.champion ?? '',
+    title: input.title,
+    content: input.content,
+    source: input.source ?? 'manual',
+  });
+}
+
+export async function reviewLessonCard(
+  id: string,
+  remembered: boolean
+): Promise<LessonCardRecord> {
+  if (!isTauriEnvironment()) {
+    const items = await listLessonCards();
+    const existing = items.find((i) => i.id === id);
+    const nowMs = Date.now();
+    const nextBox = remembered ? Math.min(5, (existing?.boxNum ?? 1) + 1) : 1;
+    const days = LEITNER_BOX_DAYS[nextBox - 1] ?? 1;
+    const updated: LessonCardRecord = {
+      ...(existing ?? {
+        id,
+        role: 'jungle',
+        champion: '',
+        title: 'Lesson',
+        content: '',
+        source: 'manual',
+        createdAt: new Date(nowMs).toISOString(),
+      }),
+      boxNum: nextBox,
+      nextReviewAt: new Date(nowMs + days * 86_400_000).toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    try {
+      const next = [updated, ...items.filter((i) => i.id !== id)];
+      localStorage.setItem(LESSON_CARDS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    return updated;
+  }
+  return invokeTauri<LessonCardRecord>('review_lesson_card', { id, remembered });
+}
+
+export async function deleteLessonCard(id: string): Promise<void> {
+  if (!isTauriEnvironment()) {
+    try {
+      const items = await listLessonCards();
+      localStorage.setItem(
+        LESSON_CARDS_STORAGE_KEY,
+        JSON.stringify(items.filter((i) => i.id !== id))
+      );
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  await invokeTauri<void>('delete_lesson_card', { id });
+}
+
+export async function saveReadinessCheckin(
+  mood: string,
+  note: string
+): Promise<ReadinessCheckinRecord> {
+  if (!isTauriEnvironment()) {
+    const record: ReadinessCheckinRecord = {
+      id: `ready-${Date.now()}`,
+      mood,
+      note: note.trim(),
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(READINESS_STORAGE_KEY) || '[]'
+      ) as ReadinessCheckinRecord[];
+      localStorage.setItem(READINESS_STORAGE_KEY, JSON.stringify([record, ...items].slice(0, 60)));
+    } catch {
+      // ignore
+    }
+    return record;
+  }
+  return invokeTauri<ReadinessCheckinRecord>('save_readiness_checkin', { mood, note });
+}
+
+export async function listReadinessCheckins(limit = 20): Promise<ReadinessCheckinRecord[]> {
+  if (!isTauriEnvironment()) {
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(READINESS_STORAGE_KEY) || '[]'
+      ) as ReadinessCheckinRecord[];
+      return items.slice(0, limit);
+    } catch {
+      return [];
+    }
+  }
+  return invokeTauri<ReadinessCheckinRecord[]>('list_readiness_checkins', { limit });
+}
+
+export async function savePuzzleAttempt(input: {
+  matchId: string;
+  momentKey: string;
+  chosenIndex: number;
+  correct: boolean;
+}): Promise<PuzzleAttemptRecord> {
+  if (!isTauriEnvironment()) {
+    const record: PuzzleAttemptRecord = {
+      id: `puzzle-${Date.now()}`,
+      matchId: input.matchId,
+      momentKey: input.momentKey,
+      chosenIndex: input.chosenIndex,
+      correct: input.correct,
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(PUZZLE_ATTEMPTS_STORAGE_KEY) || '[]'
+      ) as PuzzleAttemptRecord[];
+      localStorage.setItem(
+        PUZZLE_ATTEMPTS_STORAGE_KEY,
+        JSON.stringify([record, ...items].slice(0, 120))
+      );
+    } catch {
+      // ignore
+    }
+    return record;
+  }
+  return invokeTauri<PuzzleAttemptRecord>('save_puzzle_attempt', input);
+}
+
+export async function listPuzzleAttempts(
+  matchId?: string,
+  limit = 100
+): Promise<PuzzleAttemptRecord[]> {
+  if (!isTauriEnvironment()) {
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(PUZZLE_ATTEMPTS_STORAGE_KEY) || '[]'
+      ) as PuzzleAttemptRecord[];
+      return (matchId ? items.filter((i) => i.matchId === matchId) : items).slice(0, limit);
+    } catch {
+      return [];
+    }
+  }
+  return invokeTauri<PuzzleAttemptRecord[]>('list_puzzle_attempts', {
+    matchId: matchId ?? null,
+    limit,
+  });
+}
+
+export async function listIfThenPlans(role?: string): Promise<IfThenPlanRecord[]> {
+  if (!isTauriEnvironment()) {
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(IF_THEN_PLANS_STORAGE_KEY) || '[]'
+      ) as IfThenPlanRecord[];
+      return role ? items.filter((i) => i.role === role) : items;
+    } catch {
+      return [];
+    }
+  }
+  return invokeTauri<IfThenPlanRecord[]>('list_if_then_plans', { role: role ?? null });
+}
+
+export async function upsertIfThenPlan(input: {
+  id?: string;
+  role: string;
+  triggerText: string;
+  actionText: string;
+  active: boolean;
+}): Promise<IfThenPlanRecord> {
+  if (!isTauriEnvironment()) {
+    const now = new Date().toISOString();
+    const record: IfThenPlanRecord = {
+      id: input.id ?? `ifthen-${Date.now()}`,
+      role: input.role,
+      triggerText: input.triggerText.trim(),
+      actionText: input.actionText.trim(),
+      active: input.active,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      const items = await listIfThenPlans();
+      const next = [record, ...items.filter((i) => i.id !== record.id)].slice(0, 60);
+      localStorage.setItem(IF_THEN_PLANS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    return record;
+  }
+  return invokeTauri<IfThenPlanRecord>('upsert_if_then_plan', {
+    id: input.id ?? null,
+    role: input.role,
+    triggerText: input.triggerText,
+    actionText: input.actionText,
+    active: input.active,
+  });
+}
+
+export async function deleteIfThenPlan(id: string): Promise<void> {
+  if (!isTauriEnvironment()) {
+    try {
+      const items = await listIfThenPlans();
+      localStorage.setItem(
+        IF_THEN_PLANS_STORAGE_KEY,
+        JSON.stringify(items.filter((i) => i.id !== id))
+      );
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  await invokeTauri<void>('delete_if_then_plan', { id });
 }

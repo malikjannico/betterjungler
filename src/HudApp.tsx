@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
 import { computeAdcPersonalLearningSnapshot } from './domain/adc/adcDetectors';
+import { applyAppearancePreferencesToDocument } from './domain/hudModel';
 import { deriveLiveCoachingPipeline } from './domain/livePipeline';
 import { resolveSelfPlayer } from './domain/liveCoachEngine';
 import { computePersonalLearningSnapshot } from './domain/personalLearningEngine';
 import { setActiveKnowledgePackPayload } from './domain/patchKnowledgeEngine';
 import { detectLivePlayedRole } from './domain/sessionContext';
 import { useInterpolatedGameTime } from './hooks/useInterpolatedGameTime';
+import { evaluateObjectiveAudioCallouts } from './services/audioCalloutService';
 import {
   DEFAULT_HUD_WIDGETS,
   getActivePatchPack,
@@ -14,6 +16,7 @@ import {
   getCachedMatches,
   getPersonalLearningSnapshot,
   loadClimbGoals,
+  listFocusCheckins,
   loadSettings,
   resetHudWidgets,
   saveHudWidgets,
@@ -27,6 +30,8 @@ import {
 } from './services/tauriBridge';
 import type {
   ActivePatchPackStatus,
+  AudioCalloutsMode,
+  HudSafeZone,
   HudScalePercent,
   HudWidgetMap,
   LiveBookmarkEvent,
@@ -70,6 +75,14 @@ export function HudApp() {
   hudWidgetsRef.current = hudWidgets;
   const [targetDivision, setTargetDivision] = useState('PLATINUM IV');
   const [showAdaptiveBuilds, setShowAdaptiveBuilds] = useState(true);
+  const [hudCaptionsEnabled, setHudCaptionsEnabled] = useState(true);
+  const [audioCalloutsEnabled, setAudioCalloutsEnabled] = useState(false);
+  const [audioCalloutsMode, setAudioCalloutsMode] = useState<AudioCalloutsMode>('chime');
+  const [hudFocusFadeStreak, setHudFocusFadeStreak] = useState(3);
+  const [focusGoalHitsStreak, setFocusGoalHitsStreak] = useState(0);
+  const [customSafeZones, setCustomSafeZones] = useState<HudSafeZone[]>([]);
+  const [liveCaption, setLiveCaption] = useState<string | null>(null);
+  const announcedAudioRef = useRef<Set<string>>(new Set());
   const [focusGoalTitle, setFocusGoalTitle] = useState<string | null>(null);
   const [patchPackStatus, setPatchPackStatus] = useState<ActivePatchPackStatus | null>(null);
   const [cachedMatches, setCachedMatches] = useState<MatchV5Detail[]>([]);
@@ -89,6 +102,17 @@ export function HudApp() {
           if (!active) return;
           const focused = goals.find((g) => g.isFocusGoal);
           setFocusGoalTitle(focused ? focused.title : null);
+        })
+        .catch(() => {});
+      void listFocusCheckins(undefined, 15)
+        .then((checkins) => {
+          if (!active) return;
+          let streak = 0;
+          for (const item of checkins) {
+            if (item.followed) streak += 1;
+            else break;
+          }
+          setFocusGoalHitsStreak(streak);
         })
         .catch(() => {});
     };
@@ -129,6 +153,16 @@ export function HudApp() {
         setHotkey(s.overlayHotkey);
         setTargetDivision(s.targetDivision);
         setShowAdaptiveBuilds(s.showAdaptiveBuilds !== false);
+        setHudCaptionsEnabled(s.hudCaptionsEnabled !== false);
+        setAudioCalloutsEnabled(Boolean(s.audioCalloutsEnabled));
+        setAudioCalloutsMode(s.audioCalloutsMode ?? 'chime');
+        setHudFocusFadeStreak(s.hudFocusFadeStreak ?? 3);
+        setCustomSafeZones(s.customSafeZones ?? []);
+        applyAppearancePreferencesToDocument({
+          theme: s.theme,
+          colorblindMode: s.colorblindMode,
+          textScalePct: s.textScalePct,
+        });
         if (s.hudWidgets) setHudWidgets(s.hudWidgets);
       })
       .catch((err) => {
@@ -175,6 +209,26 @@ export function HudApp() {
         hudWidgetsRef.current = prefs.hudWidgets;
         setHudWidgets(prefs.hudWidgets);
       }
+      if (typeof prefs.showAdaptiveBuilds === 'boolean') {
+        setShowAdaptiveBuilds(prefs.showAdaptiveBuilds);
+      }
+      if (typeof prefs.targetDivision === 'string' && prefs.targetDivision) {
+        setTargetDivision(prefs.targetDivision);
+      }
+      if (typeof prefs.hudCaptionsEnabled === 'boolean') {
+        setHudCaptionsEnabled(prefs.hudCaptionsEnabled);
+      }
+      if (typeof prefs.hudFocusFadeStreak === 'number') {
+        setHudFocusFadeStreak(prefs.hudFocusFadeStreak);
+      }
+      if (Array.isArray(prefs.customSafeZones)) {
+        setCustomSafeZones(prefs.customSafeZones);
+      }
+      applyAppearancePreferencesToDocument({
+        theme: prefs.theme,
+        colorblindMode: prefs.colorblindMode,
+        textScalePct: prefs.textScalePct,
+      });
     });
     const unsubPatchPack = subscribePatchPackUpdated((pack) => {
       if (active) {
@@ -206,6 +260,12 @@ export function HudApp() {
     const t = window.setTimeout(() => setBookmarkToast(null), 4000);
     return () => window.clearTimeout(t);
   }, [bookmarkToast]);
+
+  useEffect(() => {
+    if (!liveCaption) return;
+    const t = window.setTimeout(() => setLiveCaption(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [liveCaption]);
 
   const interpolatedTime = useInterpolatedGameTime(
     runtimeState.liveGame?.gameData.gameTime ?? 0,
@@ -328,7 +388,7 @@ export function HudApp() {
         }
         const nextScore = top.score ?? 40;
         const prevScore = refreshedPrev.score ?? 40;
-        if (nextScore >= 90 || nextScore >= prevScore + 15 || now - prev.sinceMs >= 4000) {
+        if (nextScore >= 90 || nextScore >= prevScore + 15 || now - prev.sinceMs >= 8000) {
           return { cue: top, sinceMs: now };
         }
         return prev.cue.title === refreshedPrev.title && prev.cue.detail === refreshedPrev.detail
@@ -353,6 +413,26 @@ export function HudApp() {
     targetDivisionLabel,
     isJungleRole: isJungleLive,
   } = pipeline;
+
+  useEffect(() => {
+    if (runtimeState.phase !== 'in_game') {
+      announcedAudioRef.current.clear();
+      return;
+    }
+    evaluateObjectiveAudioCallouts(
+      objectives,
+      {
+        enabled: audioCalloutsEnabled || hudCaptionsEnabled,
+        mode: audioCalloutsEnabled ? audioCalloutsMode : 'chime',
+        onCaption: (callout) => {
+          if (hudCaptionsEnabled) {
+            setLiveCaption(callout.spokenText);
+          }
+        },
+      },
+      announcedAudioRef.current
+    );
+  }, [runtimeState.phase, objectives, audioCalloutsEnabled, audioCalloutsMode, hudCaptionsEnabled]);
 
   return (
     <div className="h-screen w-screen bg-transparent p-0">
@@ -381,6 +461,11 @@ export function HudApp() {
         adcWinPlan={adcWinPlan}
         smiteStatus={smiteStatus}
         focusGoalTitle={focusGoalTitle}
+        focusGoalHitsStreak={focusGoalHitsStreak}
+        hudFocusFadeStreak={hudFocusFadeStreak}
+        hudCaptionsEnabled={hudCaptionsEnabled}
+        liveCaption={liveCaption}
+        customSafeZones={customSafeZones}
         showAdaptiveBuilds={showAdaptiveBuilds}
         bookmarkToast={bookmarkToast}
         onSaveWidgets={(next) => {

@@ -38,7 +38,9 @@ describe('BetterJungler App Integration', () => {
     await renderAppAndFlush();
 
     expect(screen.getByText('BetterJungler')).toBeInTheDocument();
-    expect(screen.getByText(/Connect League Client or your Riot ID to begin/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Connect League Client or your Riot ID to begin/i)
+    ).toBeInTheDocument();
     expect(screen.queryByText(/0 local\/demo ranked games/i)).not.toBeInTheDocument();
 
     // Simulator pill & preview buttons are completely removed
@@ -53,7 +55,9 @@ describe('BetterJungler App Integration', () => {
     expect(navButtons[1]).toMatch(/Champ Select/i);
 
     fireEvent.click(screen.getByRole('button', { name: /Win Plan & Map/i }));
-    expect(screen.getByText(/Win Plan & Map unlock once draft completes/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Win Plan & Map unlock once draft completes/i)
+    ).toBeInTheDocument();
   });
 
   it('supports Ctrl+B nav collapse, Compact HUD toggle, and full Riot legal disclaimer', async () => {
@@ -134,8 +138,8 @@ describe('BetterJungler App Integration', () => {
       expect(localStorage.getItem('betterjungler_last_seen_version')).toBe(pkg.version);
 
       fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-      fireEvent.click(screen.getByRole('button', { name: /^Account & Riot API/ }));
-      expect(screen.getByText(/Keyless LCU Mode active/i)).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole('button', { name: /^Account & Riot API/ }));
+      expect(await screen.findByText(/Keyless LCU Mode active/i)).toBeInTheDocument();
 
       const riotIdInput = screen.getByLabelText(/Riot ID/i) as HTMLInputElement;
       fireEvent.change(riotIdInput, { target: { value: 'UnsavedSmurf#EUW' } });
@@ -147,13 +151,13 @@ describe('BetterJungler App Integration', () => {
       fireEvent.change(proxyInput, { target: { value: '' } });
 
       fireEvent.click(screen.getByRole('button', { name: /^Back to Settings/ }));
-      fireEvent.click(screen.getByRole('button', { name: /^Overlay & HUD/ }));
-      fireEvent.click(screen.getByRole('button', { name: '125%' }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Overlay & HUD/ }));
+      fireEvent.click(await screen.findByRole('button', { name: '125%' }));
       expect(screen.getByRole('button', { name: /Minimap Cluster/i })).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: /^Back to Settings/ }));
-      fireEvent.click(screen.getByRole('button', { name: /^Updates & About/ }));
-      expect(screen.getByText(/About & Automatic Updates/i)).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole('button', { name: /^Updates & About/ }));
+      expect(await screen.findByText(/About & Automatic Updates/i)).toBeInTheDocument();
       expect(screen.getByText(`v${pkg.version}`)).toBeInTheDocument();
       expect(screen.getByLabelText('Update Mode')).toBeInTheDocument();
 

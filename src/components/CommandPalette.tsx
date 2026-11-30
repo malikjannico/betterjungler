@@ -39,6 +39,8 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const listboxId = 'bj-command-palette-listbox';
 
   const filtered = useMemo(() => {
     const scored = items
@@ -49,7 +51,13 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
   }, [items, query]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      previousFocusRef.current?.focus?.();
+      previousFocusRef.current = null;
+      return;
+    }
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setQuery('');
     setSelectedIdx(0);
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
@@ -108,6 +116,13 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-expanded={open}
+            aria-controls={listboxId}
+            aria-autocomplete="list"
+            aria-activedescendant={
+              filtered[selectedIdx] ? `cmd-opt-${filtered[selectedIdx].id}` : undefined
+            }
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -127,7 +142,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
           </button>
         </div>
 
-        <ul role="listbox" aria-label="Matching commands" className="max-h-80 overflow-y-auto p-2">
+        <ul id={listboxId} role="listbox" aria-label="Matching commands" className="max-h-80 overflow-y-auto p-2">
           {filtered.length === 0 ? (
             <li className="m3-body-m px-3 py-6 text-center text-[var(--md-sys-color-on-surface-variant)]">
               No matching commands found.
@@ -136,7 +151,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
             filtered.map((item, idx) => {
               const active = idx === selectedIdx;
               return (
-                <li key={item.id} role="option" aria-selected={active}>
+                <li key={item.id} id={`cmd-opt-${item.id}`} role="option" aria-selected={active}>
                   <button
                     type="button"
                     onMouseEnter={() => setSelectedIdx(idx)}
