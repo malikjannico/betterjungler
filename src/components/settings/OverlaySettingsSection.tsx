@@ -1,13 +1,13 @@
 import { useId } from 'react';
 import { CircleCheck, Lock, LockOpen, RotateCcw, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { HUD_LAYOUT_PRESETS } from '../../domain/hudModel';
 import { DEFAULT_HUD_WIDGETS, sanitizeHudWidgetsClient } from '../../services/tauriBridge';
 import type {
-  HudCorner,
+  HudLayoutPreset,
   HudMonitorTarget,
   HudScalePercent,
   HudWidgetId,
   HudWidgetMap,
-  MinimapSide,
   OverlayHotkeyPreset,
   UserSettings,
 } from '../../types/coaching';
@@ -18,19 +18,12 @@ import {
   SettingsGroup,
   SettingsNotice,
   SettingsRow,
+  SettingsSwitch,
 } from './AccountSettingsSection';
 
 export type OverlayPatch = Partial<
   Pick<UserSettings, 'hudCorner' | 'overlayHotkey' | 'hudOpacity' | 'hudScale' | 'hudMonitor' | 'minimapSide'>
 >;
-
-export const HUD_CORNERS: Array<{ value: HudCorner; label: string }> = [
-  { value: 'beside-minimap', label: 'Beside Minimap (LoL Safe)' },
-  { value: 'top-right', label: 'Top-Right' },
-  { value: 'top-left', label: 'Top-Left' },
-  { value: 'bottom-right', label: 'Bottom-Right' },
-  { value: 'bottom-left', label: 'Bottom-Left' },
-];
 
 const HOTKEY_PRESETS: OverlayHotkeyPreset[] = ['Alt+J', 'Alt+B', 'Ctrl+Shift+J', 'F8'];
 
@@ -38,6 +31,12 @@ const HUD_SCALE_OPTIONS: ReadonlyArray<{ value: `${HudScalePercent}`; label: str
   { value: '100', label: '100%', title: 'Standard (1080p)' },
   { value: '125', label: '125%', title: '1440p Comfortable' },
   { value: '150', label: '150%', title: 'Large / High-DPI' },
+];
+
+const HUD_PRESET_OPTIONS: ReadonlyArray<{ value: HudLayoutPreset; label: string }> = [
+  { value: 'minimap_cluster', label: 'Minimap Cluster' },
+  { value: 'left_stack', label: 'Left Stack' },
+  { value: 'minimal', label: 'Minimal' },
 ];
 
 const RECOMMENDED_LOL_HUD: Array<{ setting: string; value: string; why: string }> = [
@@ -54,7 +53,7 @@ const RECOMMENDED_LOL_HUD: Array<{ setting: string; value: string; why: string }
   {
     setting: 'Interface → Minimap Scale',
     value: '100 (min. 50)',
-    why: 'Leaves click-through room beside the minimap; sync Minimap Side above.',
+    why: 'Leaves click-through room around your HUD layout widgets.',
   },
   {
     setting: 'Interface → Show Timestamps',
@@ -64,7 +63,7 @@ const RECOMMENDED_LOL_HUD: Array<{ setting: string; value: string; why: string }
   {
     setting: 'Interface → Colorblind Mode',
     value: 'Optional',
-    why: 'Compact HUD tones stay readable with League colorblind mode on or off.',
+    why: 'High-contrast tokens stay readable with League colorblind mode on or off.',
   },
 ];
 
@@ -74,41 +73,41 @@ const HUD_WIDGET_TOGGLES: ReadonlyArray<{ id: HudWidgetId; name: string; detail:
   { id: 'cs', name: 'CS / min vs Target', detail: 'Live CS/min pace compared to division target.' },
   { id: 'skillOrder', name: 'Skill Order', detail: 'Highlights which ability (Q/W/E/R) to level next.' },
   { id: 'gamePlan', name: 'Lv2 Plan & Spikes', detail: 'Early Lv2 wave/route plan, macro phase & spikes.' },
-  { id: 'cue', name: 'Tactical Macro Cues', detail: 'Urgent objective setup & wave alerts.' },
+  { id: 'cue', name: 'Tactical Macro Cues', detail: 'Urgent objective setup & wave telemetry.' },
 ];
 
 export interface OverlaySettingsSectionProps {
   draft: UserSettings;
   isTauri: boolean;
   hudLocked: boolean;
-  customHudCoords: { x: number; y: number } | null;
   onOverlayPatch: (patch: OverlayPatch, persistNow?: boolean) => void;
   onToggleHudLock: () => void;
-  onResetHudPosition: () => void;
   onSaveHudWidgets?: (widgets: HudWidgetMap) => void;
   onResetHudWidgets?: () => void;
+  onSelectHudPreset?: (preset: HudLayoutPreset, widgets: HudWidgetMap) => void;
+  onToggleAutoShowHud?: (enabled: boolean) => void;
 }
 
 export function OverlaySettingsSection({
   draft,
   isTauri,
   hudLocked,
-  customHudCoords,
   onOverlayPatch,
   onToggleHudLock,
-  onResetHudPosition,
   onSaveHudWidgets,
   onResetHudWidgets,
+  onSelectHudPreset,
+  onToggleAutoShowHud,
 }: OverlaySettingsSectionProps) {
   const ids = useId();
-  const cornerId = `${ids}-corner`;
   const hotkeyId = `${ids}-hotkey`;
   const monitorId = `${ids}-monitor`;
   const opacityId = `${ids}-opacity`;
-  const cornerLabel = HUD_CORNERS.find((c) => c.value === draft.hudCorner)?.label ?? draft.hudCorner;
   const opacity = Math.max(70, draft.hudOpacity);
   const opacityPct = ((opacity - 70) / 30) * 100;
   const activeWidgets = sanitizeHudWidgetsClient(draft.hudWidgets ?? DEFAULT_HUD_WIDGETS);
+  const activePreset: HudLayoutPreset = draft.hudLayoutPreset ?? 'minimap_cluster';
+  const autoShowHudInGame = draft.autoShowHudInGame !== false;
 
   function toggleWidget(id: HudWidgetId) {
     const next: HudWidgetMap = {
@@ -124,7 +123,7 @@ export function OverlaySettingsSection({
   return (
     <div className="space-y-3">
       <SettingsGroup
-        title="Compact HUD Position & Drag Controls"
+        title="HUD Drag Positioning & Behavior"
         description="Changes apply immediately in-game — no save needed."
         aside={
           hudLocked ? (
@@ -134,95 +133,67 @@ export function OverlaySettingsSection({
           )
         }
       >
-        <div className="grid items-center gap-5 px-4 py-3.5 md:grid-cols-[168px_minmax(0,1fr)_auto]">
-          {/* Mini preview of HUD vs. minimap placement */}
-          <div
-            aria-hidden
-            className="relative h-24 overflow-hidden rounded-[12px] bg-[linear-gradient(160deg,#1b2a22,#0f1712_60%,#142019)] shadow-[inset_0_0_0_1px_var(--md-sys-color-outline-variant)]"
-          >
-            <span
-              className={cx(
-                'absolute bottom-1.5 h-[38px] w-[38px] rounded bg-[#1f3b2a] shadow-[inset_0_0_0_1px_#3d6b4f]',
-                (draft.minimapSide ?? 'right') === 'left' ? 'left-1.5' : 'right-1.5'
-              )}
-            />
-            <span className="absolute bottom-1 left-1/2 -ml-7 h-2.5 w-14 rounded-[3px] bg-[#2d3b33]" />
-            <span
-              className={cx(
-                'absolute h-[22px] w-[46px] rounded-md transition-all duration-500',
-                hudLocked
-                  ? 'bg-[var(--md-sys-color-primary)] opacity-90'
-                  : 'bg-[var(--md-ext-warning)] shadow-[0_0_0_2px_var(--md-ext-warning),0_0_0_6px_rgba(243,192,107,0.25)]',
-                customHudCoords || !hudLocked
-                  ? 'bottom-11 right-[72px]'
-                  : (draft.minimapSide ?? 'right') === 'left'
-                    ? 'bottom-1.5 left-[50px]'
-                    : 'bottom-1.5 right-[50px]'
-              )}
-            />
-          </div>
-          <div className="min-w-0">
-            <div className="m3-title-s text-[var(--md-sys-color-on-surface)]">HUD Drag Positioning</div>
-            <p className="m3-body-s mt-0.5 text-[var(--md-sys-color-on-surface)] num">
-              {customHudCoords
-                ? `Custom position active (${customHudCoords.x}px, ${customHudCoords.y}px)`
-                : `Using corner preset: ${cornerLabel}`}
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+          <div className="min-w-0 flex-1">
+            <div className="m3-title-s text-[var(--md-sys-color-on-surface)]">Modular HUD Canvas</div>
             <p className="m3-body-s m3-muted mt-1">
-              Click <strong>Unlock HUD for Dragging</strong> (or use the system tray),{' '}
-              <strong>left click-hold and drag</strong> the overlay anywhere on your monitor, then
-              click <strong>Lock HUD Position</strong> so in-game clicks pass cleanly through.
+              Click <strong>Unlock HUD for Dragging</strong> (or use the system tray), drag widgets
+              into clear lanes away from League safe-zone guides (or nudge with Arrow keys), then click{' '}
+              <strong>Lock &amp; Save</strong>. Unlocked HUDs auto-lock after 90s in game.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 md:flex-col md:items-stretch">
-            <M3Button
-              variant={hudLocked ? 'tonal' : 'filled'}
-              size="sm"
-              disabled={!isTauri}
-              icon={hudLocked ? <LockOpen aria-hidden className="h-4 w-4" /> : <Lock aria-hidden className="h-4 w-4" />}
-              onClick={onToggleHudLock}
-              className={cx(
-                !hudLocked &&
-                  '!bg-[var(--md-ext-warning-container)] !text-[var(--md-ext-on-warning-container)]'
-              )}
-            >
-              {hudLocked ? 'Unlock HUD for Dragging' : 'Lock HUD Position'}
-            </M3Button>
-            <M3Button
-              variant="outlined"
-              size="sm"
-              disabled={!isTauri || !customHudCoords}
-              icon={<RotateCcw aria-hidden className="h-4 w-4" />}
-              onClick={onResetHudPosition}
-            >
-              Reset HUD Position
-            </M3Button>
-          </div>
+          <M3Button
+            variant={hudLocked ? 'tonal' : 'filled'}
+            size="sm"
+            disabled={!isTauri}
+            icon={hudLocked ? <LockOpen aria-hidden className="h-4 w-4" /> : <Lock aria-hidden className="h-4 w-4" />}
+            onClick={onToggleHudLock}
+            className={cx(
+              !hudLocked &&
+                '!bg-[var(--md-ext-warning-container)] !text-[var(--md-ext-on-warning-container)]'
+            )}
+          >
+            {hudLocked ? 'Unlock HUD for Dragging' : 'Lock HUD Position'}
+          </M3Button>
         </div>
 
         <SettingsRow
-          label="Compact HUD Corner"
-          htmlFor={cornerId}
-          description="Preset used when no custom drag position is saved."
+          label="HUD Layout Preset"
+          description="Applies curated widget positions designed to avoid League's native UI."
+          stacked
         >
-          <select
-            id={cornerId}
-            value={draft.hudCorner}
-            onChange={(e) => onOverlayPatch({ hudCorner: e.target.value as HudCorner })}
-            className={cx(SETTINGS_FIELD_CLASS, 'sm:w-60')}
-          >
-            {HUD_CORNERS.map((c) => (
-              <option key={c.value} value={c.value} className="bg-zinc-900">
-                {c.label}
-              </option>
-            ))}
-          </select>
+          <M3SegmentedButton<HudLayoutPreset>
+            ariaLabel="HUD Layout Preset"
+            size="sm"
+            className={SEG_CONTRAST_CLASS}
+            options={HUD_PRESET_OPTIONS}
+            value={activePreset}
+            onChange={(preset) => {
+              const widgets = HUD_LAYOUT_PRESETS[preset];
+              if (onSelectHudPreset) {
+                onSelectHudPreset(preset, widgets);
+              } else {
+                onSaveHudWidgets?.(widgets);
+              }
+            }}
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          label="Auto-show & lock HUD in-game"
+          description="Automatically displays and locks click-through HUD when a live League match starts, and hides it after game end."
+        >
+          <SettingsSwitch
+            ariaLabel="Auto-show & lock HUD in-game"
+            checked={autoShowHudInGame}
+            onChange={(next) => onToggleAutoShowHud?.(next)}
+          />
         </SettingsRow>
 
         <SettingsRow
           label="Global Hotkey"
           htmlFor={hotkeyId}
-          description="Show / hide the Compact HUD while in game."
+          description="Manually show or hide the Compact HUD while in game."
         >
           <select
             id={hotkeyId}
@@ -240,7 +211,7 @@ export function OverlaySettingsSection({
       </SettingsGroup>
 
       <SettingsGroup title="Appearance">
-        <SettingsRow label="HUD Scale" description="Use 125% on 1440p and 150% on high-DPI displays.">
+        <SettingsRow label="HUD Scale" description="Exact 100%, 125% (1440p), and 150% (4K) scaling.">
           <M3SegmentedButton
             ariaLabel="HUD Scale"
             size="sm"
@@ -252,26 +223,9 @@ export function OverlaySettingsSection({
         </SettingsRow>
 
         <SettingsRow
-          label="In-Game Minimap Side"
-          description="Match your League setting so the HUD never covers the minimap."
-        >
-          <M3SegmentedButton<MinimapSide>
-            ariaLabel="In-Game Minimap Side"
-            size="sm"
-            className={SEG_CONTRAST_CLASS}
-            options={[
-              { value: 'right', label: 'Right (Default)' },
-              { value: 'left', label: 'Left (Flipped)' },
-            ]}
-            value={draft.minimapSide ?? 'right'}
-            onChange={(value) => onOverlayPatch({ minimapSide: value })}
-          />
-        </SettingsRow>
-
-        <SettingsRow
           label="HUD Monitor Target"
           htmlFor={monitorId}
-          description="Where the transparent overlay is drawn."
+          description="Where the transparent overlay canvas is drawn."
         >
           <select
             id={monitorId}
@@ -289,9 +243,9 @@ export function OverlaySettingsSection({
         </SettingsRow>
 
         <SettingsRow
-          label="HUD Opacity"
+          label="HUD Card Alpha"
           htmlFor={opacityId}
-          description="Minimum 70% keeps tips readable over Summoner's Rift."
+          description="Adjusts backdrop alpha (70–100%) on each HUD card without dimming text readability."
         >
           <div className="flex min-w-[240px] items-center gap-3">
             <input

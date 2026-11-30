@@ -1,4 +1,16 @@
-import { BookmarkPlus, ExternalLink, Film, Pin, Trash2 } from 'lucide-react';
+import {
+  BookmarkPlus,
+  Check,
+  Edit3,
+  ExternalLink,
+  Film,
+  Maximize2,
+  Minimize2,
+  Pin,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { formatClock } from '../domain/liveCoachEngine';
 import {
@@ -15,9 +27,17 @@ import {
   seekRiotReplay,
   toAssetUrl,
   toggleRecordingPin,
+  updateRecordingClip,
 } from '../services/tauriBridge';
 import type { MatchRecordingBundle, RecordingClipRecord } from '../types/coaching';
-import { GlassSurface } from './GlassSurface';
+import { M3Card } from './m3/M3Card';
+
+export interface CuratedWatchMoment {
+  second: number;
+  title: string;
+  detail?: string;
+  severity?: string;
+}
 
 interface RecordingPlayerCardProps {
   matchId: string;
@@ -25,6 +45,7 @@ interface RecordingPlayerCardProps {
   activeSecond: number;
   isTauri: boolean;
   initialBundle?: MatchRecordingBundle | null;
+  curatedMoments?: CuratedWatchMoment[];
   onSelectSecond: (second: number) => void;
   onOpenSettings?: () => void;
 }
@@ -35,14 +56,22 @@ export function RecordingPlayerCard({
   activeSecond,
   isTauri,
   initialBundle = null,
+  curatedMoments,
   onSelectSecond,
   onOpenSettings,
 }: RecordingPlayerCardProps) {
   const [bundle, setBundle] = useState<MatchRecordingBundle | null>(initialBundle);
   const [assetUrl, setAssetUrl] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDeleteClipId, setConfirmDeleteClipId] = useState<string | null>(null);
+  const [theaterMode, setTheaterMode] = useState(false);
+  const [editingClipId, setEditingClipId] = useState<string | null>(null);
+  const [draftLabel, setDraftLabel] = useState('');
+  const [draftTags, setDraftTags] = useState('');
+  const [draftNotes, setDraftNotes] = useState('');
+  const [draftPinned, setDraftPinned] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mountedRef = useRef(true);
@@ -61,6 +90,8 @@ export function RecordingPlayerCard({
     activeMatchRef.current = matchId;
     setBundle(initialBundle);
     setConfirmDelete(false);
+    setConfirmDeleteClipId(null);
+    setEditingClipId(null);
     setNotice(null);
     pendingSeekTargetRef.current = null;
     if (!isTauri && !initialBundle) {
@@ -182,10 +213,65 @@ export function RecordingPlayerCard({
           ? { ...prev, clips: [...prev.clips, saved].sort((a, b) => a.gameTimeSec - b.gameTimeSec) }
           : prev
       );
-      setNotice(`Saved clip "${saved.label}" (-12s/+6s).`);
+      setNotice({ text: `Saved clip "${saved.label}" (-12s/+6s).`, tone: 'info' });
     } catch (err) {
       if (!mountedRef.current || activeMatchRef.current !== reqMatch) return;
-      setNotice(err instanceof Error ? err.message : 'Unable to save clip bookmark.');
+      setNotice({
+        text: err instanceof Error ? err.message : 'Unable to save clip bookmark.',
+        tone: 'error',
+      });
+    } finally {
+      if (mountedRef.current && activeMatchRef.current === reqMatch) {
+        setBusyAction(null);
+      }
+    }
+  }
+
+  function startEditingClip(clip: RecordingClipRecord) {
+    setEditingClipId(clip.id);
+    setConfirmDeleteClipId(null);
+    setDraftLabel(clip.label);
+    setDraftTags((clip.tags ?? []).join(', '));
+    setDraftNotes(clip.notes ?? '');
+    setDraftPinned(clip.pinned);
+  }
+
+  async function handleSaveClipEdit(clip: RecordingClipRecord) {
+    const reqMatch = matchId;
+    setBusyAction(`edit-${clip.id}`);
+    setNotice(null);
+    const parsedTags = draftTags
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const nextLabel = draftLabel.trim() || clip.label;
+    try {
+      const updated = await updateRecordingClip(
+        clip.id,
+        nextLabel,
+        draftNotes.trim(),
+        parsedTags,
+        draftPinned
+      );
+      if (!mountedRef.current || activeMatchRef.current !== reqMatch) return;
+      if (updated) {
+        setBundle((prev) =>
+          prev
+            ? {
+                ...prev,
+                clips: prev.clips.map((c) => (c.id === clip.id ? updated : c)),
+              }
+            : prev
+        );
+      }
+      setEditingClipId(null);
+      setNotice({ text: `Updated clip "${nextLabel}".`, tone: 'info' });
+    } catch (err) {
+      if (!mountedRef.current || activeMatchRef.current !== reqMatch) return;
+      setNotice({
+        text: err instanceof Error ? err.message : 'Unable to update clip details.',
+        tone: 'error',
+      });
     } finally {
       if (mountedRef.current && activeMatchRef.current === reqMatch) {
         setBusyAction(null);
@@ -203,13 +289,19 @@ export function RecordingPlayerCard({
       if (!mountedRef.current || activeMatchRef.current !== reqMatch) return;
       if (updated) {
         setBundle((prev) => (prev ? { ...prev, recording: updated } : prev));
-        setNotice(
-          updated.pinned ? 'Recording pinned (exempt from storage cap).' : 'Recording unpinned.'
-        );
+        setNotice({
+          text: updated.pinned
+            ? 'Recording pinned (exempt from storage cap).'
+            : 'Recording unpinned.',
+          tone: 'info',
+        });
       }
     } catch (err) {
       if (!mountedRef.current || activeMatchRef.current !== reqMatch) return;
-      setNotice(err instanceof Error ? err.message : 'Unable to update pin state.');
+      setNotice({
+        text: err instanceof Error ? err.message : 'Unable to update pin state.',
+        tone: 'error',
+      });
     } finally {
       if (mountedRef.current && activeMatchRef.current === reqMatch) {
         setBusyAction(null);
@@ -239,11 +331,14 @@ export function RecordingPlayerCard({
       if (!mountedRef.current || activeMatchRef.current !== reqMatch) return;
       setBundle((prev) => (prev ? { ...prev, recording: null, clips: [] } : prev));
       setConfirmDelete(false);
-      setNotice('Recording deleted from disk.');
+      setNotice({ text: 'Recording deleted from disk.', tone: 'info' });
     } catch (err) {
       if (!mountedRef.current || activeMatchRef.current !== reqMatch) return;
       if (prevAssetUrl) setAssetUrl(prevAssetUrl);
-      setNotice(err instanceof Error ? err.message : 'Unable to delete recording.');
+      setNotice({
+        text: err instanceof Error ? err.message : 'Unable to delete recording.',
+        tone: 'error',
+      });
     } finally {
       if (mountedRef.current && activeMatchRef.current === reqMatch) {
         setBusyAction(null);
@@ -260,9 +355,13 @@ export function RecordingPlayerCard({
       setBundle((prev) =>
         prev ? { ...prev, clips: prev.clips.filter((c) => c.id !== clip.id) } : prev
       );
+      setConfirmDeleteClipId(null);
     } catch (err) {
       if (!mountedRef.current || activeMatchRef.current !== reqMatch) return;
-      setNotice(err instanceof Error ? err.message : 'Unable to remove clip.');
+      setNotice({
+        text: err instanceof Error ? err.message : 'Unable to remove clip.',
+        tone: 'error',
+      });
     } finally {
       if (mountedRef.current && activeMatchRef.current === reqMatch) {
         setBusyAction(null);
@@ -278,10 +377,13 @@ export function RecordingPlayerCard({
       const target = resolveReplaySeekTarget(activeSecond);
       const res = await seekRiotReplay(matchId, target, true);
       if (!mountedRef.current || activeMatchRef.current !== reqMatch) return;
-      setNotice(res.message);
+      setNotice({ text: res.message, tone: 'info' });
     } catch (err) {
       if (!mountedRef.current || activeMatchRef.current !== reqMatch) return;
-      setNotice(err instanceof Error ? err.message : 'Unable to reach Riot Replay client.');
+      setNotice({
+        text: err instanceof Error ? err.message : 'Unable to reach Riot Replay client.',
+        tone: 'error',
+      });
     } finally {
       if (mountedRef.current && activeMatchRef.current === reqMatch) {
         setBusyAction(null);
@@ -290,10 +392,21 @@ export function RecordingPlayerCard({
   }
 
   const hasReplayFallback = Boolean(bundle?.rofl || bundle?.replayApiConnected);
+  const topMoments: CuratedWatchMoment[] =
+    curatedMoments && curatedMoments.length > 0
+      ? curatedMoments.slice(0, 3)
+      : [...(bundle?.clips ?? [])]
+          .sort((a, b) => Number(b.pinned) - Number(a.pinned) || a.gameTimeSec - b.gameTimeSec)
+          .slice(0, 3)
+          .map((c) => ({
+            second: c.startSec,
+            title: c.label,
+            detail: c.notes || undefined,
+          }));
 
   if (!recording) {
     return (
-      <GlassSurface className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+      <M3Card variant="module" className="flex flex-wrap items-center justify-between gap-3 !px-4 !py-3">
         <div className="flex items-center gap-2.5 text-xs">
           <Film className="h-4 w-4 shrink-0 text-white/[0.45]" />
           <div>
@@ -332,16 +445,44 @@ export function RecordingPlayerCard({
             </button>
           )}
         </div>
-        {notice && <p className="t-caption w-full text-amber-200">{notice}</p>}
-      </GlassSurface>
+        {topMoments.length > 0 && (
+          <div className="flex w-full flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--md-sys-color-primary)]">
+              <Sparkles className="h-3 w-3" />
+              3 Moments to Watch
+            </span>
+            {topMoments.map((moment, idx) => (
+              <button
+                key={`${moment.second}-${idx}`}
+                type="button"
+                onClick={() => onSelectSecond(Math.round(moment.second))}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-[11px] text-white/[0.85] hover:bg-white/[0.08]"
+              >
+                {idx + 1}. {moment.title} · {formatClock(moment.second)}
+              </button>
+            ))}
+          </div>
+        )}
+        {notice && (
+          <p
+            className={`t-caption w-full rounded-lg px-2.5 py-1.5 ${
+              notice.tone === 'error'
+                ? 'border border-[var(--md-sys-color-error)]/40 bg-[var(--md-sys-color-error-container)]/40 text-[var(--md-sys-color-on-error-container)]'
+                : 'text-amber-200'
+            }`}
+          >
+            {notice.text}
+          </p>
+        )}
+      </M3Card>
     );
   }
 
   return (
-    <GlassSurface className="space-y-3 p-4">
+    <M3Card variant="module" className="space-y-3 !p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <Film className="h-4 w-4 text-emerald-300" />
+          <Film className="h-4 w-4 text-[var(--bj-ally)]" />
           <span className="font-semibold text-white/[0.92]">Match Recording</span>
           <span className="tabular-nums text-white/[0.55]">
             {recording.height}p{recording.fps} · {formatStorageBytes(recording.sizeBytes)} · Synced{' '}
@@ -358,6 +499,15 @@ export function RecordingPlayerCard({
           >
             <BookmarkPlus className="h-3.5 w-3.5" />
             Save -12s/+6s Clip
+          </button>
+          <button
+            type="button"
+            aria-pressed={theaterMode}
+            onClick={() => setTheaterMode((prev) => !prev)}
+            className="lg-btn-glass inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white/[0.85]"
+          >
+            {theaterMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            {theaterMode ? 'Standard View' : 'Theater Mode'}
           </button>
           <button
             type="button"
@@ -387,26 +537,40 @@ export function RecordingPlayerCard({
               type="button"
               disabled={busyAction !== null}
               onClick={() => setConfirmDelete(true)}
-              className="lg-btn-glass inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-200 disabled:opacity-50"
+              className="lg-btn-glass inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--bj-enemy)] disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
               Delete
             </button>
           ) : (
-            <button
-              type="button"
-              disabled={busyAction !== null}
-              onClick={() => void handleDeleteRecording()}
-              className="rounded-[7px] border border-rose-400/45 bg-rose-500/20 px-2.5 py-1 text-xs font-semibold text-rose-100 disabled:opacity-50"
-            >
-              Confirm Delete
-            </button>
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void handleDeleteRecording()}
+                className="rounded-[7px] border border-[var(--md-sys-color-error)]/45 bg-[var(--md-sys-color-error-container)] px-2.5 py-1 text-xs font-semibold text-[var(--md-sys-color-on-error-container)] disabled:opacity-50"
+              >
+                Confirm Delete
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => setConfirmDelete(false)}
+                className="lg-btn-glass px-2.5 py-1 text-xs font-medium text-white/[0.8]"
+              >
+                Cancel
+              </button>
+            </div>
           )}
         </div>
       </div>
 
       {assetUrl && (
-        <div className="overflow-hidden rounded-[8px] border border-white/[0.08] bg-black">
+        <div
+          className={`overflow-hidden rounded-[8px] border border-white/[0.08] bg-black ${
+            theaterMode ? 'shadow-[0_18px_48px_rgba(0,0,0,0.65)]' : ''
+          }`}
+        >
           <video
             ref={videoRef}
             src={assetUrl}
@@ -418,41 +582,177 @@ export function RecordingPlayerCard({
               pendingSeekTargetRef.current = null;
             }}
             onTimeUpdate={handleVideoTimeUpdate}
-            className="max-h-[340px] w-full"
+            className={`${theaterMode ? 'max-h-[560px]' : 'max-h-[340px]'} w-full transition-[max-height] duration-200`}
           />
         </div>
       )}
 
-      {bundle && bundle.clips.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="t-caption mr-1 text-white/[0.52]">Clips:</span>
-          {bundle.clips.map((clip) => (
-            <div
-              key={clip.id}
-              className="inline-flex items-center rounded-[7px] border border-white/[0.1] bg-white/[0.04] text-xs"
+      {topMoments.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-white/[0.08] bg-white/[0.03] px-3 py-2">
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--md-sys-color-primary)]">
+            <Sparkles className="h-3 w-3" />
+            3 Moments to Watch:
+          </span>
+          {topMoments.map((moment, idx) => (
+            <button
+              key={`${moment.second}-${idx}`}
+              type="button"
+              onClick={() => onSelectSecond(Math.round(moment.second))}
+              title={moment.detail}
+              className="rounded-[7px] border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-xs text-white/[0.88] hover:border-white/[0.22] hover:bg-white/[0.08]"
             >
-              <button
-                type="button"
-                onClick={() => onSelectSecond(Math.round(clip.startSec))}
-                className="px-2.5 py-1 text-white/[0.85] hover:text-white"
-              >
-                {clip.label} ({formatClock(clip.startSec)})
-              </button>
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                aria-label={`Remove clip ${clip.label}`}
-                onClick={() => void handleDeleteClip(clip)}
-                className="border-l border-white/[0.08] px-1.5 py-1 text-white/[0.45] hover:text-rose-200 disabled:opacity-40"
-              >
-                ×
-              </button>
-            </div>
+              {idx + 1}. {moment.title} · {formatClock(moment.second)}
+            </button>
           ))}
         </div>
       )}
 
-      {notice && <p className="t-caption text-emerald-200">{notice}</p>}
-    </GlassSurface>
+      {bundle && bundle.clips.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="t-caption mr-1 text-white/[0.52]">Clips:</span>
+            {bundle.clips.map((clip) => (
+              <div
+                key={clip.id}
+                className="inline-flex items-center rounded-[7px] border border-white/[0.1] bg-white/[0.04] text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectSecond(Math.round(clip.startSec))}
+                  className="px-2.5 py-1 text-white/[0.85] hover:text-white"
+                >
+                  {clip.label} ({formatClock(clip.startSec)})
+                </button>
+                {clip.tags && clip.tags.length > 0 && (
+                  <span className="border-l border-white/[0.08] px-1.5 py-1 text-[10px] text-[var(--md-sys-color-primary)]">
+                    {clip.tags.join(', ')}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  aria-label={`Edit clip ${clip.label}`}
+                  onClick={() => startEditingClip(clip)}
+                  className="border-l border-white/[0.08] px-1.5 py-1 text-white/[0.45] hover:text-white disabled:opacity-40"
+                >
+                  <Edit3 className="h-3 w-3" />
+                </button>
+                {confirmDeleteClipId === clip.id ? (
+                  <span className="inline-flex items-center gap-1 border-l border-white/[0.08] px-1.5 py-0.5">
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleDeleteClip(clip)}
+                      className="text-[11px] font-semibold text-[var(--md-sys-color-error)] hover:underline disabled:opacity-40"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteClipId(null)}
+                      className="text-[11px] text-white/[0.6] hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    aria-label={`Remove clip ${clip.label}`}
+                    onClick={() => setConfirmDeleteClipId(clip.id)}
+                    className="border-l border-white/[0.08] px-1.5 py-1 text-white/[0.45] hover:text-[var(--bj-enemy)] disabled:opacity-40"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {editingClipId &&
+            (() => {
+              const target = bundle.clips.find((c) => c.id === editingClipId);
+              if (!target) return null;
+              return (
+                <div className="space-y-2 rounded-[10px] border border-white/[0.12] bg-white/[0.03] p-3 text-xs">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="t-caption text-white/[0.6]">Label</span>
+                      <input
+                        type="text"
+                        value={draftLabel}
+                        onChange={(e) => setDraftLabel(e.target.value)}
+                        className="mt-1 w-full rounded-[7px] border border-white/[0.14] bg-black/30 px-2.5 py-1 text-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="t-caption text-white/[0.6]">Tags (comma-separated)</span>
+                      <input
+                        type="text"
+                        value={draftTags}
+                        onChange={(e) => setDraftTags(e.target.value)}
+                        placeholder="gank, objective, positioning"
+                        className="mt-1 w-full rounded-[7px] border border-white/[0.14] bg-black/30 px-2.5 py-1 text-white"
+                      />
+                    </label>
+                  </div>
+                  <label className="block">
+                    <span className="t-caption text-white/[0.6]">Review Notes</span>
+                    <textarea
+                      rows={2}
+                      value={draftNotes}
+                      onChange={(e) => setDraftNotes(e.target.value)}
+                      placeholder="What did you learn from this clip?"
+                      className="mt-1 w-full rounded-[7px] border border-white/[0.14] bg-black/30 px-2.5 py-1 text-white"
+                    />
+                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-white/[0.8]">
+                      <input
+                        type="checkbox"
+                        checked={draftPinned}
+                        onChange={(e) => setDraftPinned(e.target.checked)}
+                      />
+                      Pin clip to Top Moments
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleSaveClipEdit(target)}
+                        className="inline-flex items-center gap-1 rounded-[7px] bg-[var(--md-sys-color-primary)] px-2.5 py-1 font-medium text-[var(--md-sys-color-on-primary)] disabled:opacity-50"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingClipId(null)}
+                        className="inline-flex items-center gap-1 rounded-[7px] border border-white/[0.14] px-2.5 py-1 text-white/[0.75]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+        </div>
+      )}
+
+      {notice && (
+        <p
+          className={`t-caption rounded-lg px-2.5 py-1.5 ${
+            notice.tone === 'error'
+              ? 'border border-[var(--md-sys-color-error)]/40 bg-[var(--md-sys-color-error-container)]/40 text-[var(--md-sys-color-on-error-container)]'
+              : 'text-[var(--bj-ally)]'
+          }`}
+        >
+          {notice.text}
+        </p>
+      )}
+    </M3Card>
   );
 }

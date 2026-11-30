@@ -42,7 +42,9 @@ describe('AboutUpdatesSection', () => {
     expect(screen.getByText(/paused during Champ Select/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'View Changelog' }));
-    expect(screen.getByText(/Tauri v2 Auto-Updater with In-Game Safety Gate/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Tauri v2 Auto-Updater with In-Game Safety Gate/i)
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Logs Folder' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Explorer launch failed');

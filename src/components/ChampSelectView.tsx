@@ -1149,6 +1149,18 @@ export function ChampSelectView({
     </div>
   );
 
+  const timerSecondsLeft =
+    sanitized.timer && sanitized.timer.adjustedTimeLeftInPhase > 0
+      ? Math.max(0, Math.ceil(sanitized.timer.adjustedTimeLeftInPhase / 1000))
+      : null;
+  const activeChampionId = selectedChampionId ?? (localSlot?.championId ?? 0);
+  const hasDedicatedPlaybook =
+    activeChampionId > 0
+      ? isAdcMode
+        ? Boolean(findAdcChampionById(activeChampionId))
+        : Boolean(findJungleChampionById(activeChampionId))
+      : null;
+
   const header = (
     <div className="space-y-3">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -1161,17 +1173,35 @@ export function ChampSelectView({
             {isAdcMode ? 'support synergy & likely bot matchup' : 'comp gaps & matchup'}
           </p>
         </div>
-        {sanitized.isRankedSoloDuo && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {timerSecondsLeft !== null && (
+            <M3Chip tone="primary" size="sm" className="num">
+              {sanitized.timer?.phase ?? 'Phase'} · {timerSecondsLeft}s
+            </M3Chip>
+          )}
+          {hasDedicatedPlaybook !== null && (
+            <M3Chip
+              tone={hasDedicatedPlaybook ? 'success' : 'warning'}
+              size="sm"
+              title={
+                hasDedicatedPlaybook
+                  ? 'Full BetterJungler champion playbook & matchup data loaded'
+                  : 'Outside dedicated roster — using generic team-comp & fallback heuristics'
+              }
+            >
+              {hasDedicatedPlaybook ? 'Dedicated Playbook' : 'Generic Fallback'}
+            </M3Chip>
+          )}
           <M3Chip
             tone="plain"
             size="sm"
             className={ON_SURFACE}
             icon={<Lock aria-hidden />}
-            title="Solo/Duo: other players are shown as Ally N / Enemy N; enemy positions are inferred, never guaranteed."
+            title="Enemy player identities are masked across all queues; enemy lane assignments are inferred, never guaranteed."
           >
-            Solo/Duo anonymity enforced
+            {sanitized.isRankedSoloDuo ? 'Solo/Duo anonymity enforced' : 'Enemy slots masked'}
           </M3Chip>
-        )}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

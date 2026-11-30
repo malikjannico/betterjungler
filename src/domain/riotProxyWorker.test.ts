@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   handleRiotProxyRequest,
+  signProxyRequest,
   type Env,
   type RateLimitEntry,
 } from '../../proxy/src/index';
@@ -55,7 +56,53 @@ describe('Cloudflare Worker Riot API Proxy', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('rejects disallowed hosts, disallowed path prefixes, empty paths, and traversal attempts', async () => {
+  it('verifies HMAC signatures when PROXY_HMAC_SECRET is configured', async () => {
+    const secret = 'test-hmac-secret-value';
+    const envWithHmac: Env = { ...TEST_ENV, PROXY_HMAC_SECRET: secret };
+    const nowMs = 1_700_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const pathname = '/euw1/lol/status/v4/platform-data';
+    const validSig = await signProxyRequest(secret, nowSec, 'GET', pathname);
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+    const okRes = await handleRiotProxyRequest(
+      makeRequest(pathname, {
+        headers: {
+          'X-App-Timestamp': String(nowSec),
+          'X-App-Signature': validSig,
+        },
+      }),
+      envWithHmac,
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
+    );
+    expect(okRes.status).toBe(200);
+
+    const expiredRes = await handleRiotProxyRequest(
+      makeRequest(pathname, {
+        headers: {
+          'X-App-Timestamp': String(nowSec - 600),
+          'X-App-Signature': await signProxyRequest(secret, nowSec - 600, 'GET', pathname),
+        },
+      }),
+      envWithHmac,
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
+    );
+    expect(expiredRes.status).toBe(403);
+
+    const tamperedRes = await handleRiotProxyRequest(
+      makeRequest(pathname, {
+        headers: {
+          'X-App-Timestamp': String(nowSec),
+          'X-App-Signature': '0'.repeat(64),
+        },
+      }),
+      envWithHmac,
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
+    );
+    expect(tamperedRes.status).toBe(403);
+  });
+
+  it('rejects disallowed hosts, disallowed path prefixes, traversal attempts, and unallowlisted query params', async () => {
     const rateMap = new Map<string, RateLimitEntry>();
     const fetchSpy = vi.fn();
 
@@ -67,9 +114,12 @@ describe('Cloudflare Worker Riot API Proxy', () => {
       '/euw1/lol/clash/v1/tournaments',
       '/euw1/lol/match/v5/../status/v4/platform-data',
       '/euw1/lol/status/%2e%2e/platform-data',
+      '/euw1/lol/status/%252e%252e/platform-data',
       '/euw1/lol/status/v4%5cplatform-data',
       '/euw1/lol/status/v4/platform-data/extra',
       '/euw1/lol/league/v4/challengerleagues/by-queue/RANKED_FLEX_SR',
+      '/europe/lol/match/v5/matches/by-puuid/abc-123/ids?count=100',
+      '/europe/lol/match/v5/matches/by-puuid/abc-123/ids?evil=1',
     ];
 
     for (const p of badPaths) {
@@ -77,7 +127,7 @@ describe('Cloudflare Worker Riot API Proxy', () => {
         fetchFn: fetchSpy,
         rateMap,
       });
-      expect(res.status).toBe(403);
+      expect(res.status, `Expected 403 for ${p}`).toBe(403);
     }
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -104,14 +154,19 @@ describe('Cloudflare Worker Riot API Proxy', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('relays valid allowlisted requests with server-side X-Riot-Token and never leaks the key', async () => {
+  it('forwards all Riot rate-limit headers and never leaks the API key', async () => {
     const rateMap = new Map<string, RateLimitEntry>();
     const fetchSpy = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ id: 'EUW1' }), {
         status: 200,
         headers: {
           'Content-Type': 'application/json',
+          'Retry-After': '7',
+          'X-App-Rate-Limit': '20:1,100:120',
           'X-App-Rate-Limit-Count': '1:1,1:120',
+          'X-Method-Rate-Limit': '500:10',
+          'X-Method-Rate-Limit-Count': '2:10',
+          'X-Rate-Limit-Type': 'application',
         },
       })
     );
@@ -132,7 +187,46 @@ describe('Cloudflare Worker Riot API Proxy', () => {
     expect(sentHeaders['X-Riot-Token']).toBe('RGAPI-secret-server-key');
     const bodyText = await res.text();
     expect(bodyText).not.toContain('RGAPI-secret-server-key');
+    expect(res.headers.get('Retry-After')).toBe('7');
+    expect(res.headers.get('X-App-Rate-Limit')).toBe('20:1,100:120');
     expect(res.headers.get('X-App-Rate-Limit-Count')).toBe('1:1,1:120');
+    expect(res.headers.get('X-Method-Rate-Limit')).toBe('500:10');
+    expect(res.headers.get('X-Method-Rate-Limit-Count')).toBe('2:10');
+    expect(res.headers.get('X-Rate-Limit-Type')).toBe('application');
+  });
+
+  it('uses native RIOT_RATE_LIMITER binding and ignores spoofable X-Forwarded-For', async () => {
+    const seenKeys: string[] = [];
+    const envWithLimiter: Env = {
+      ...TEST_ENV,
+      RIOT_RATE_LIMITER: {
+        limit: async ({ key }) => {
+          seenKeys.push(key);
+          return { success: seenKeys.length <= 1 };
+        },
+      },
+    };
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+    const first = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { 'X-App-Client': 'betterjungler', 'X-Forwarded-For': '9.9.9.9' },
+      }),
+      envWithLimiter,
+      { fetchFn: fetchSpy }
+    );
+    expect(first.status).toBe(200);
+    expect(seenKeys[0]).toBe('unknown');
+
+    const second = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { 'X-App-Client': 'betterjungler', 'CF-Connecting-IP': '1.2.3.4' },
+      }),
+      envWithLimiter,
+      { fetchFn: fetchSpy }
+    );
+    expect(second.status).toBe(429);
+    expect(seenKeys[1]).toBe('1.2.3.4');
   });
 
   it('enforces bounded per-IP sliding-window rate limiting and evicts stale/overflow entries', async () => {
@@ -177,7 +271,6 @@ describe('Cloudflare Worker Riot API Proxy', () => {
     expect(limitedRes.status).toBe(429);
     expect(limitedRes.headers.get('Retry-After')).toBe('10');
 
-    // Fill second IP and trigger bounded eviction on third IP
     await handleRiotProxyRequest(
       makeRequest('/euw1/lol/status/v4/platform-data', {
         headers: { 'X-App-Client': 'betterjungler', 'CF-Connecting-IP': '5.6.7.8' },

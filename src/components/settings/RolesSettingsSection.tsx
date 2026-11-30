@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Crosshair, Trees } from 'lucide-react';
 import { saveSettings } from '../../services/tauriBridge';
-import type { CoachedRole, UserSettings } from '../../types/coaching';
+import type { AppThemeMode, CoachedRole, UserSettings } from '../../types/coaching';
 import { M3Chip, M3SegmentedButton, type M3SegmentedOption } from '../m3';
 import {
   SEG_CONTRAST_CLASS,
@@ -20,7 +20,7 @@ export const ROLE_LABELS: Record<CoachedRole, string> = {
   bottom: 'ADC',
 };
 
-const COMING_LATER = 'Coming later · Global objectives only in live HUD';
+const COMING_LATER = 'Coming later · Universal live fundamentals shown in-game';
 
 const PRIMARY_OPTIONS: ReadonlyArray<M3SegmentedOption<PrimaryRoleOption>> = [
   { value: 'jungle', label: 'Jungle', icon: <Trees aria-hidden /> },
@@ -28,6 +28,12 @@ const PRIMARY_OPTIONS: ReadonlyArray<M3SegmentedOption<PrimaryRoleOption>> = [
   { value: 'top', label: 'Top', disabled: true, title: COMING_LATER },
   { value: 'mid', label: 'Mid', disabled: true, title: COMING_LATER },
   { value: 'support', label: 'Support', disabled: true, title: COMING_LATER },
+];
+
+const THEME_OPTIONS: ReadonlyArray<M3SegmentedOption<AppThemeMode>> = [
+  { value: 'dark', label: 'Dark (Default)' },
+  { value: 'high-contrast', label: 'High Contrast' },
+  { value: 'light', label: 'Light' },
 ];
 
 /** Category-list summary, e.g. "Jungle Primary · ADC Secondary". */
@@ -50,13 +56,12 @@ export function RolesSettingsSection({ settings, notify, onSettingsChanged }: Ro
   const secondaryRole: CoachedRole | undefined =
     settings.secondaryRole && settings.secondaryRole !== primaryRole ? settings.secondaryRole : undefined;
   const autoDetectRole = settings.autoDetectRole !== false;
+  const autoSwitchTabs = settings.autoSwitchTabs !== false;
+  const showAdaptiveBuilds = settings.showAdaptiveBuilds !== false;
+  const theme: AppThemeMode = settings.theme ?? 'dark';
 
-  /** Role choices apply instantly (like overlay prefs); optimistic with rollback on failure. */
-  function persist(patch: {
-    primaryRole: CoachedRole;
-    secondaryRole: CoachedRole | undefined;
-    autoDetectRole: boolean;
-  }) {
+  /** Preferences apply instantly with optimistic update + rollback on failure. */
+  function persist(patch: Partial<UserSettings>, message = 'Role & interface preferences saved.') {
     const previous = settings;
     const next: UserSettings = { ...settings, ...patch };
     notify.clear();
@@ -64,11 +69,11 @@ export function RolesSettingsSection({ settings, notify, onSettingsChanged }: Ro
     onSettingsChanged(next);
     void saveSettings(next)
       .then(() => {
-        notify.status('Role preferences saved.');
+        notify.status(message);
       })
       .catch((err) => {
         onSettingsChanged(previous);
-        notify.error(err instanceof Error ? err.message : 'Failed to save role preferences.');
+        notify.error(err instanceof Error ? err.message : 'Failed to save preferences.');
       })
       .finally(() => setSaving(false));
   }
@@ -116,10 +121,12 @@ export function RolesSettingsSection({ settings, notify, onSettingsChanged }: Ro
             className={SEG_CONTRAST_CLASS}
             onChange={(value) => {
               if (value !== 'jungle' && value !== 'bottom') return;
-              // Picking the current secondary as primary swaps the two.
               const nextSecondary =
                 secondaryRole === value ? primaryRole : secondaryRole;
-              persist({ primaryRole: value, secondaryRole: nextSecondary, autoDetectRole });
+              persist(
+                { primaryRole: value, secondaryRole: nextSecondary, autoDetectRole },
+                'Role preferences saved.'
+              );
             }}
           />
           <p className="m3-body-s m3-muted">
@@ -138,25 +145,30 @@ export function RolesSettingsSection({ settings, notify, onSettingsChanged }: Ro
             value={secondaryRole ?? 'none'}
             className={SEG_CONTRAST_CLASS}
             onChange={(value) =>
-              persist({
-                primaryRole,
-                secondaryRole: value === 'none' ? undefined : value,
-                autoDetectRole,
-              })
+              persist(
+                {
+                  primaryRole,
+                  secondaryRole: value === 'none' ? undefined : value,
+                  autoDetectRole,
+                },
+                'Role preferences saved.'
+              )
             }
           />
         </SettingsRow>
       </SettingsGroup>
 
-      <SettingsGroup title="Detection">
+      <SettingsGroup title="Detection & App Preferences">
         <SettingsRow
           label="Auto-detect role from Champ Select & Live Game"
-          description="Reads your assigned position via the LCU / Live Client Data and switches the coaching pack automatically. Off-role games fall back to global objective tips."
+          description="Reads your assigned position via the LCU / Live Client Data and switches the coaching pack automatically. Off-role games show universal CS, 14:00 plate & objective telemetry."
         >
           <SettingsSwitch
             ariaLabel="Auto-detect role from Champ Select & Live Game"
             checked={autoDetectRole}
-            onChange={(next) => persist({ primaryRole, secondaryRole, autoDetectRole: next })}
+            onChange={(next) =>
+              persist({ primaryRole, secondaryRole, autoDetectRole: next }, 'Role preferences saved.')
+            }
           />
         </SettingsRow>
         {!autoDetectRole && (
@@ -167,6 +179,43 @@ export function RolesSettingsSection({ settings, notify, onSettingsChanged }: Ro
             </SettingsNotice>
           </div>
         )}
+
+        <SettingsRow
+          label="Theme"
+          description="Switch between Rift Teal Dark, WCAG High-Contrast Dark, and Light surfaces."
+          stacked
+        >
+          <M3SegmentedButton<AppThemeMode>
+            ariaLabel="App Theme"
+            size="sm"
+            options={THEME_OPTIONS}
+            value={theme}
+            className={SEG_CONTRAST_CLASS}
+            onChange={(nextTheme) => persist({ theme: nextTheme }, 'Theme preference saved.')}
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          label="Auto-switch tabs on game phase change"
+          description="Automatically jumps between Champ Select, Win Plan, Live Coach, and Post-Game when League transitions."
+        >
+          <SettingsSwitch
+            ariaLabel="Auto-switch tabs on game phase change"
+            checked={autoSwitchTabs}
+            onChange={(next) => persist({ autoSwitchTabs: next }, 'Tab switching preference saved.')}
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          label="Show live adaptive build suggestions"
+          description="Display reactive item pivots and next-buy cards during live matches (can be disabled for clean Riot-conservative telemetry)."
+        >
+          <SettingsSwitch
+            ariaLabel="Show live adaptive build suggestions"
+            checked={showAdaptiveBuilds}
+            onChange={(next) => persist({ showAdaptiveBuilds: next }, 'Build preference saved.')}
+          />
+        </SettingsRow>
       </SettingsGroup>
     </div>
   );

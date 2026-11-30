@@ -5,9 +5,40 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use crate::lcu::assert_loopback_url;
+use crate::lcu::{assert_loopback_url, LockfileCredentials};
 
 const REPLAY_PLAYBACK_URL: &str = "https://127.0.0.1:2999/replay/playback";
+
+pub fn validate_lol_install_path(raw: &str) -> AppResult<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::SecurityPolicy(
+            "League install path cannot be empty.".to_string(),
+        ));
+    }
+    if trimmed.starts_with(r"\\") {
+        return Err(AppError::SecurityPolicy(
+            "League install path cannot be a network UNC share.".to_string(),
+        ));
+    }
+    let root = PathBuf::from(trimmed);
+    if !root.is_absolute() || !root.is_dir() {
+        return Err(AppError::ReplayApi(format!(
+            "League install directory does not exist: {}",
+            root.display()
+        )));
+    }
+    let canon = std::fs::canonicalize(&root)
+        .map_err(|e| AppError::ReplayApi(format!("Invalid League install directory: {e}")))?;
+    let has_client = canon.join("LeagueClient.exe").is_file();
+    let has_game = canon.join("Game").join("League of Legends.exe").is_file();
+    if !has_client && !has_game {
+        return Err(AppError::SecurityPolicy(
+            "Directory does not look like a League of Legends installation (missing LeagueClient.exe or Game/League of Legends.exe).".to_string(),
+        ));
+    }
+    Ok(canon)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,40 +218,31 @@ pub fn set_game_cfg_replay_api(
     lol_install_path: &str,
     enable: bool,
 ) -> AppResult<GameCfgReplayStatus> {
-    let install_root = PathBuf::from(lol_install_path);
-    if !install_root.is_dir() {
-        return Err(AppError::Storage(format!(
-            "League install directory does not exist: {}",
-            install_root.display()
+    let install_root = validate_lol_install_path(lol_install_path)?;
+    let cfg_path = resolve_game_cfg_path(&strip_windows_verbatim_prefix(&install_root));
+    if !cfg_path.is_file() {
+        return Err(AppError::ReplayApi(format!(
+            "League game.cfg not found at {}. Launch League of Legends once before toggling EnableReplayApi.",
+            cfg_path.display()
         )));
     }
-    let cfg_path = resolve_game_cfg_path(lol_install_path);
-    let parent = cfg_path
-        .parent()
-        .ok_or_else(|| AppError::Storage("Invalid game.cfg path".to_string()))?;
-    std::fs::create_dir_all(parent).map_err(|e| AppError::Storage(e.to_string()))?;
 
-    let existing = if cfg_path.exists() {
-        std::fs::read_to_string(&cfg_path).map_err(|e| {
-            AppError::Storage(format!(
-                "Unable to read existing game.cfg (close League first): {e}"
-            ))
-        })?
-    } else {
-        String::new()
-    };
+    let existing = std::fs::read_to_string(&cfg_path).map_err(|e| {
+        AppError::ReplayApi(format!(
+            "Unable to read existing game.cfg (close League first): {e}"
+        ))
+    })?;
 
-    if cfg_path.exists() {
-        let bak_path = cfg_path.with_extension("cfg.bak");
-        if !bak_path.exists() {
-            std::fs::copy(&cfg_path, &bak_path).map_err(|e| AppError::Storage(e.to_string()))?;
-        }
+    let bak_path = cfg_path.with_extension("cfg.bak");
+    if !bak_path.exists() {
+        std::fs::copy(&cfg_path, &bak_path).map_err(|e| AppError::ReplayApi(e.to_string()))?;
     }
 
     let updated = rewrite_game_cfg_replay_api(&existing, enable);
     let tmp_path = cfg_path.with_extension("cfg.tmp");
-    std::fs::write(&tmp_path, updated.as_bytes()).map_err(|e| AppError::Storage(e.to_string()))?;
-    std::fs::rename(&tmp_path, &cfg_path).map_err(|e| AppError::Storage(e.to_string()))?;
+    std::fs::write(&tmp_path, updated.as_bytes())
+        .map_err(|e| AppError::ReplayApi(e.to_string()))?;
+    std::fs::rename(&tmp_path, &cfg_path).map_err(|e| AppError::ReplayApi(e.to_string()))?;
 
     Ok(inspect_game_cfg(lol_install_path))
 }
@@ -396,6 +418,45 @@ fn strip_windows_verbatim_prefix(path: &Path) -> String {
     raw.to_string()
 }
 
+/// Triggers official LCU replay playback (`POST /lol-replays/v1/rofls/{gameId}/watch`)
+/// when the League Client is running, avoiding direct process spawning.
+pub async fn launch_lcu_replay(
+    client: &Client,
+    creds: &LockfileCredentials,
+    match_id: &str,
+) -> AppResult<()> {
+    let (_, numeric_id) = match_id.trim().split_once('_').ok_or_else(|| {
+        AppError::ReplayApi("Invalid Match-V5 ID for LCU replay watch.".to_string())
+    })?;
+    if numeric_id.is_empty() || !numeric_id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::ReplayApi(
+            "Match ID numeric suffix is invalid for LCU replay watch.".to_string(),
+        ));
+    }
+    let url = assert_loopback_url(&format!(
+        "{}://127.0.0.1:{}/lol-replays/v1/rofls/{numeric_id}/watch",
+        creds.protocol, creds.port
+    ))?;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    let token = STANDARD.encode(format!("riot:{}", creds.password));
+    let res = client
+        .post(url)
+        .header("Authorization", format!("Basic {token}"))
+        .json(&serde_json::json!({}))
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .map_err(|e| AppError::ReplayApi(format!("LCU replay watch request failed: {e}")))?;
+    if !res.status().is_success() {
+        return Err(AppError::ReplayApi(format!(
+            "LCU replay watch returned HTTP {}",
+            res.status()
+        )));
+    }
+    Ok(())
+}
+
 pub fn launch_rofl_replay(lol_install_path: &str, rofl: &RoflReplayInfo) -> AppResult<()> {
     let rofl_path = PathBuf::from(&rofl.file_path);
     let ext_ok = rofl_path
@@ -406,24 +467,22 @@ pub fn launch_rofl_replay(lol_install_path: &str, rofl: &RoflReplayInfo) -> AppR
         .map(|m| m.file_type().is_file())
         .unwrap_or(false);
     if !ext_ok || !rofl_is_regular {
-        return Err(AppError::Storage(
+        return Err(AppError::ReplayApi(
             "Replay .rofl file could not be verified on disk.".to_string(),
         ));
     }
 
-    let install_root = PathBuf::from(lol_install_path);
-    let game_dir = install_root.join("Game");
+    let root_canon = validate_lol_install_path(lol_install_path)?;
+    let game_dir = root_canon.join("Game");
     let exe_path = game_dir.join("League of Legends.exe");
     if !exe_path.is_file() {
-        return Err(AppError::Storage(format!(
+        return Err(AppError::ReplayApi(format!(
             "League of Legends.exe not found at {}",
             exe_path.display()
         )));
     }
-    let root_canon = std::fs::canonicalize(&install_root)
-        .map_err(|e| AppError::Storage(format!("Invalid League install directory: {e}")))?;
     let exe_canon = std::fs::canonicalize(&exe_path)
-        .map_err(|e| AppError::Storage(format!("Invalid League executable path: {e}")))?;
+        .map_err(|e| AppError::ReplayApi(format!("Invalid League executable path: {e}")))?;
     if !exe_canon.starts_with(&root_canon) {
         return Err(AppError::SecurityPolicy(
             "League executable path escapes configured install directory.".to_string(),

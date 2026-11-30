@@ -48,9 +48,24 @@ describe('Tauri v2 command & capability ACL sync', () => {
       ).toBe(true);
     }
 
+    const forbiddenWildcards = [
+      'core:default',
+      'core:event:default',
+      'core:event:allow-emit',
+      'core:event:allow-emit-to',
+    ];
+    for (const perm of forbiddenWildcards) {
+      expect(defaultPerms.has(perm), `default.json must not grant ${perm}`).toBe(false);
+    }
+
     const hudPerms = new Set(hudCap.permissions);
+    for (const perm of forbiddenWildcards) {
+      expect(hudPerms.has(perm), `hud.json must not grant ${perm}`).toBe(false);
+    }
+    expect(hudPerms.has('core:event:allow-listen')).toBe(true);
     expect(hudPerms.has('allow-set-hud-locked')).toBe(true);
     expect(hudPerms.has('allow-save-hud-widgets')).toBe(true);
     expect(hudPerms.has('allow-reset-hud-widgets')).toBe(true);
+    expect(hudPerms.has('allow-get-climb-goals')).toBe(true);
   });
 });

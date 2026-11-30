@@ -36,6 +36,7 @@ pub struct HudPreferencesPayload {
 #[derive(Clone)]
 pub struct OverlayController {
     hud_visible: Arc<AtomicBool>,
+    unlocked_since: Arc<Mutex<Option<std::time::Instant>>>,
     prefs: Arc<Mutex<HudPreferencesPayload>>,
     current_hotkey: Arc<Mutex<Option<String>>>,
 }
@@ -44,6 +45,7 @@ impl Default for OverlayController {
     fn default() -> Self {
         Self {
             hud_visible: Arc::new(AtomicBool::new(false)),
+            unlocked_since: Arc::new(Mutex::new(None)),
             prefs: Arc::new(Mutex::new(HudPreferencesPayload {
                 hud_corner: "beside-minimap".to_string(),
                 overlay_hotkey: "Alt+J".to_string(),
@@ -189,8 +191,22 @@ impl OverlayController {
         self.hud_visible.store(false, Ordering::SeqCst);
     }
 
+    pub fn is_hud_visible(&self) -> bool {
+        self.hud_visible.load(Ordering::SeqCst)
+    }
+
     pub fn is_hud_locked(&self) -> bool {
         self.prefs.lock().map(|g| g.hud_locked).unwrap_or(true)
+    }
+
+    pub fn unlocked_elapsed(&self) -> Option<std::time::Duration> {
+        if self.is_hud_locked() {
+            return None;
+        }
+        self.unlocked_since
+            .lock()
+            .ok()
+            .and_then(|g| g.map(|started| started.elapsed()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -238,8 +254,11 @@ impl OverlayController {
             if let Some(hud_window) = handle.get_webview_window("hud") {
                 self.position_hud_window(handle, &hud_window);
             }
-            if let Err(err) = handle.emit("hud-preferences-changed", next) {
-                tracing::warn!(error = %err, "Failed to emit hud-preferences-changed");
+            if let Err(err) = handle.emit_to("main", "hud-preferences-changed", next.clone()) {
+                tracing::warn!(error = %err, "Failed to emit hud-preferences-changed to main");
+            }
+            if let Err(err) = handle.emit_to("hud", "hud-preferences-changed", next) {
+                tracing::warn!(error = %err, "Failed to emit hud-preferences-changed to hud");
             }
         }
     }
@@ -257,8 +276,11 @@ impl OverlayController {
             return;
         };
         if let Some(handle) = app {
-            if let Err(err) = handle.emit("hud-preferences-changed", next) {
-                tracing::warn!(error = %err, "Failed to emit hud-preferences-changed");
+            if let Err(err) = handle.emit_to("main", "hud-preferences-changed", next.clone()) {
+                tracing::warn!(error = %err, "Failed to emit hud-preferences-changed to main");
+            }
+            if let Err(err) = handle.emit_to("hud", "hud-preferences-changed", next) {
+                tracing::warn!(error = %err, "Failed to emit hud-preferences-changed to hud");
             }
         }
     }
@@ -283,7 +305,8 @@ impl OverlayController {
                     self.position_hud_window(handle, &hud_window);
                 }
             }
-            let _ = handle.emit("hud-preferences-changed", next);
+            let _ = handle.emit_to("main", "hud-preferences-changed", next.clone());
+            let _ = handle.emit_to("hud", "hud-preferences-changed", next);
         }
     }
 
@@ -299,6 +322,14 @@ impl OverlayController {
             return Err(AppError::Overlay("Overlay state lock poisoned".to_string()));
         };
 
+        if let Ok(mut guard) = self.unlocked_since.lock() {
+            *guard = if locked {
+                None
+            } else {
+                Some(std::time::Instant::now())
+            };
+        }
+
         if !locked {
             self.position_hud_window(app, &hud_window);
             hud_window
@@ -309,7 +340,8 @@ impl OverlayController {
                 .show()
                 .map_err(|e| AppError::Overlay(e.to_string()))?;
             self.hud_visible.store(true, Ordering::SeqCst);
-            let _ = app.emit("overlay-mode-changed", "compact");
+            let _ = app.emit_to("main", "overlay-mode-changed", "compact");
+            let _ = app.emit_to("hud", "overlay-mode-changed", "compact");
         } else {
             hud_window
                 .set_ignore_cursor_events(true)
@@ -317,8 +349,11 @@ impl OverlayController {
             let _ = hud_window.set_focusable(false);
         }
 
-        if let Err(err) = app.emit("hud-preferences-changed", prefs) {
-            tracing::warn!(error = %err, "Failed to emit hud-preferences-changed");
+        if let Err(err) = app.emit_to("main", "hud-preferences-changed", prefs.clone()) {
+            tracing::warn!(error = %err, "Failed to emit hud-preferences-changed to main");
+        }
+        if let Err(err) = app.emit_to("hud", "hud-preferences-changed", prefs) {
+            tracing::warn!(error = %err, "Failed to emit hud-preferences-changed to hud");
         }
         Ok(())
     }
@@ -363,8 +398,11 @@ impl OverlayController {
 
         self.hud_visible.store(show_hud, Ordering::SeqCst);
         let mode_str = if show_hud { "compact" } else { "expanded" };
-        if let Err(err) = app.emit("overlay-mode-changed", mode_str) {
-            tracing::warn!(error = %err, "Failed to emit overlay-mode-changed");
+        if let Err(err) = app.emit_to("main", "overlay-mode-changed", mode_str) {
+            tracing::warn!(error = %err, "Failed to emit overlay-mode-changed to main");
+        }
+        if let Err(err) = app.emit_to("hud", "overlay-mode-changed", mode_str) {
+            tracing::warn!(error = %err, "Failed to emit overlay-mode-changed to hud");
         }
         Ok(())
     }

@@ -1,4 +1,9 @@
 import { hydrateDdragonCatalog } from '../data/jungleKnowledgePack';
+import {
+  getDdragonCatalogFromDb,
+  isTauriEnvironment,
+  saveDdragonCatalogToDb,
+} from './tauriBridge';
 import type {
   DdragonChampionLite,
   DdragonHydratedCatalog,
@@ -9,6 +14,7 @@ const FALLBACK_PATCH = '16.23.1';
 const CATALOG_STORAGE_KEY = 'betterjungler_ddragon_catalog';
 
 let cachedPatch = FALLBACK_PATCH;
+let memoryCatalog: DdragonHydratedCatalog | null = null;
 
 export async function fetchLatestPatchVersion(): Promise<string> {
   try {
@@ -42,6 +48,9 @@ export function getOfficialMapUrl(patch = cachedPatch): string {
 }
 
 export function loadCachedDdragonCatalog(): DdragonHydratedCatalog | null {
+  if (memoryCatalog) {
+    return memoryCatalog;
+  }
   if (typeof localStorage === 'undefined') return null;
   const raw = localStorage.getItem(CATALOG_STORAGE_KEY);
   if (!raw) return null;
@@ -49,6 +58,7 @@ export function loadCachedDdragonCatalog(): DdragonHydratedCatalog | null {
     const parsed = JSON.parse(raw) as DdragonHydratedCatalog;
     if (parsed && parsed.patch && parsed.championsById && parsed.itemsById) {
       cachedPatch = parsed.patch;
+      memoryCatalog = parsed;
       hydrateDdragonCatalog(parsed);
       return parsed;
     }
@@ -96,10 +106,28 @@ interface RawDdragonRuneTreeJson {
   }>;
 }
 
+export async function hydrateDdragonCatalogFromDb(): Promise<DdragonHydratedCatalog | null> {
+  if (memoryCatalog) return memoryCatalog;
+  if (isTauriEnvironment()) {
+    try {
+      const dbCatalog = await getDdragonCatalogFromDb();
+      if (dbCatalog && dbCatalog.patch && dbCatalog.championsById && dbCatalog.itemsById) {
+        cachedPatch = dbCatalog.patch;
+        memoryCatalog = dbCatalog;
+        hydrateDdragonCatalog(dbCatalog);
+        return dbCatalog;
+      }
+    } catch {
+      // Fall back to localStorage below
+    }
+  }
+  return loadCachedDdragonCatalog();
+}
+
 export async function syncFullDdragonCatalog(
   preferredPatch?: string
 ): Promise<DdragonHydratedCatalog> {
-  const existing = loadCachedDdragonCatalog();
+  const existing = await hydrateDdragonCatalogFromDb();
   try {
     const patch = preferredPatch ?? (await fetchLatestPatchVersion());
     const [champRes, itemRes, runesRes] = await Promise.all([
@@ -183,7 +211,11 @@ export async function syncFullDdragonCatalog(
       ...(runeIds.length > 0 ? { runeIds, runeNamesById } : {}),
     };
     cachedPatch = patch;
+    memoryCatalog = catalog;
     hydrateDdragonCatalog(catalog);
+    if (isTauriEnvironment()) {
+      await saveDdragonCatalogToDb(patch, catalog).catch(() => {});
+    }
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(CATALOG_STORAGE_KEY, JSON.stringify(catalog));
     }

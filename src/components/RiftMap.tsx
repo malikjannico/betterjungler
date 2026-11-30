@@ -8,7 +8,7 @@ import type {
   WardSpot,
 } from '../types/coaching';
 import type { MapSide } from '../types/riot';
-import { GlassSurface } from './GlassSurface';
+import { M3Card } from './m3';
 import { OfficialRiftMapBase } from './OfficialRiftMapBase';
 import {
   RIFT_PALETTE,
@@ -127,7 +127,7 @@ function RouteRiftMap({
     wardSpots.find((w) => w.id === selectedWardId) ?? wardSpots[0] ?? null;
 
   return (
-    <GlassSurface className="p-5">
+    <M3Card variant="module" className="!p-5">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -417,7 +417,7 @@ function RouteRiftMap({
           )}
         </div>
       </div>
-    </GlassSurface>
+    </M3Card>
   );
 }
 
@@ -506,7 +506,7 @@ function ReplayRiftMap({
   const enemyGhostLabel = 'Enemy Jungler Ghost';
 
   return (
-    <GlassSurface className="p-4">
+    <M3Card variant="module" className="!p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="t-title text-white/[0.92]">
           {replayHeading} (0:00 – {formatClock(effectiveSecond)})
@@ -822,7 +822,7 @@ function ReplayRiftMap({
             </span>
             {isJungleReplay && (
               <span className="inline-flex items-center gap-1.5">
-                <span className="h-0.5 w-3 bg-[#38bdf8]" /> Jungle Path
+                <span className="h-0.5 w-3 bg-[var(--bj-ally)]" /> Jungle Path
               </span>
             )}
             {isJungleReplay && enemyPathPoints.length > 1 && (
@@ -833,6 +833,6 @@ function ReplayRiftMap({
           </div>
         </div>
       </div>
-    </GlassSurface>
+    </M3Card>
   );
 }

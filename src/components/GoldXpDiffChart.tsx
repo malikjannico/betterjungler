@@ -3,7 +3,7 @@ import { formatChampionName } from '../domain/championNames';
 import { formatClock } from '../domain/liveCoachEngine';
 import { buildGoldXpSeries } from '../domain/trendAnalyticsEngine';
 import type { MatchV5Detail } from '../types/riot';
-import { GlassSurface } from './GlassSurface';
+import { M3Card } from './m3/M3Card';
 
 interface GoldXpDiffChartProps {
   match: MatchV5Detail;
@@ -66,13 +66,53 @@ export function GoldXpDiffChart({
   const lastCoord = coords[coords.length - 1]!;
   const areaPolygon = `${firstCoord.x},${zeroY} ${polyline} ${lastCoord.x},${zeroY}`;
   const activeCoord = coords[Math.min(controlledIdx, coords.length - 1)] ?? firstCoord;
+  const clipPosId = `${gradId}-pos`;
+  const clipNegId = `${gradId}-neg`;
+  const isLaneRole = Boolean(match.role && match.role !== 'JUNGLE');
+  const opponentLabel = isLaneRole
+    ? match.laneOpponentName || match.laneOpponentChampionId
+      ? formatChampionName(match.laneOpponentName ?? '', match.laneOpponentChampionId ?? 0)
+      : 'Lane Opponent'
+    : formatChampionName(match.enemyJunglerName, match.enemyJunglerChampionId);
+
+  const maxMinute = Math.max(1, series.points[series.points.length - 1]!.minute);
+  const eventPins = match.events
+    .filter((ev) => {
+      if (ev.type === 'CHAMPION_KILL') {
+        return ev.killerId === match.playerParticipantId || ev.victimId === match.playerParticipantId;
+      }
+      return ev.type === 'ELITE_MONSTER_KILL';
+    })
+    .map((ev, idx) => {
+      const minuteFrac = Math.max(0, Math.min(maxMinute, ev.timestampSec / 60));
+      const x = padX + (minuteFrac / maxMinute) * (width - padX * 2);
+      let color = 'var(--bj-warn)';
+      let label = `Objective @ ${formatClock(ev.timestampSec)}`;
+      if (ev.type === 'CHAMPION_KILL') {
+        if (ev.victimId === match.playerParticipantId) {
+          color = 'var(--bj-enemy)';
+          label = `Death @ ${formatClock(ev.timestampSec)}`;
+        } else {
+          color = 'var(--bj-ally)';
+          label = `Kill @ ${formatClock(ev.timestampSec)}`;
+        }
+      } else if (ev.monsterType) {
+        label = `${ev.monsterType.replace(/_/g, ' ')} @ ${formatClock(ev.timestampSec)}`;
+      }
+      return {
+        key: `${ev.type}-${ev.timestampSec}-${idx}`,
+        x,
+        timestampSec: ev.timestampSec,
+        color,
+        label,
+      };
+    });
 
   return (
-    <GlassSurface className="p-5">
+    <M3Card variant="module" className="!p-5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-xs font-semibold text-white">
-          {metric === 'goldDiff' ? 'Gold' : 'XP'} Diff vs{' '}
-          {formatChampionName(match.enemyJunglerName, match.enemyJunglerChampionId)}
+          {metric === 'goldDiff' ? 'Gold' : 'XP'} Diff vs {opponentLabel}
         </h3>
 
         <div className="flex items-center gap-3 text-[11px]">
@@ -80,7 +120,7 @@ export function GoldXpDiffChart({
             Peak Lead:{' '}
             <strong
               className={`tabular-nums ${
-                peakMetricLead > 0 ? 'text-emerald-300' : 'text-slate-300'
+                peakMetricLead > 0 ? 'text-[var(--bj-ally)]' : 'text-slate-300'
               }`}
             >
               {peakMetricLead > 0
@@ -162,10 +202,12 @@ export function GoldXpDiffChart({
           className="w-full rounded-[10px]"
         >
           <defs>
-            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.16" />
-              <stop offset="100%" stopColor="#ffffff" stopOpacity="0.01" />
-            </linearGradient>
+            <clipPath id={clipPosId}>
+              <rect x={0} y={0} width={width} height={zeroY} />
+            </clipPath>
+            <clipPath id={clipNegId}>
+              <rect x={0} y={zeroY} width={width} height={height - zeroY} />
+            </clipPath>
           </defs>
 
           <line
@@ -180,14 +222,15 @@ export function GoldXpDiffChart({
           <text x={8} y={zeroY + 3} fill="#64748b" fontSize="10">
             0
           </text>
-          <text x={6} y={14} fill="#34d399" fontSize="10">
+          <text x={6} y={14} fill="var(--bj-ally)" fontSize="10">
             +{maxAbs}
           </text>
-          <text x={6} y={height - 6} fill="#fb7185" fontSize="10">
+          <text x={6} y={height - 6} fill="var(--bj-enemy)" fontSize="10">
             -{maxAbs}
           </text>
 
-          <polygon points={areaPolygon} fill={`url(#${gradId})`} />
+          <polygon points={areaPolygon} fill="var(--bj-ally-fill)" clipPath={`url(#${clipPosId})`} />
+          <polygon points={areaPolygon} fill="var(--bj-enemy-fill)" clipPath={`url(#${clipNegId})`} />
 
           <polyline
             points={polyline}
@@ -208,6 +251,23 @@ export function GoldXpDiffChart({
             strokeWidth="1"
           />
 
+          {eventPins.map((pin) => (
+            <g
+              key={pin.key}
+              onClick={() => onSelectSecond?.(pin.timestampSec)}
+              className="cursor-pointer"
+            >
+              <title>{pin.label}</title>
+              <circle cx={pin.x} cy={height - 10} r="7" fill="transparent" />
+              <polygon
+                points={`${pin.x},${height - 14} ${pin.x + 3.5},${height - 10} ${pin.x},${height - 6} ${pin.x - 3.5},${height - 10}`}
+                fill={pin.color}
+                stroke="rgba(10,14,19,0.8)"
+                strokeWidth="0.8"
+              />
+            </g>
+          ))}
+
           {coords.map((c, idx) => {
             const val = c.pt[metric];
             const isSelected = idx === controlledIdx;
@@ -225,7 +285,7 @@ export function GoldXpDiffChart({
                   cx={c.x}
                   cy={c.y}
                   r={isSelected ? 5 : 3.5}
-                  fill={val >= 0 ? '#34d399' : '#fb7185'}
+                  fill={val >= 0 ? 'var(--bj-ally)' : 'var(--bj-enemy)'}
                   stroke={isSelected ? '#ffffff' : 'none'}
                   strokeWidth="1.5"
                 />
@@ -244,7 +304,7 @@ export function GoldXpDiffChart({
           · Gold{' '}
           <strong
             className={`tabular-nums ${
-              activeCoord.pt.goldDiff >= 0 ? 'text-emerald-300' : 'text-rose-300'
+              activeCoord.pt.goldDiff >= 0 ? 'text-[var(--bj-ally)]' : 'text-[var(--bj-enemy)]'
             }`}
           >
             {activeCoord.pt.goldDiff >= 0 ? '+' : ''}
@@ -253,7 +313,7 @@ export function GoldXpDiffChart({
           {' · '}XP{' '}
           <strong
             className={`tabular-nums ${
-              activeCoord.pt.xpDiff >= 0 ? 'text-emerald-300' : 'text-rose-300'
+              activeCoord.pt.xpDiff >= 0 ? 'text-[var(--bj-ally)]' : 'text-[var(--bj-enemy)]'
             }`}
           >
             {activeCoord.pt.xpDiff >= 0 ? '+' : ''}
@@ -266,9 +326,9 @@ export function GoldXpDiffChart({
           </strong>
         </span>
         {series.swingMinute !== null && (
-          <span className="text-amber-300">Momentum swing @ {series.swingMinute}:00</span>
+          <span className="text-[var(--bj-warn)]">Momentum swing @ {series.swingMinute}:00</span>
         )}
       </div>
-    </GlassSurface>
+    </M3Card>
   );
 }

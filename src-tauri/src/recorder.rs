@@ -66,7 +66,7 @@ pub struct StoppedRecordingMeta {
 }
 
 pub fn resolve_preset_spec(preset: &str, src_w: u32, src_h: u32) -> (u32, u32, u32, u32) {
-    let (fps, bitrate) = match preset {
+    let (fps, base_bitrate) = match preset {
         "1080p60" => (60_u32, 8_000_000_u32),
         _ => (30_u32, 3_500_000_u32),
     };
@@ -74,12 +74,21 @@ pub fn resolve_preset_spec(preset: &str, src_w: u32, src_h: u32) -> (u32, u32, u
     if src_w == 0 || src_h == 0 {
         let fallback_w = if preset == "1080p60" { 1920 } else { 1280 };
         let fallback_h = if preset == "1080p60" { 1080 } else { 720 };
-        return (fallback_w, fallback_h, fps, bitrate);
+        return (fallback_w, fallback_h, fps, base_bitrate);
     }
 
-    // Encode at native even dimensions so windows-capture VideoEncoder never crops frames
+    // Encode at native even dimensions so windows-capture VideoEncoder never crops frames,
+    // and scale bitrate proportionally to pixel area so 1440p/4K captures stay sharp.
     let even_w = (src_w & !1).max(2);
     let even_h = (src_h & !1).max(2);
+    let pixels = u64::from(even_w).saturating_mul(u64::from(even_h));
+    let ref_pixels = 1920_u64 * 1080_u64;
+    let scaled_bitrate = ((u64::from(base_bitrate) * pixels) / ref_pixels) as u32;
+    let bitrate = if preset == "1080p60" {
+        scaled_bitrate.clamp(8_000_000, 24_000_000)
+    } else {
+        scaled_bitrate.clamp(3_500_000, 16_000_000)
+    };
     (even_w, even_h, fps, bitrate)
 }
 
@@ -232,6 +241,7 @@ struct ActiveRecordingSession {
 #[derive(Default)]
 pub struct RecorderManager {
     inner: std::sync::Mutex<Option<ActiveRecordingSession>>,
+    starting: AtomicBool,
     last_error: std::sync::Mutex<Option<String>>,
 }
 
@@ -242,21 +252,42 @@ impl RecorderManager {
         preset: &str,
         lol_install_path: &str,
     ) -> AppResult<StartedRecordingMeta> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
-        if guard.is_some() {
-            let msg = "A recording is already active.".to_string();
-            return Err(AppError::Storage(msg));
+        if self
+            .starting
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(AppError::Recorder(
+                "A recording startup is already in progress.".to_string(),
+            ));
+        }
+        struct StartingGuard<'a>(&'a AtomicBool);
+        impl Drop for StartingGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _starting_guard = StartingGuard(&self.starting);
+
+        {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|e| AppError::Recorder(e.to_string()))?;
+            if guard.is_some() {
+                return Err(AppError::Recorder(
+                    "A recording is already active.".to_string(),
+                ));
+            }
         }
 
+        // Perform slow Media Foundation probe + WGC setup OUTSIDE self.inner mutex
         let probe = probe_hardware_encoder(lol_install_path);
         if !probe.hardware_available {
             if let Ok(mut err_guard) = self.last_error.lock() {
                 *err_guard = Some(probe.message.clone());
             }
-            return Err(AppError::Storage(probe.message));
+            return Err(AppError::Recorder(probe.message));
         }
         let encoder_name = probe
             .encoder_names
@@ -264,7 +295,7 @@ impl RecorderManager {
             .cloned()
             .unwrap_or_else(|| "Hardware H.264".to_string());
 
-        std::fs::create_dir_all(recordings_dir).map_err(|e| AppError::Storage(e.to_string()))?;
+        std::fs::create_dir_all(recordings_dir).map_err(|e| AppError::Recorder(e.to_string()))?;
         let now = chrono::Utc::now();
         let recording_id = format!("rec-{}", now.format("%Y%m%d-%H%M%S-%3f"));
         let output_path = recordings_dir.join(format!("{recording_id}.mp4"));
@@ -272,6 +303,10 @@ impl RecorderManager {
         #[cfg(windows)]
         {
             let spawned = spawn_wgc_capture_thread(&output_path, preset)?;
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|e| AppError::Recorder(e.to_string()))?;
             *guard = Some(ActiveRecordingSession {
                 recording_id: recording_id.clone(),
                 output_path: output_path.clone(),
@@ -302,7 +337,7 @@ impl RecorderManager {
         #[cfg(not(windows))]
         {
             let _ = (&recording_id, &output_path, &encoder_name, preset);
-            Err(AppError::Storage(
+            Err(AppError::Recorder(
                 "Windows Graphics Capture is only available on Windows.".to_string(),
             ))
         }
@@ -447,20 +482,27 @@ fn spawn_wgc_capture_thread(output_path: &Path, preset: &str) -> AppResult<Spawn
     let windows = Window::enumerate()
         .map_err(|e| AppError::Storage(format!("Failed to enumerate windows for capture: {e}")))?;
 
-    // Strict exact match on the League game client HWND only (never LeagueClient or browser tabs)
+    // Strict match on the League game client HWND + process verification (never LeagueClient or browser tabs)
     let mut target_window: Option<Window> = None;
     for win in windows {
-        let is_game_window = win
+        let is_game_title = win
             .title()
             .map(|t| {
                 t.trim()
                     .eq_ignore_ascii_case("League of Legends (TM) Client")
             })
             .unwrap_or(false);
-        if is_game_window {
-            target_window = Some(win);
-            break;
+        if !is_game_title || !win.is_valid() || win.process_id().is_err() {
+            continue;
         }
+        // When process_name() is readable (not blocked by Vanguard PPL), require exact executable match.
+        if let Ok(proc_name) = win.process_name() {
+            if !proc_name.eq_ignore_ascii_case("League of Legends.exe") {
+                continue;
+            }
+        }
+        target_window = Some(win);
+        break;
     }
 
     let window = target_window.ok_or_else(|| {

@@ -11,11 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import pkg from '../package.json';
-import changelogRaw from '../CHANGELOG.md?raw';
 import { BrandMark } from './components/BrandMark';
 import { ChampSelectView } from './components/ChampSelectView';
 import { ClimbLadderView } from './components/ClimbLadderView';
-import { CompactHudBar } from './components/CompactHudBar';
+import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
 import { LiveCoachView } from './components/LiveCoachView';
 import { PostGameReviewView } from './components/PostGameReviewView';
 import { SettingsView, type SettingsSectionId } from './components/SettingsView';
@@ -76,7 +75,6 @@ import type {
   AppMetaInfo,
   ClimbGoal,
   HighEloMetaSnapshot,
-  HudCorner,
   LpHistoryPoint,
   OverlayMode,
   SqlPersonalLearningSummary,
@@ -120,21 +118,6 @@ function matchesHotkey(e: KeyboardEvent, hotkey: string): boolean {
   if (hotkey === 'Ctrl+Shift+J') return e.ctrlKey && e.shiftKey && key === 'j';
   if (hotkey === 'F8') return e.key === 'F8';
   return e.altKey && key === 'j';
-}
-
-function cornerAlignmentClasses(corner: HudCorner): string {
-  switch (corner) {
-    case 'top-left':
-      return 'items-start justify-start';
-    case 'bottom-right':
-    case 'beside-minimap':
-      return 'items-end justify-end';
-    case 'bottom-left':
-      return 'items-end justify-start';
-    case 'top-right':
-    default:
-      return 'items-start justify-end';
-  }
 }
 
 type NavItemDef = Omit<M3NavRailItem<ActiveTab>, 'live'>;
@@ -216,6 +199,9 @@ export function App() {
     hasApiKey: false,
     updateMode: 'manual',
     riotApiProxyUrl: '',
+    autoSwitchTabs: true,
+    showAdaptiveBuilds: true,
+    theme: 'dark',
     aiCoach: {
       provider: 'off',
       model: 'gemini-3.8-flash',
@@ -254,6 +240,57 @@ export function App() {
     }
   });
   const [whatsNewVersion, setWhatsNewVersion] = useState<string | null>(null);
+  const [whatsNewChangelog, setWhatsNewChangelog] = useState<string | null>(null);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const autoSwitchTabsRef = useRef(true);
+  useEffect(() => {
+    autoSwitchTabsRef.current = settings.autoSwitchTabs !== false;
+  }, [settings.autoSwitchTabs]);
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.theme ?? 'dark';
+  }, [settings.theme]);
+  useEffect(() => {
+    document.documentElement.dataset.tauri = isTauri ? 'true' : 'false';
+  }, [isTauri]);
+  useEffect(() => {
+    if (!isTauri) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void import('@tauri-apps/api/window')
+      .then(async ({ getCurrentWindow }) => {
+        try {
+          const win = getCurrentWindow();
+          const max = await win.isMaximized().catch(() => false);
+          if (active) setIsMaximized(max);
+          const unsub = await win.onResized(async () => {
+            const nextMax = await win.isMaximized().catch(() => false);
+            if (active) setIsMaximized(nextMax);
+          });
+          if (active) {
+            unlisten = unsub;
+          } else {
+            unsub();
+          }
+        } catch {
+          // ignore when window metadata is absent in test mocks
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [isTauri]);
+  useEffect(() => {
+    if (!whatsNewVersion || whatsNewChangelog !== null) return;
+    let active = true;
+    void import('../CHANGELOG.md?raw').then((mod) => {
+      if (active) setWhatsNewChangelog(mod.default);
+    });
+    return () => {
+      active = false;
+    };
+  }, [whatsNewVersion, whatsNewChangelog]);
   const [hasTestedHud, setHasTestedHud] = useState(false);
   const [lastAutoSyncedMatchId, setLastAutoSyncedMatchId] = useState<string | null>(null);
   const [autoSyncNotice, setAutoSyncNotice] = useState<string | null>(null);
@@ -388,14 +425,18 @@ export function App() {
           hadActiveMatchRef.current = false;
           endOfGameAtMsRef.current = Date.now();
           setAutoPostGameToken((t) => t + 1);
-          setActiveTab('post_game');
+          if (autoSwitchTabsRef.current) {
+            setActiveTab('post_game');
+          }
         }
         if (state.phase !== lastPhaseRef.current) {
           lastPhaseRef.current = state.phase;
-          if (state.phase === 'champ_select') setActiveTab('champ_select');
-          else if (state.phase === 'loading') setActiveTab('win_plan');
-          else if (state.phase === 'in_game') setActiveTab('live_coach');
-          else if (state.phase === 'post_game') setActiveTab('post_game');
+          if (autoSwitchTabsRef.current) {
+            if (state.phase === 'champ_select') setActiveTab('champ_select');
+            else if (state.phase === 'loading') setActiveTab('win_plan');
+            else if (state.phase === 'in_game') setActiveTab('live_coach');
+            else if (state.phase === 'post_game') setActiveTab('post_game');
+          }
         }
       },
       (mode) => {
@@ -914,10 +955,10 @@ export function App() {
   }
 
   const whatsNewEntry = useMemo(() => {
-    if (!whatsNewVersion) return null;
-    const parsed = parseChangelog(changelogRaw);
+    if (!whatsNewVersion || !whatsNewChangelog) return null;
+    const parsed = parseChangelog(whatsNewChangelog);
     return parsed.find((entry) => entry.version === whatsNewVersion) ?? null;
-  }, [whatsNewVersion]);
+  }, [whatsNewVersion, whatsNewChangelog]);
 
   async function toggleOverlayMode(next: OverlayMode) {
     const prevMode = overlayMode;
@@ -1035,35 +1076,44 @@ export function App() {
     )
   );
 
-  // Non-Tauri browser Simulator keeps an interactive full-viewport compact preview for easy testing
+  // Non-Tauri browser Simulator keeps an interactive full-viewport HUD preview for easy testing
   if (overlayMode === 'compact' && !isTauri) {
-    const scaleFactor = (settings.hudScale ?? 100) / 100;
     return (
       <div
         style={hudStyle}
-        className={`flex min-h-full p-4 lg-canvas-browser ${cornerAlignmentClasses(settings.hudCorner)}`}
+        className="relative min-h-full w-full lg-canvas-browser"
       >
-        <div
-          style={{
-            width: Math.round(424 * scaleFactor),
-            height: Math.round(184 * scaleFactor),
-          }}
+        <HudOverlayCanvas
+          phase={runtimeState.phase}
+          gameTime={liveCoachPayload?.liveData.gameData.gameTime ?? 0}
+          objectives={liveCoachPayload?.objectives ?? []}
+          buildPlan={liveCoachPayload?.buildPlan ?? null}
+          topCue={liveCoachPayload?.macroCues[0] ?? null}
+          openingRoute={
+            liveCoachPayload?.isJungleRole !== false ? (winPlanPayload?.plan.routes[0] ?? null) : null
+          }
+          patchVersion={patchVersion}
+          hotkey={settings.overlayHotkey}
+          scalePercent={settings.hudScale ?? 100}
+          opacity={settings.hudOpacity}
+          clickThrough={true}
+          hudLocked={true}
+          hudWidgets={settings.hudWidgets}
+          activeRole={liveCoachPayload?.playedRole}
+          isOffRole={liveCoachPayload ? liveCoachPayload.playedRole === 'off_role' : false}
+          focusGoalTitle={focusGoal?.title ?? null}
+          showAdaptiveBuilds={settings.showAdaptiveBuilds !== false}
+          winPlan={liveCoachPayload?.winPlan ?? null}
+          adcWinPlan={liveCoachPayload?.adcWinPlan ?? null}
+          onExpand={() => void toggleOverlayMode('expanded')}
+        />
+        <button
+          type="button"
+          onClick={() => void toggleOverlayMode('expanded')}
+          className="m3-btn m3-btn--tonal fixed bottom-4 left-4 z-50 px-3 py-1.5 text-xs font-semibold shadow-lg"
         >
-          <CompactHudBar
-            phase={runtimeState.phase}
-            gameTime={liveCoachPayload?.liveData.gameData.gameTime ?? 0}
-            objectives={liveCoachPayload?.objectives ?? []}
-            buildPlan={liveCoachPayload?.buildPlan ?? null}
-            topCue={liveCoachPayload?.macroCues[0] ?? null}
-            openingRoute={liveCoachPayload?.isJungleRole !== false ? (winPlanPayload?.plan.routes[0] ?? null) : null}
-            patchVersion={patchVersion}
-            hotkey={settings.overlayHotkey}
-            scalePercent={settings.hudScale ?? 100}
-            activeRole={liveCoachPayload?.playedRole}
-            isOffRole={liveCoachPayload ? liveCoachPayload.playedRole === 'off_role' : false}
-            onExpand={() => void toggleOverlayMode('expanded')}
-          />
-        </div>
+          Exit HUD Preview
+        </button>
       </div>
     );
   }
@@ -1221,7 +1271,13 @@ export function App() {
               hudHotkey={settings.overlayHotkey}
               profile={profilePill}
               showWindowControls={isTauri}
+              isMaximized={isMaximized}
             />
+
+            {/* Accessible phase announcement for screen readers */}
+            <div className="sr-only" aria-live="polite">
+              Phase: {runtimeState.phase.replace('_', ' ')} · Active view: {activeNavLabel}
+            </div>
 
             {/* Scrollable Tab Workspace */}
             <main className="hud-scroll min-h-0 flex-1 overflow-y-auto px-6 pt-0 pb-5">
@@ -1230,13 +1286,13 @@ export function App() {
                 {showApiBanner && apiKeyHealth && (
                   <div
                     role="alert"
-                    className="t-caption mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-rose-400/35 bg-rose-500/10 px-4 py-2.5 text-rose-200"
+                    className="t-caption mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--md-sys-color-error)]/40 bg-[var(--md-sys-color-error-container)] px-4 py-2.5 text-[var(--md-sys-color-on-error-container)]"
                   >
                     <span>{apiKeyHealth.message}</span>
                     <button
                       type="button"
                       onClick={() => openSettingsSection('account')}
-                      className="lg-btn-glass shrink-0 px-2.5 py-1 text-xs font-semibold text-white"
+                      className="m3-btn m3-btn--tonal shrink-0 px-3 py-1 text-xs font-semibold"
                     >
                       Open Settings
                     </button>
@@ -1244,13 +1300,13 @@ export function App() {
                 )}
 
                 {showWhatsNewBanner && whatsNewEntry && (
-                  <div className="lg-inset mt-2 flex items-start justify-between gap-3 p-3.5 t-caption">
+                  <div className="t-caption mt-2 flex items-start justify-between gap-3 rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-high)] p-3.5">
                     <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 font-semibold text-white">
-                        <Sparkles className="h-3.5 w-3.5 text-emerald-300" />
+                      <div className="flex items-center gap-1.5 font-semibold text-[var(--md-sys-color-on-surface)]">
+                        <Sparkles className="h-3.5 w-3.5 text-[var(--md-sys-color-primary)]" />
                         <span>What&apos;s New in v{whatsNewEntry.version}</span>
                       </div>
-                      <ul className="list-disc space-y-0.5 pl-4 text-white/[0.72]">
+                      <ul className="list-disc space-y-0.5 pl-4 text-[var(--md-sys-color-on-surface-variant)]">
                         {whatsNewEntry.sections
                           .flatMap((s) => s.items)
                           .slice(0, 3)
@@ -1263,14 +1319,14 @@ export function App() {
                       type="button"
                       aria-label="Dismiss What's New"
                       onClick={handleDismissWhatsNew}
-                      className="rounded-md p-1 text-white/[0.55] hover:bg-white/[0.08] hover:text-white"
+                      className="m3-icon-btn m3-state p-1 text-[var(--md-sys-color-on-surface-variant)]"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 )}
 
-              <div key={activeTab} className="lg-view-enter">
+              <div key={activeTab}>
                 {activeTab === 'climb_goals' && (
                   <ClimbLadderView
                     summonerProfile={sessionCtx.climb.profile}
@@ -1364,6 +1420,8 @@ export function App() {
                     smiteThresholds={patchPackStatus?.payload.smiteThresholds}
                     playedRole={liveCoachPayload?.playedRole ?? sessionCtx.livePlayedRole}
                     adcWinPlan={liveCoachPayload?.adcWinPlan ?? null}
+                    adcPersonalLearning={adcPersonalLearning}
+                    showAdaptiveBuilds={settings.showAdaptiveBuilds !== false}
                   />
                 )}
                 {activeTab === 'post_game' && (

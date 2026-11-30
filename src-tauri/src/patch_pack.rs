@@ -82,6 +82,8 @@ pub struct KnowledgePackPayload {
     pub item_remap: Option<HashMap<String, i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub champion_overrides: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,9 +375,26 @@ fn ensure_not_older(candidate_issued_at: &str, baseline_issued_at: &str) -> AppR
     Ok(())
 }
 
-pub fn load_active_patch_pack_with_key(
+fn ensure_not_expired(payload: &KnowledgePackPayload) -> Option<String> {
+    let raw = payload.expires_at.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let Ok(exp) = DateTime::parse_from_rfc3339(raw) else {
+        return Some("Patch pack expiresAt is not valid RFC3339.".to_string());
+    };
+    if chrono::Utc::now() > exp.with_timezone(&chrono::Utc) {
+        return Some(format!(
+            "Signed patch pack expired at {raw}; check for updates."
+        ));
+    }
+    None
+}
+
+pub fn load_active_patch_pack_with_key_and_hwm(
     pack_dir: &Path,
     public_key_bytes: &[u8; 32],
+    hwm_issued_at: Option<&str>,
 ) -> AppResult<ActivePatchPackStatus> {
     let (emb_env, emb_payload) = load_embedded_knowledge_pack()?;
     let verified_meta = verify_embedded_meta_pack_with_key(public_key_bytes).ok();
@@ -397,19 +416,23 @@ pub fn load_active_patch_pack_with_key(
                 Ok(raw) => {
                     match verify_and_decode_knowledge_pack_with_key(&raw, public_key_bytes) {
                         Ok((env, payload)) => {
+                            let hwm_check = hwm_issued_at
+                                .map(|hwm| ensure_not_older(&env.issued_at, hwm))
+                                .unwrap_or(Ok(()));
                             if let Err(rollback_err) =
-                                ensure_not_older(&env.issued_at, &emb_env.issued_at)
+                                ensure_not_older(&env.issued_at, &emb_env.issued_at).and(hwm_check)
                             {
                                 tracing::warn!(error = %rollback_err, "Rollback hot-swapped pack rejected; falling back to embedded verified pack");
                                 fallback_reason = Some(rollback_err.to_string());
                             } else {
+                                let expiry_warning = ensure_not_expired(&payload);
                                 return Ok(ActivePatchPackStatus {
                                     patch: env.patch,
                                     issued_at: env.issued_at,
                                     verified: true,
                                     meta_verified,
                                     source: "hot_swapped".to_string(),
-                                    fallback_reason: None,
+                                    fallback_reason: expiry_warning,
                                     payload,
                                     meta_payload,
                                 });
@@ -443,6 +466,14 @@ pub fn load_active_patch_pack_with_key(
         payload: emb_payload,
         meta_payload,
     })
+}
+
+#[cfg(test)]
+pub fn load_active_patch_pack_with_key(
+    pack_dir: &Path,
+    public_key_bytes: &[u8; 32],
+) -> AppResult<ActivePatchPackStatus> {
+    load_active_patch_pack_with_key_and_hwm(pack_dir, public_key_bytes, None)
 }
 
 pub fn decode_trusted_public_keys(keys_b64: &[&str]) -> AppResult<Vec<[u8; 32]>> {
@@ -549,28 +580,33 @@ pub fn verify_and_decode_knowledge_pack_with_keys(
     Ok((env, payload))
 }
 
-pub fn load_active_patch_pack_with_keys(
+pub fn load_active_patch_pack_with_keys_and_hwm(
     pack_dir: &Path,
     trusted_keys: &[[u8; 32]],
+    hwm_issued_at: Option<&str>,
 ) -> AppResult<ActivePatchPackStatus> {
     let first_key = trusted_keys.first().ok_or_else(|| {
         AppError::SecurityPolicy("No trusted Ed25519 patch-pack verifying keys".to_string())
     })?;
-    let mut status = load_active_patch_pack_with_key(pack_dir, first_key)?;
+    let mut status = load_active_patch_pack_with_key_and_hwm(pack_dir, first_key, hwm_issued_at)?;
     if status.source == "embedded_fallback" && trusted_keys.len() > 1 {
         let hot_path = pack_dir.join(ACTIVE_KNOWLEDGE_FILENAME);
         if let Ok(raw) = fs::read_to_string(&hot_path) {
             if let Ok((env, payload)) =
                 verify_and_decode_knowledge_pack_with_keys(&raw, trusted_keys)
             {
-                if ensure_not_older(&env.issued_at, &status.issued_at).is_ok() {
+                let hwm_ok = hwm_issued_at
+                    .map(|hwm| ensure_not_older(&env.issued_at, hwm).is_ok())
+                    .unwrap_or(true);
+                if hwm_ok && ensure_not_older(&env.issued_at, &status.issued_at).is_ok() {
+                    let expiry_warning = ensure_not_expired(&payload);
                     status = ActivePatchPackStatus {
                         patch: env.patch,
                         issued_at: env.issued_at,
                         verified: true,
                         meta_verified: status.meta_verified,
                         source: "hot_swapped".to_string(),
-                        fallback_reason: None,
+                        fallback_reason: expiry_warning,
                         payload,
                         meta_payload: status.meta_payload.clone(),
                     };
@@ -581,16 +617,24 @@ pub fn load_active_patch_pack_with_keys(
     Ok(status)
 }
 
-pub fn load_active_patch_pack(pack_dir: &Path) -> AppResult<ActivePatchPackStatus> {
+pub fn load_active_patch_pack_with_hwm(
+    pack_dir: &Path,
+    hwm_issued_at: Option<&str>,
+) -> AppResult<ActivePatchPackStatus> {
     let pub_keys = decode_trusted_public_keys(BETTERJUNGLER_TRUSTED_PACK_PUBLIC_KEYS_B64)?;
-    load_active_patch_pack_with_keys(pack_dir, &pub_keys)
+    load_active_patch_pack_with_keys_and_hwm(pack_dir, &pub_keys, hwm_issued_at)
 }
 
-pub fn install_signed_patch_pack_with_keys(
+pub fn load_active_patch_pack(pack_dir: &Path) -> AppResult<ActivePatchPackStatus> {
+    load_active_patch_pack_with_hwm(pack_dir, None)
+}
+
+pub fn install_signed_patch_pack_with_keys_and_hwm(
     pack_dir: &Path,
     envelope_json: &str,
     trusted_keys: &[[u8; 32]],
     current_app_version: Option<&str>,
+    hwm_issued_at: Option<&str>,
 ) -> AppResult<ActivePatchPackStatus> {
     let (env, payload) = verify_and_decode_knowledge_pack_with_keys(envelope_json, trusted_keys)?;
     if let Some(app_ver) = current_app_version {
@@ -602,10 +646,13 @@ pub fn install_signed_patch_pack_with_keys(
             )));
         }
     }
-    let baseline = load_active_patch_pack_with_keys(pack_dir, trusted_keys)?;
+    let baseline = load_active_patch_pack_with_keys_and_hwm(pack_dir, trusted_keys, hwm_issued_at)?;
     ensure_not_older(&env.issued_at, &baseline.issued_at)?;
+    if let Some(hwm) = hwm_issued_at {
+        ensure_not_older(&env.issued_at, hwm)?;
+    }
 
-    fs::create_dir_all(pack_dir).map_err(|e| AppError::Storage(e.to_string()))?;
+    fs::create_dir_all(pack_dir).map_err(|e| AppError::PatchPack(e.to_string()))?;
     let target_path = pack_dir.join(ACTIVE_KNOWLEDGE_FILENAME);
     let unique_suffix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -615,10 +662,10 @@ pub fn install_signed_patch_pack_with_keys(
         "{ACTIVE_KNOWLEDGE_FILENAME}.{}.{unique_suffix}.tmp",
         std::process::id()
     ));
-    fs::write(&tmp_path, envelope_json).map_err(|e| AppError::Storage(e.to_string()))?;
+    fs::write(&tmp_path, envelope_json).map_err(|e| AppError::PatchPack(e.to_string()))?;
     fs::rename(&tmp_path, &target_path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
-        AppError::Storage(e.to_string())
+        AppError::PatchPack(e.to_string())
     })?;
 
     Ok(ActivePatchPackStatus {
@@ -627,10 +674,26 @@ pub fn install_signed_patch_pack_with_keys(
         verified: true,
         meta_verified: baseline.meta_verified,
         source: "hot_swapped".to_string(),
-        fallback_reason: None,
+        fallback_reason: ensure_not_expired(&payload),
         payload,
         meta_payload: baseline.meta_payload,
     })
+}
+
+#[cfg(test)]
+pub fn install_signed_patch_pack_with_keys(
+    pack_dir: &Path,
+    envelope_json: &str,
+    trusted_keys: &[[u8; 32]],
+    current_app_version: Option<&str>,
+) -> AppResult<ActivePatchPackStatus> {
+    install_signed_patch_pack_with_keys_and_hwm(
+        pack_dir,
+        envelope_json,
+        trusted_keys,
+        current_app_version,
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -642,16 +705,18 @@ pub fn install_signed_patch_pack_with_key(
     install_signed_patch_pack_with_keys(pack_dir, envelope_json, &[*public_key_bytes], None)
 }
 
-pub fn install_signed_patch_pack(
+pub fn install_signed_patch_pack_with_hwm(
     pack_dir: &Path,
     envelope_json: &str,
+    hwm_issued_at: Option<&str>,
 ) -> AppResult<ActivePatchPackStatus> {
     let pub_keys = decode_trusted_public_keys(BETTERJUNGLER_TRUSTED_PACK_PUBLIC_KEYS_B64)?;
-    install_signed_patch_pack_with_keys(
+    install_signed_patch_pack_with_keys_and_hwm(
         pack_dir,
         envelope_json,
         &pub_keys,
         Some(env!("CARGO_PKG_VERSION")),
+        hwm_issued_at,
     )
 }
 
@@ -702,8 +767,9 @@ pub async fn fetch_and_install_remote_patch_pack(
     pack_dir: &Path,
     manifest_url: &str,
     current_app_version: &str,
+    hwm_issued_at: Option<&str>,
 ) -> AppResult<RemotePatchPackSyncResult> {
-    let current = load_active_patch_pack(pack_dir)?;
+    let current = load_active_patch_pack_with_hwm(pack_dir, hwm_issued_at)?;
     let parsed_manifest_url = validate_remote_pack_url(manifest_url)?;
     let manifest_raw = fetch_bounded_text(client, &parsed_manifest_url, MAX_MANIFEST_BYTES).await?;
     let manifest: RemotePackManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
@@ -777,11 +843,12 @@ pub async fn fetch_and_install_remote_patch_pack(
         });
     }
 
-    let installed = install_signed_patch_pack_with_keys(
+    let installed = install_signed_patch_pack_with_keys_and_hwm(
         pack_dir,
         &envelope_json,
         &pub_keys,
         Some(current_app_version),
+        hwm_issued_at,
     )?;
     let patch_name = installed.patch.clone();
     Ok(RemotePatchPackSyncResult {

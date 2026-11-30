@@ -2,6 +2,23 @@
 
 All notable changes to **BetterJungler** are documented in this file.
 
+## [2.5.0] - 2026-11-30
+
+### Added
+- **Pre-Queue Ritual & 5-Game Habit Trend (`ClimbLadderView`)**: Added a daily persistent 3-step Pre-Queue Ritual checklist (`focusReviewed`, Stop-Loss commitment, Borderless/hotkey readiness) and a 5-game rolling habit trend summary (`Win Rate`, `Avg CS/min` vs prior 5, `Avg Deaths`), plus real `inspectReplayConfig()` Borderless/Windowed & Replay API status detection in onboarding.
+- **Structured AI Post-Game Debriefs & Feedback (`PostGameReviewView`, `ai_coach.rs`, `storage.rs`)**: Added structured JSON post-game AI debrief parsing into clickable Moment Jump cards (`timestampSec`, `title`, `kpi`, `fix`) with plain-text fallback, plus Helpful/Inaccurate debrief feedback persisted in SQLite (`ai_feedback` table).
+- **VOD Player Upgrades (`RecordingPlayerCard`, `storage.rs`)**: Added a **3 Moments to Watch** quick-jump strip, **Theater Mode** toggle, inline clip metadata editing (`label`, `tags`, `notes`, `pinned` via `update_recording_clip`), Cancel buttons on recording/clip delete confirmation, and M3 error containers.
+- **Modular HUD Expressiveness & Usability (`HudOverlayCanvas`, `hudModel.ts`)**: Added layout presets (`Minimap Cluster`, `Left Stack`, `Minimal`), LoL Safe-Zone Guides and `SAMPLE` badges in Edit Mode, Arrow/Shift+Arrow keyboard nudging, viewport-safe `getBoundingClientRect()` clamping, single-layer `--hud-alpha`, `focusGoalTitle` surfacing, `showAdaptiveBuilds` gating, and universal off-role fundamentals (`CS/min`, `14:00` turret plates, recall gold, global objective countdowns).
+- **Themes, Per-Provider Keyring & Persistent Caches**: Added `dark` / `high-contrast` / `light` theme switching (`dataset.theme`), per-provider AI API keyring storage (`ai_api_key_gemini` / `ai_api_key_openai`), and SQLite-backed Data Dragon catalog (`ddragon_catalog`) and patch-pack anti-rollback high-water mark (`patch_pack_hwm`) persistence.
+
+### Changed
+- **Rust Backend Modularization & Concurrency (`src-tauri/src/commands/`, `lib.rs`, `storage.rs`)**: Extracted 54 Tauri commands into domain modules under `src-tauri/src/commands/`, offloaded blocking SQLite/IO/COM calls via `tokio::task::spawn_blocking`, enabled SQLite WAL mode + savepoint-wrapped migrations, added `settings_cache`/`active_pack_cache`, state-fingerprint event diffing with targeted `emit_to`, 5 MB rolling log rotation, and auto-show/90s auto-lock HUD transitions.
+- **M3 Expressive Rift Teal Refresh & Package De-Bloat**: Removed `motion`, `@fontsource-variable/inter`, `GlassSurface`, `LiquidGlassFilter`, and `CompactHudBar`; unified typography on `roboto-flex`, refreshed tokens to Rift Teal (`#0F766E`) with `--bj-ally`/`--bj-enemy`/`--bj-warn` palette tokens, lazy-loaded `CHANGELOG.md`, tracked window maximize state (`isMaximized`), added `aria-live="polite"` phase announcements, and upgraded `GoldXpDiffChart` with role-aware lane-opponent diffing, split positive/negative fills, and clickable event pins.
+- **Riot Policy & Live Clarity Framing**: Enforced universal enemy anonymization (`Enemy 1..5`) across all queues in Champ Select (`lcu.rs`, `champSelectEngine.ts`), surfaced pick phase countdown timers, and reframed live macro cues into calm public-scoreboard telemetry.
+
+### Security
+- **Supply Chain, Release & Proxy Hardening**: Committed `src-tauri/Cargo.lock`, added [deny.toml](src-tauri/deny.toml) and `.github/dependabot.yml`, SHA-pinned all GitHub Actions with minimal `permissions`, enforced npm production vulnerability audits, split verify/publish release jobs with mandatory Authenticode signing + build provenance attestations, tightened Tauri CSP and least-privilege capability ACLs, hardened the Cloudflare Riot proxy worker (`proxy/src/index.ts`, `proxy/wrangler.toml`) with optional HMAC-SHA256 auth, per-IP rate limiting, query allowlists, and Match-V5 caching, and validated target windows/paths for WGC capture and `.rofl` replay launches.
+
 ## [2.4.1] - 2026-11-29
 
 ### Fixed

@@ -18,6 +18,12 @@ export interface ChampSelectPlayerSlot {
   completed: boolean;
 }
 
+export interface ChampSelectTimer {
+  phase: string;
+  adjustedTimeLeftInPhase: number;
+  totalTimeInPhase: number;
+}
+
 export interface LcuChampSelectSession {
   queueId: number;
   isRankedSoloDuo: boolean;
@@ -27,6 +33,7 @@ export interface LcuChampSelectSession {
   allyBans: number[];
   enemyBans: number[];
   mapSide: MapSide;
+  timer?: ChampSelectTimer | null;
 }
 
 export interface LiveItem {

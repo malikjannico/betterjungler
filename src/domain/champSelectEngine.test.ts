@@ -17,13 +17,25 @@ import { DEMO_HIGH_ELO_SNAPSHOT } from './postGameFixtures';
 import { DEMO_CHAMP_SELECT } from './simulationFixtures';
 
 describe('champSelectEngine', () => {
-  it('enforces Ranked Solo/Duo anonymity masking for non-local/non-party players', () => {
+  it('enforces Ranked Solo/Duo anonymity masking for non-local/non-party allies and masks enemies in all queues', () => {
     const sanitized = sanitizeChampSelectSession(DEMO_CHAMP_SELECT);
     expect(sanitized.myTeam[0]?.displayName).toBe('Ally 1');
     expect(sanitized.myTeam[1]?.displayName).toBe('Ally 2');
     expect(sanitized.myTeam[3]?.displayName).toBe('You (Jungler)');
     expect(sanitized.theirTeam[0]?.displayName).toBe('Enemy 1');
     expect(sanitized.theirTeam[4]?.displayName).toBe('Enemy 5');
+
+    const nonRanked = sanitizeChampSelectSession({
+      ...DEMO_CHAMP_SELECT,
+      queueId: 400,
+      isRankedSoloDuo: false,
+      theirTeam: DEMO_CHAMP_SELECT.theirTeam.map((slot, i) => ({
+        ...slot,
+        displayName: `SecretEnemy${i + 1}`,
+      })),
+    });
+    expect(nonRanked.theirTeam[0]?.displayName).toBe('Enemy 1');
+    expect(nonRanked.theirTeam[4]?.displayName).toBe('Enemy 5');
   });
 
   it('detects full-AD team composition gaps', () => {

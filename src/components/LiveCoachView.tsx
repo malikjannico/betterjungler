@@ -60,6 +60,10 @@ interface LiveCoachViewProps {
   playedRole?: LivePlayedRole;
   /** Pre-game ADC win plan (bot lane quick reference). */
   adcWinPlan?: AdcWinConditionPlan | null;
+  /** Role-isolated ADC personal learning summary for dynamic CS target. */
+  adcPersonalLearning?: Parameters<typeof resolveAdcCsTarget>[0];
+  /** Controls visibility of adaptive item build & trinket advice. */
+  showAdaptiveBuilds?: boolean;
 }
 
 const OFF_ROLE_SUPPRESSION_NOTE =
@@ -93,6 +97,8 @@ export function LiveCoachView({
   smiteThresholds,
   playedRole,
   adcWinPlan = null,
+  adcPersonalLearning = null,
+  showAdaptiveBuilds = true,
 }: LiveCoachViewProps) {
   const effectiveRole: LivePlayedRole = playedRole ?? (isJungleRole ? 'jungle' : 'off_role');
   const effectiveSide: MapSide = mapSide ?? adcWinPlan?.mapSide ?? 'blue';
@@ -152,13 +158,22 @@ export function LiveCoachView({
         <ObjectiveBoard objectives={objectives} gameTime={gameTime} />
       </div>
 
-      {effectiveRole === 'off_role' && <OffRoleGlobalCard />}
+      {effectiveRole === 'off_role' && (
+        <OffRoleGlobalCard
+          gameTime={gameTime}
+          gold={gold}
+          creepScore={self?.scores.creepScore ?? 0}
+          objectives={objectives}
+        />
+      )}
 
       {effectiveRole === 'bottom' && (
         <AdcLiveSection
           buildPlan={buildPlan}
           macroCues={macroCues}
           adcWinPlan={adcWinPlan}
+          adcPersonalLearning={adcPersonalLearning}
+          showAdaptiveBuilds={showAdaptiveBuilds}
           patchVersion={patchVersion}
           gold={gold}
           level={level}
@@ -178,21 +193,27 @@ export function LiveCoachView({
             compact
           />
 
-          <div className="grid gap-4 lg:grid-cols-[1.3fr_1fr]">
-            {buildPlan ? (
-              <BuildCard
-                title="Adaptive Jungle Build & Threat Radar"
-                buildPlan={buildPlan}
-                patchVersion={patchVersion}
-              />
-            ) : (
-              <M3Card variant="hero">
-                <h3 className="m3-title-m">Adaptive Jungle Build &amp; Threat Radar</h3>
-                <p className={cx('m3-body-s mt-1', MUTED)}>
-                  Waiting for the public scoreboard to resolve your build path.
-                </p>
-              </M3Card>
+          <div
+            className={cx(
+              'grid gap-4',
+              showAdaptiveBuilds && 'lg:grid-cols-[1.3fr_1fr]'
             )}
+          >
+            {showAdaptiveBuilds &&
+              (buildPlan ? (
+                <BuildCard
+                  title="Adaptive Jungle Build & Threat Radar"
+                  buildPlan={buildPlan}
+                  patchVersion={patchVersion}
+                />
+              ) : (
+                <M3Card variant="hero">
+                  <h3 className="m3-title-m">Adaptive Jungle Build &amp; Threat Radar</h3>
+                  <p className={cx('m3-body-s mt-1', MUTED)}>
+                    Waiting for the public scoreboard to resolve your build path.
+                  </p>
+                </M3Card>
+              ))}
             <div className="space-y-4">
               {smiteStatus && (
                 <SmiteTrackerCard
@@ -208,7 +229,7 @@ export function LiveCoachView({
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            {buildPlan && <TrinketCard buildPlan={buildPlan} />}
+            {showAdaptiveBuilds && buildPlan && <TrinketCard buildPlan={buildPlan} />}
             <OpeningClearCard route={winPlan?.routes[0] ?? routes[0] ?? null} gameTime={gameTime} />
           </div>
         </>
@@ -226,7 +247,7 @@ function RoleBanner({ role }: { role: LivePlayedRole }) {
     return (
       <div
         role="status"
-        className="flex flex-wrap items-center gap-3 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[color:var(--md-sys-color-tertiary-container)] px-5 py-3 text-[color:var(--md-sys-color-on-tertiary-container)]"
+        className="flex flex-wrap items-center gap-3 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[color:var(--md-ext-warning-container)] px-5 py-3 text-[color:var(--md-ext-on-warning-container)]"
       >
         <Shield className="h-5 w-5 shrink-0" aria-hidden />
         <span className="m3-title-s">Off-Role · Global Objectives Only</span>
@@ -630,7 +651,7 @@ function MacroCuesCard({
                   className={cx(
                     'm3-spring flex gap-3 rounded-[var(--md-sys-shape-corner-large)] p-3',
                     urgent
-                      ? 'bg-[color:var(--md-sys-color-tertiary-container)] text-[color:var(--md-sys-color-on-tertiary-container)]'
+                      ? 'border border-[color:var(--md-ext-warning)]/45 bg-[color:var(--md-ext-warning-container)] text-[color:var(--md-ext-on-warning-container)]'
                       : 'bg-[color:var(--md-sys-color-surface-container-high)]'
                   )}
                 >
@@ -808,16 +829,55 @@ function OpeningClearCard({
 // Off-role
 // ---------------------------------------------------------------------------
 
-function OffRoleGlobalCard() {
+function OffRoleGlobalCard({
+  gameTime,
+  gold,
+  creepScore,
+  objectives,
+}: {
+  gameTime: number;
+  gold: number;
+  creepScore: number;
+  objectives: ObjectiveWindow[];
+}) {
+  const minutes = gameTime / 60;
+  const csPerMin = minutes >= 1 ? (creepScore / minutes).toFixed(1) : '—';
+  const platesDeadline = 840;
+  const nextObj = objectives.find((o) => o.status !== 'slain');
+  const recallReady = gold >= 1300;
   return (
-    <M3Card variant="hero" as="section" aria-label="Global Objectives Mode">
-      <h3 className="m3-title-m">Global Objectives Mode Active</h3>
-      <p className={cx('m3-body-m mt-1.5', MUTED)}>
-        You are playing off-role in this match. Live Coach and the Compact HUD display strictly
+    <M3Card variant="hero" as="section" aria-label="Global Objectives Mode" className="space-y-3">
+      <h3 className="m3-title-m">Global Objectives &amp; Universal Fundamentals</h3>
+      <p className={cx('m3-body-m', MUTED)}>
+        You are playing off-role in this match. Live Coach displays universal fundamentals and
         global neutral objectives (Dragon, Voidgrubs, Rift Herald, Baron Nashor) without injecting
-        jungle items or role-specific tips.
+        jungle items or role-specific cues.
       </p>
-      <div className="mt-3 flex flex-wrap gap-2" aria-label="Withheld in off-role games">
+      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+        <M3Card variant="module">
+          <div className={cx('m3-label-m', MUTED)}>CS / min pace</div>
+          <div className="m3-title-s num mt-0.5">{csPerMin} CS/min</div>
+        </M3Card>
+        <M3Card variant="module">
+          <div className={cx('m3-label-m', MUTED)}>Turret Plates (14:00)</div>
+          <div className="m3-title-s num mt-0.5">
+            {gameTime < platesDeadline ? `${formatClock(platesDeadline - gameTime)} left` : 'Plates fallen'}
+          </div>
+        </M3Card>
+        <M3Card variant="module">
+          <div className={cx('m3-label-m', MUTED)}>Recall Gold</div>
+          <div className="m3-title-s num mt-0.5">
+            {recallReady ? `${gold}g (Spike ready)` : `${gold}g`}
+          </div>
+        </M3Card>
+        <M3Card variant="module">
+          <div className={cx('m3-label-m', MUTED)}>Next Global Objective</div>
+          <div className="m3-title-s num mt-0.5">
+            {nextObj ? `${nextObj.name} (${nextObj.nextSpawnFormatted})` : 'Track Dragon / Baron'}
+          </div>
+        </M3Card>
+      </div>
+      <div className="flex flex-wrap gap-2" aria-label="Withheld in off-role games">
         {['Smite tracker', 'Jungle items', 'Jungle route cues', 'Build recommendations'].map(
           (label) => (
             <M3Chip key={label} size="sm">
@@ -853,6 +913,8 @@ function AdcLiveSection({
   buildPlan,
   macroCues,
   adcWinPlan,
+  adcPersonalLearning,
+  showAdaptiveBuilds = true,
   patchVersion,
   gold,
   level,
@@ -863,6 +925,8 @@ function AdcLiveSection({
   buildPlan: AdaptiveBuildPlan | null;
   macroCues: MacroCue[];
   adcWinPlan: AdcWinConditionPlan | null;
+  adcPersonalLearning?: Parameters<typeof resolveAdcCsTarget>[0];
+  showAdaptiveBuilds?: boolean;
   patchVersion: string;
   gold: number;
   level: number;
@@ -871,7 +935,7 @@ function AdcLiveSection({
   ownedTrinketId?: number;
 }) {
   const plan = sanitizeAdcBuildPlan(buildPlan);
-  const csTarget = resolveAdcCsTarget(null).target;
+  const csTarget = resolveAdcCsTarget(adcPersonalLearning ?? null).target;
   const minutes = gameTime / 60;
   const csPerMin = minutes >= 1 ? Math.round((creepScore / minutes) * 10) / 10 : 0;
   const plateDeadline = adcWinPlan?.plateWindow.deadlineSec ?? 840;
@@ -913,32 +977,33 @@ function AdcLiveSection({
 
   return (
     <>
-      <div className="grid gap-4 lg:grid-cols-[1.3fr_1fr]">
-        {plan ? (
-          <BuildCard
-            title="ADC Adaptive Build & Trinket"
-            buildPlan={plan}
-            patchVersion={patchVersion}
-            nextLabel={plan.upcomingQueue.length > 0 || plan.isFullBuild ? 'Next buy' : 'First core spike'}
-            extra={
-              <>
-                <M3Card variant="module" className="mt-3">
-                  <div className="m3-title-s">Trinket: {plan.trinketAdvice.item.name}</div>
-                  <p className={cx('m3-body-s mt-0.5', MUTED)}>{plan.trinketAdvice.reason}</p>
-                </M3Card>
-                {farsightReminder}
-              </>
-            }
-          />
-        ) : (
-          <M3Card variant="hero" as="section" aria-label="ADC Adaptive Build & Trinket">
-            <h3 className="m3-title-m">ADC Adaptive Build &amp; Trinket</h3>
-            <p className={cx('m3-body-s mt-1', MUTED)}>
-              Waiting for the public scoreboard to resolve your first core spike.
-            </p>
-            {farsightReminder}
-          </M3Card>
-        )}
+      <div className={cx('grid gap-4', showAdaptiveBuilds && 'lg:grid-cols-[1.3fr_1fr]')}>
+        {showAdaptiveBuilds &&
+          (plan ? (
+            <BuildCard
+              title="ADC Adaptive Build & Trinket"
+              buildPlan={plan}
+              patchVersion={patchVersion}
+              nextLabel={plan.upcomingQueue.length > 0 || plan.isFullBuild ? 'Next buy' : 'First core spike'}
+              extra={
+                <>
+                  <M3Card variant="module" className="mt-3">
+                    <div className="m3-title-s">Trinket: {plan.trinketAdvice.item.name}</div>
+                    <p className={cx('m3-body-s mt-0.5', MUTED)}>{plan.trinketAdvice.reason}</p>
+                  </M3Card>
+                  {farsightReminder}
+                </>
+              }
+            />
+          ) : (
+            <M3Card variant="hero" as="section" aria-label="ADC Adaptive Build & Trinket">
+              <h3 className="m3-title-m">ADC Adaptive Build &amp; Trinket</h3>
+              <p className={cx('m3-body-s mt-1', MUTED)}>
+                Waiting for the public scoreboard to resolve your first core spike.
+              </p>
+              {farsightReminder}
+            </M3Card>
+          ))}
 
         <MacroCuesCard
           title="ADC Live Macro Cues"

@@ -685,7 +685,7 @@ export function WinConditionView({
                     <HeartHandshake size={16} aria-hidden />
                     <span className="m3-title-s">Support synergy playbook</span>
                     {ap.supportSynergyPlaybook.supportName && (
-                      <M3Chip size="sm" tone="tertiary" className="capitalize">
+                      <M3Chip size="sm" tone="primary" className="capitalize">
                         {ap.supportSynergyPlaybook.supportName}
                         {ap.supportSynergyPlaybook.supportArchetype
                           ? ` · ${ap.supportSynergyPlaybook.supportArchetype}`

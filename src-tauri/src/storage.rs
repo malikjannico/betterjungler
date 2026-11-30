@@ -11,6 +11,8 @@ use crate::error::{AppError, AppResult};
 const KEYRING_SERVICE: &str = "betterjungler";
 const KEYRING_USER: &str = "riot_api_key";
 const KEYRING_AI_USER: &str = "ai_api_key";
+const KEYRING_AI_GEMINI_USER: &str = "ai_api_key_gemini";
+const KEYRING_AI_OPENAI_USER: &str = "ai_api_key_openai";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -19,6 +21,8 @@ pub struct AiCoachConfig {
     pub model: String,
     pub endpoint: String,
     pub has_api_key: bool,
+    pub has_gemini_key: bool,
+    pub has_openai_key: bool,
 }
 
 impl Default for AiCoachConfig {
@@ -28,6 +32,8 @@ impl Default for AiCoachConfig {
             model: "gemini-3.8-flash".to_string(),
             endpoint: "http://127.0.0.1:11434".to_string(),
             has_api_key: false,
+            has_gemini_key: false,
+            has_openai_key: false,
         }
     }
 }
@@ -95,7 +101,7 @@ pub struct RecordingRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct RecordingClipRecord {
     pub id: String,
     pub recording_id: String,
@@ -107,6 +113,29 @@ pub struct RecordingClipRecord {
     pub end_sec: f64,
     pub pinned: bool,
     pub created_at: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl Default for RecordingClipRecord {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            recording_id: String::new(),
+            match_id: None,
+            label: String::new(),
+            kind: "manual".to_string(),
+            game_time_sec: 0.0,
+            start_sec: 0.0,
+            end_sec: 0.0,
+            pinned: false,
+            created_at: String::new(),
+            notes: String::new(),
+            tags: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,6 +202,14 @@ impl Default for HudWidgetLayout {
     }
 }
 
+fn default_theme() -> String {
+    "dark".to_string()
+}
+
+fn default_hud_layout_preset() -> String {
+    "minimap_cluster".to_string()
+}
+
 pub fn default_hud_widgets() -> HashMap<String, HudWidgetLayout> {
     let mut map = HashMap::new();
     map.insert(
@@ -195,8 +232,8 @@ pub fn default_hud_widgets() -> HashMap<String, HudWidgetLayout> {
         "cs".to_string(),
         HudWidgetLayout {
             enabled: true,
-            x_pct: 82.0,
-            y_pct: 2.5,
+            x_pct: 69.0,
+            y_pct: 71.5,
         },
     );
     map.insert(
@@ -233,12 +270,12 @@ pub fn sanitize_hud_widgets(
     for (key, layout) in raw {
         if merged.contains_key(&key) {
             let safe_x = if layout.x_pct.is_finite() {
-                layout.x_pct.clamp(0.0, 95.0)
+                layout.x_pct.clamp(0.0, 92.0)
             } else {
                 merged[&key].x_pct
             };
             let safe_y = if layout.y_pct.is_finite() {
-                layout.y_pct.clamp(0.0, 95.0)
+                layout.y_pct.clamp(0.0, 92.0)
             } else {
                 merged[&key].y_pct
             };
@@ -273,6 +310,16 @@ pub struct UserSettings {
     pub hud_locked: bool,
     #[serde(default = "default_hud_widgets")]
     pub hud_widgets: HashMap<String, HudWidgetLayout>,
+    #[serde(default = "default_hud_layout_preset")]
+    pub hud_layout_preset: String,
+    #[serde(default = "default_true")]
+    pub auto_show_hud_in_game: bool,
+    #[serde(default = "default_true")]
+    pub show_adaptive_builds: bool,
+    #[serde(default = "default_true")]
+    pub auto_switch_tabs: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String,
     #[serde(default = "default_jungle_role")]
     pub primary_role: String,
     #[serde(default = "default_bottom_role")]
@@ -307,6 +354,11 @@ impl Default for UserSettings {
             hud_y: None,
             hud_locked: true,
             hud_widgets: default_hud_widgets(),
+            hud_layout_preset: default_hud_layout_preset(),
+            auto_show_hud_in_game: true,
+            show_adaptive_builds: true,
+            auto_switch_tabs: true,
+            theme: default_theme(),
             primary_role: "jungle".to_string(),
             secondary_role: "bottom".to_string(),
             auto_detect_role: true,
@@ -365,6 +417,13 @@ pub fn init_database(db_path: &Path) -> AppResult<Connection> {
         std::fs::create_dir_all(parent).map_err(|e| AppError::Storage(e.to_string()))?;
     }
     let conn = Connection::open(db_path).map_err(|e| AppError::Storage(e.to_string()))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 3000;
+         PRAGMA foreign_keys = ON;",
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
     run_migrations(&conn)?;
     Ok(conn)
 }
@@ -398,6 +457,24 @@ fn table_has_column(conn: &Connection, table: &str, col_name: &str) -> AppResult
 }
 
 pub fn run_migrations(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch("SAVEPOINT bj_migrations;")
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    match run_migrations_inner(conn) {
+        Ok(()) => {
+            conn.execute_batch("RELEASE SAVEPOINT bj_migrations;")
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT bj_migrations; RELEASE SAVEPOINT bj_migrations;",
+            );
+            Err(err)
+        }
+    }
+}
+
+fn run_migrations_inner(conn: &Connection) -> AppResult<()> {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| AppError::Storage(e.to_string()))?;
@@ -686,6 +763,40 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
             .map_err(|e| AppError::Storage(e.to_string()))?;
     }
 
+    if version < 8 {
+        if table_exists(conn, "recording_clips")? {
+            if !table_has_column(conn, "recording_clips", "notes")? {
+                conn.execute_batch(
+                    "ALTER TABLE recording_clips ADD COLUMN notes TEXT NOT NULL DEFAULT '';",
+                )
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+            }
+            if !table_has_column(conn, "recording_clips", "tags")? {
+                conn.execute_batch(
+                    "ALTER TABLE recording_clips ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';",
+                )
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+            }
+        }
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS ai_feedback (
+                id TEXT PRIMARY KEY,
+                match_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                rating TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_feedback_match
+                ON ai_feedback(match_id, created_at DESC);
+            "#,
+        )
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "user_version", 8_i64)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+    }
+
     Ok(())
 }
 
@@ -739,13 +850,25 @@ pub fn load_settings(conn: &Connection) -> AppResult<UserSettings> {
         .query([])
         .map_err(|e| AppError::Storage(e.to_string()))?;
 
-    let mut settings =
-        if let Some(row) = rows.next().map_err(|e| AppError::Storage(e.to_string()))? {
-            let json: String = row.get(0).map_err(|e| AppError::Storage(e.to_string()))?;
-            serde_json::from_str::<UserSettings>(&json).unwrap_or_default()
-        } else {
-            UserSettings::default()
-        };
+    let mut settings = if let Some(row) =
+        rows.next().map_err(|e| AppError::Storage(e.to_string()))?
+    {
+        let json: String = row.get(0).map_err(|e| AppError::Storage(e.to_string()))?;
+        match serde_json::from_str::<UserSettings>(&json) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                tracing::warn!(error = %err, "Corrupt user_settings JSON detected, backing up raw blob");
+                let _ = conn.execute(
+                    "INSERT INTO settings (key, value) VALUES ('user_settings_corrupt_backup', ?1)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![json],
+                );
+                UserSettings::default()
+            }
+        }
+    } else {
+        UserSettings::default()
+    };
 
     settings.hud_opacity = settings.hud_opacity.clamp(70, 100);
     settings.recording.preset = normalize_recording_preset(&settings.recording.preset);
@@ -753,13 +876,20 @@ pub fn load_settings(conn: &Connection) -> AppResult<UserSettings> {
     settings.recording.keep_last_n_games = settings.recording.keep_last_n_games.clamp(1, 100);
     settings.primary_role = normalize_coached_role(&settings.primary_role, "jungle");
     settings.secondary_role = normalize_coached_role(&settings.secondary_role, "bottom");
+    settings.hud_widgets = sanitize_hud_widgets(settings.hud_widgets);
     if settings.lol_install_path.trim().is_empty()
         || !PathBuf::from(&settings.lol_install_path).exists()
     {
         settings.lol_install_path = detect_lol_install_path();
     }
     settings.has_api_key = has_riot_api_key();
-    settings.ai_coach.has_api_key = has_ai_api_key();
+    settings.ai_coach.has_gemini_key = has_ai_api_key_for_provider("gemini");
+    settings.ai_coach.has_openai_key = has_ai_api_key_for_provider("openai");
+    settings.ai_coach.has_api_key = match settings.ai_coach.provider.as_str() {
+        "gemini" => settings.ai_coach.has_gemini_key,
+        "openai" => settings.ai_coach.has_openai_key,
+        _ => has_ai_api_key(),
+    };
     Ok(settings)
 }
 
@@ -2119,19 +2249,82 @@ pub fn has_riot_api_key() -> bool {
         .unwrap_or(false)
 }
 
-pub fn save_ai_api_key(api_key: &str) -> AppResult<()> {
+fn keyring_ai_account_for_provider(provider: &str) -> Option<&'static str> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "gemini" => Some(KEYRING_AI_GEMINI_USER),
+        "openai" => Some(KEYRING_AI_OPENAI_USER),
+        _ => None,
+    }
+}
+
+fn legacy_ai_key_matches_provider(provider: &str, key: &str) -> bool {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "gemini" => !trimmed.starts_with("sk-"),
+        "openai" => trimmed.starts_with("sk-"),
+        _ => true,
+    }
+}
+
+pub fn save_ai_api_key_for_provider(provider: Option<&str>, api_key: &str) -> AppResult<()> {
     let trimmed = api_key.trim();
     if trimmed.is_empty() {
         return Err(AppError::Credential(
             "AI API key cannot be empty".to_string(),
         ));
     }
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_AI_USER)
-        .map_err(|e| AppError::Credential(e.to_string()))?;
+    let account = provider
+        .and_then(keyring_ai_account_for_provider)
+        .unwrap_or(KEYRING_AI_USER);
+    let entry =
+        Entry::new(KEYRING_SERVICE, account).map_err(|e| AppError::Credential(e.to_string()))?;
     entry
         .set_password(trimmed)
         .map_err(|e| AppError::Credential(e.to_string()))?;
     Ok(())
+}
+
+pub fn load_ai_api_key_for_provider(provider: &str) -> AppResult<String> {
+    if let Some(account) = keyring_ai_account_for_provider(provider) {
+        if let Ok(entry) = Entry::new(KEYRING_SERVICE, account) {
+            if let Ok(pwd) = entry.get_password() {
+                if !pwd.trim().is_empty() {
+                    return Ok(pwd);
+                }
+            }
+        }
+        if let Ok(legacy_entry) = Entry::new(KEYRING_SERVICE, KEYRING_AI_USER) {
+            if let Ok(pwd) = legacy_entry.get_password() {
+                if legacy_ai_key_matches_provider(provider, &pwd) {
+                    return Ok(pwd);
+                }
+            }
+        }
+        return Err(AppError::Credential(format!(
+            "No AI API key configured for provider '{provider}'"
+        )));
+    }
+    load_ai_api_key()
+}
+
+pub fn has_ai_api_key_for_provider(provider: &str) -> bool {
+    if let Some(account) = keyring_ai_account_for_provider(provider) {
+        if Entry::new(KEYRING_SERVICE, account)
+            .and_then(|e| e.get_password())
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        return Entry::new(KEYRING_SERVICE, KEYRING_AI_USER)
+            .and_then(|e| e.get_password())
+            .map(|k| legacy_ai_key_matches_provider(provider, &k))
+            .unwrap_or(false);
+    }
+    has_ai_api_key()
 }
 
 pub fn load_ai_api_key() -> AppResult<String> {
@@ -2147,6 +2340,14 @@ pub fn has_ai_api_key() -> bool {
         .and_then(|e| e.get_password())
         .map(|k| !k.trim().is_empty())
         .unwrap_or(false)
+        || Entry::new(KEYRING_SERVICE, KEYRING_AI_GEMINI_USER)
+            .and_then(|e| e.get_password())
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false)
+        || Entry::new(KEYRING_SERVICE, KEYRING_AI_OPENAI_USER)
+            .and_then(|e| e.get_password())
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false)
 }
 
 pub fn compute_median_sync_offset(points: &[(f64, f64)]) -> f64 {
@@ -2500,11 +2701,13 @@ pub fn delete_recording_rows(conn: &Connection, recording_id: &str) -> AppResult
 }
 
 pub fn upsert_recording_clip(conn: &Connection, clip: &RecordingClipRecord) -> AppResult<()> {
+    let tags_json =
+        serde_json::to_string(&clip.tags).map_err(|e| AppError::Storage(e.to_string()))?;
     conn.execute(
         "INSERT INTO recording_clips (
             id, recording_id, match_id, label, kind, game_time_sec,
-            start_sec, end_sec, pinned, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            start_sec, end_sec, pinned, created_at, notes, tags
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(id) DO UPDATE SET
             recording_id = excluded.recording_id,
             match_id = excluded.match_id,
@@ -2514,7 +2717,9 @@ pub fn upsert_recording_clip(conn: &Connection, clip: &RecordingClipRecord) -> A
             start_sec = excluded.start_sec,
             end_sec = excluded.end_sec,
             pinned = excluded.pinned,
-            created_at = excluded.created_at",
+            created_at = excluded.created_at,
+            notes = excluded.notes,
+            tags = excluded.tags",
         params![
             clip.id,
             clip.recording_id,
@@ -2525,7 +2730,9 @@ pub fn upsert_recording_clip(conn: &Connection, clip: &RecordingClipRecord) -> A
             clip.start_sec,
             clip.end_sec,
             if clip.pinned { 1_i64 } else { 0_i64 },
-            clip.created_at
+            clip.created_at,
+            clip.notes,
+            tags_json
         ],
     )
     .map_err(|e| AppError::Storage(e.to_string()))?;
@@ -2539,7 +2746,7 @@ pub fn list_recording_clips(
     let mut stmt = conn
         .prepare(
             "SELECT id, recording_id, match_id, label, kind, game_time_sec,
-                    start_sec, end_sec, pinned, created_at
+                    start_sec, end_sec, pinned, created_at, notes, tags
              FROM recording_clips
              WHERE recording_id = ?1
              ORDER BY game_time_sec ASC, created_at ASC",
@@ -2547,6 +2754,8 @@ pub fn list_recording_clips(
         .map_err(|e| AppError::Storage(e.to_string()))?;
     let rows = stmt
         .query_map(params![recording_id], |row| {
+            let tags_raw: String = row.get(11).unwrap_or_else(|_| "[]".to_string());
+            let tags = serde_json::from_str::<Vec<String>>(&tags_raw).unwrap_or_default();
             Ok(RecordingClipRecord {
                 id: row.get(0)?,
                 recording_id: row.get(1)?,
@@ -2558,6 +2767,8 @@ pub fn list_recording_clips(
                 end_sec: row.get(7)?,
                 pinned: row.get::<_, i64>(8)? != 0,
                 created_at: row.get(9)?,
+                notes: row.get(10).unwrap_or_default(),
+                tags,
             })
         })
         .map_err(|e| AppError::Storage(e.to_string()))?;
@@ -2566,6 +2777,186 @@ pub fn list_recording_clips(
         out.push(row.map_err(|e| AppError::Storage(e.to_string()))?);
     }
     Ok(out)
+}
+
+pub fn update_recording_clip(
+    conn: &Connection,
+    clip_id: &str,
+    label: &str,
+    notes: &str,
+    tags: &[String],
+    pinned: Option<bool>,
+) -> AppResult<RecordingClipRecord> {
+    let trimmed_label = label.trim();
+    if trimmed_label.is_empty() {
+        return Err(AppError::Storage("Clip label cannot be empty".to_string()));
+    }
+    let cleaned_tags: Vec<String> = tags
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .take(8)
+        .collect();
+    let tags_json =
+        serde_json::to_string(&cleaned_tags).map_err(|e| AppError::Storage(e.to_string()))?;
+
+    let changed = if let Some(pin) = pinned {
+        conn.execute(
+            "UPDATE recording_clips
+             SET label = ?2, notes = ?3, tags = ?4, pinned = ?5
+             WHERE id = ?1",
+            params![
+                clip_id,
+                trimmed_label,
+                notes.trim(),
+                tags_json,
+                if pin { 1_i64 } else { 0_i64 }
+            ],
+        )
+    } else {
+        conn.execute(
+            "UPDATE recording_clips
+             SET label = ?2, notes = ?3, tags = ?4
+             WHERE id = ?1",
+            params![clip_id, trimmed_label, notes.trim(), tags_json],
+        )
+    }
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+
+    if changed == 0 {
+        return Err(AppError::Storage(format!("Clip not found: {clip_id}")));
+    }
+
+    conn.query_row(
+        "SELECT id, recording_id, match_id, label, kind, game_time_sec,
+                start_sec, end_sec, pinned, created_at, notes, tags
+         FROM recording_clips WHERE id = ?1",
+        params![clip_id],
+        |row| {
+            let tags_raw: String = row.get(11).unwrap_or_else(|_| "[]".to_string());
+            let parsed_tags = serde_json::from_str::<Vec<String>>(&tags_raw).unwrap_or_default();
+            Ok(RecordingClipRecord {
+                id: row.get(0)?,
+                recording_id: row.get(1)?,
+                match_id: row.get(2)?,
+                label: row.get(3)?,
+                kind: row.get(4)?,
+                game_time_sec: row.get(5)?,
+                start_sec: row.get(6)?,
+                end_sec: row.get(7)?,
+                pinned: row.get::<_, i64>(8)? != 0,
+                created_at: row.get(9)?,
+                notes: row.get(10).unwrap_or_default(),
+                tags: parsed_tags,
+            })
+        },
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))
+}
+
+pub fn save_ddragon_catalog(
+    conn: &Connection,
+    patch_version: &str,
+    payload: &Value,
+) -> AppResult<()> {
+    let serialized =
+        serde_json::to_string(payload).map_err(|e| AppError::Storage(e.to_string()))?;
+    let updated_at = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO ddragon_cache (key, patch_version, payload, updated_at)
+         VALUES ('catalog_en_US', ?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET
+            patch_version = excluded.patch_version,
+            payload = excluded.payload,
+            updated_at = excluded.updated_at",
+        params![patch_version.trim(), serialized, updated_at],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(())
+}
+
+pub fn load_ddragon_catalog(conn: &Connection) -> AppResult<Option<Value>> {
+    let mut stmt = conn
+        .prepare("SELECT payload FROM ddragon_cache WHERE key = 'catalog_en_US'")
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    if let Some(row) = rows.next().map_err(|e| AppError::Storage(e.to_string()))? {
+        let json: String = row.get(0).map_err(|e| AppError::Storage(e.to_string()))?;
+        return Ok(serde_json::from_str::<Value>(&json).ok());
+    }
+    Ok(None)
+}
+
+pub fn load_patch_pack_hwm(conn: &Connection) -> AppResult<Option<String>> {
+    let mut stmt = conn
+        .prepare("SELECT value FROM settings WHERE key = 'patch_pack_hwm_issued_at'")
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    if let Some(row) = rows.next().map_err(|e| AppError::Storage(e.to_string()))? {
+        let val: String = row.get(0).map_err(|e| AppError::Storage(e.to_string()))?;
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(trimmed.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+pub fn save_patch_pack_hwm(conn: &Connection, issued_at: &str) -> AppResult<()> {
+    let trimmed = issued_at.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if let Ok(Some(prev)) = load_patch_pack_hwm(conn) {
+        if prev.as_str() >= trimmed {
+            return Ok(());
+        }
+    }
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('patch_pack_hwm_issued_at', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![trimmed],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(())
+}
+
+pub fn insert_ai_feedback(
+    conn: &Connection,
+    match_id: &str,
+    provider: &str,
+    rating: &str,
+    note: &str,
+) -> AppResult<()> {
+    let norm_rating = match rating.trim().to_ascii_lowercase().as_str() {
+        "helpful" | "up" | "positive" => "helpful",
+        "inaccurate" | "down" | "negative" => "inaccurate",
+        other => {
+            return Err(AppError::Storage(format!(
+                "Invalid AI feedback rating '{other}'"
+            )));
+        }
+    };
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let id = format!("{}:{}:{}", match_id.trim(), provider.trim(), created_at);
+    conn.execute(
+        "INSERT INTO ai_feedback (id, match_id, provider, rating, note, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            id,
+            match_id.trim(),
+            provider.trim(),
+            norm_rating,
+            note.trim(),
+            created_at
+        ],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(())
 }
 
 pub fn delete_recording_clip(conn: &Connection, clip_id: &str) -> AppResult<()> {
@@ -2794,7 +3185,7 @@ mod tests {
         let user_ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(user_ver, 7);
+        assert_eq!(user_ver, 8);
 
         let sample_detail = serde_json::json!({
             "matchId": "EUW1_9001",
@@ -3309,11 +3700,11 @@ mod tests {
         )
         .expect("seed stale baseline");
 
-        run_migrations(&conn).expect("upgrade v3 to v7");
+        run_migrations(&conn).expect("upgrade v3 to v8");
         let new_ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read new user_version");
-        assert_eq!(new_ver, 7);
+        assert_eq!(new_ver, 8);
         assert!(table_has_column(&conn, "matches_fact", "role").expect("check role col"));
         assert!(table_has_column(&conn, "match_metrics", "damage_share").expect("check dmg col"));
         let v4_role: String = conn
@@ -3414,11 +3805,26 @@ mod tests {
             end_sec: 316.0,
             pinned: true,
             created_at: "2026-11-27T10:36:00Z".to_string(),
+            notes: "Overextended without mid prio".to_string(),
+            tags: vec!["dragon".to_string(), "pathing".to_string()],
         };
         upsert_recording_clip(&conn, &clip).expect("upsert clip");
+        let updated_clip = update_recording_clip(
+            &conn,
+            "clip-1",
+            "River contest before Dragon",
+            "Wait for bot push first",
+            &["dragon".to_string(), "tempo".to_string()],
+            Some(true),
+        )
+        .expect("update clip");
+        assert_eq!(updated_clip.label, "River contest before Dragon");
+        assert_eq!(updated_clip.notes, "Wait for bot push first");
+        assert_eq!(updated_clip.tags, vec!["dragon", "tempo"]);
         let clips = list_recording_clips(&conn, "rec-1").expect("list clips");
         assert_eq!(clips.len(), 1);
-        assert_eq!(clips[0].label, "Death before Dragon");
+        assert_eq!(clips[0].label, "River contest before Dragon");
+        assert_eq!(clips[0].notes, "Wait for bot push first");
 
         let mut protected = HashSet::new();
         protected.insert("rec-protected".to_string());
@@ -3528,8 +3934,65 @@ mod tests {
         );
         let sanitized = sanitize_hud_widgets(custom);
         assert!(!sanitized["cs"].enabled);
-        assert_eq!(sanitized["cs"].x_pct, 95.0);
+        assert_eq!(sanitized["cs"].x_pct, 92.0);
         assert_eq!(sanitized["cs"].y_pct, 0.0);
+    }
+
+    #[test]
+    fn corrupt_settings_json_is_backed_up_before_falling_back_to_defaults() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        run_migrations(&conn).expect("migrate v8");
+
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('user_settings', '{corrupt-json')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .expect("insert corrupt json");
+
+        let loaded = load_settings(&conn).expect("recover defaults");
+        assert_eq!(loaded.region, "EUW1");
+        assert_eq!(loaded.theme, "dark");
+
+        let backup: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'user_settings_corrupt_backup'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("backup saved");
+        assert_eq!(backup, "{corrupt-json");
+    }
+
+    #[test]
+    fn persists_ddragon_catalog_patch_pack_hwm_and_ai_feedback() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        run_migrations(&conn).expect("migrate v8");
+
+        let catalog = serde_json::json!({ "patch": "16.23.1", "champions": {} });
+        save_ddragon_catalog(&conn, "16.23.1", &catalog).expect("save catalog");
+        let loaded_catalog = load_ddragon_catalog(&conn)
+            .expect("load catalog")
+            .expect("catalog present");
+        assert_eq!(loaded_catalog["patch"], "16.23.1");
+
+        save_patch_pack_hwm(&conn, "2026-11-30T10:00:00Z").expect("save hwm");
+        save_patch_pack_hwm(&conn, "2026-11-29T10:00:00Z").expect("ignore older hwm");
+        assert_eq!(
+            load_patch_pack_hwm(&conn).expect("load hwm").as_deref(),
+            Some("2026-11-30T10:00:00Z")
+        );
+
+        insert_ai_feedback(&conn, "EUW1_9001", "gemini", "helpful", "Clear timings")
+            .expect("insert ai feedback");
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM ai_feedback WHERE match_id = 'EUW1_9001' AND rating = 'helpful'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count ai feedback");
+        assert_eq!(count, 1);
     }
 
     #[test]

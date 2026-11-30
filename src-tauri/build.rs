@@ -21,6 +21,8 @@ fn main() {
             "save_ai_api_key",
             "generate_ai_debrief",
             "test_ai_connection",
+            "validate_ai_response",
+            "submit_ai_feedback",
             "update_overlay_preferences",
             "set_hud_locked",
             "save_hud_position",
@@ -41,6 +43,7 @@ fn main() {
             "toggle_recording_pin",
             "delete_recording",
             "save_recording_clip",
+            "update_recording_clip",
             "delete_recording_clip",
             "open_recordings_folder",
             "get_personal_learning_snapshot",
@@ -50,6 +53,8 @@ fn main() {
             "inspect_replay_config",
             "set_replay_api_enabled",
             "seek_riot_replay",
+            "get_ddragon_catalog",
+            "save_ddragon_catalog",
         ]))
         .windows_attributes(
             tauri_build::WindowsAttributes::new().window_icon_path("icons/icon.ico"),

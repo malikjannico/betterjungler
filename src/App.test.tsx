@@ -2,9 +2,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import pkg from '../package.json';
 import { App } from './App';
-import { CompactHudBar } from './components/CompactHudBar';
 import { AppErrorBoundary } from './components/ErrorBoundary';
-import { LiquidGlassFilter } from './components/LiquidGlassFilter';
+import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
 
 vi.mock('./services/ddragonService', () => ({
   fetchLatestPatchVersion: vi.fn().mockResolvedValue('16.23.1'),
@@ -57,20 +56,8 @@ describe('BetterJungler App Integration', () => {
     expect(screen.getByText(/Win Plan & Map unlock once draft completes/i)).toBeInTheDocument();
   });
 
-  it('supports Ctrl+B nav collapse, Compact HUD toggle, LiquidGlassFilter, and full Riot legal disclaimer', async () => {
-    const { container } = render(
-      <>
-        <LiquidGlassFilter />
-        <App />
-      </>
-    );
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(container.querySelector('#lg-lens')).not.toBeNull();
-    expect(container.querySelector('#rift-desat')).not.toBeNull();
+  it('supports Ctrl+B nav collapse, Compact HUD toggle, and full Riot legal disclaimer', async () => {
+    await renderAppAndFlush();
 
     // Full Riot disclaimer is always visible (no toggle/truncate button)
     const footer = screen.getByRole('contentinfo');
@@ -89,7 +76,7 @@ describe('BetterJungler App Integration', () => {
     fireEvent.click(screen.getByRole('button', { name: /Compact HUD/i }));
     expect(screen.getByTestId('compact-hud-bar')).toBeInTheDocument();
     expect(screen.getByText(/HUD armed · appears in game/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Expand/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Exit HUD Preview/i }));
     expect(screen.getByText('BetterJungler')).toBeInTheDocument();
   });
 
@@ -118,10 +105,10 @@ describe('BetterJungler App Integration', () => {
     }
   });
 
-  it('renders passive kbd shortcut hint when CompactHudBar is click-through', () => {
+  it('renders passive hotkey pill when HudOverlayCanvas is click-through', () => {
     const onExpand = vi.fn();
     render(
-      <CompactHudBar
+      <HudOverlayCanvas
         phase="in_game"
         gameTime={255}
         objectives={[]}
@@ -129,10 +116,11 @@ describe('BetterJungler App Integration', () => {
         topCue={null}
         hotkey="Alt+J"
         clickThrough
+        hudLocked
         onExpand={onExpand}
       />
     );
-    expect(screen.getByLabelText('Expand hotkey Alt+J').tagName).toBe('KBD');
+    expect(screen.getByText(/Alt\+J/i)).toBeInTheDocument();
   });
 
   it("shows What's New banner after upgrade only when idle and renders About & Changelog in Settings", async () => {
@@ -140,7 +128,7 @@ describe('BetterJungler App Integration', () => {
     try {
       await renderAppAndFlush();
       expect(
-        screen.getByText(new RegExp(`What's New in v${pkg.version.replaceAll('.', '\\.')}`, 'i'))
+        await screen.findByText(new RegExp(`What's New in v${pkg.version.replaceAll('.', '\\.')}`, 'i'))
       ).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: "Dismiss What's New" }));
       expect(localStorage.getItem('betterjungler_last_seen_version')).toBe(pkg.version);
@@ -161,7 +149,7 @@ describe('BetterJungler App Integration', () => {
       fireEvent.click(screen.getByRole('button', { name: /^Back to Settings/ }));
       fireEvent.click(screen.getByRole('button', { name: /^Overlay & HUD/ }));
       fireEvent.click(screen.getByRole('button', { name: '125%' }));
-      expect(screen.getByLabelText('In-Game Minimap Side')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Minimap Cluster/i })).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: /^Back to Settings/ }));
       fireEvent.click(screen.getByRole('button', { name: /^Updates & About/ }));
@@ -170,7 +158,9 @@ describe('BetterJungler App Integration', () => {
       expect(screen.getByLabelText('Update Mode')).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: /View Changelog/i }));
-      expect(screen.getByText(/Dedicated Two-Window HUD & Windows 11 Mica/i)).toBeInTheDocument();
+      expect(
+        await screen.findByText(/Dedicated Two-Window HUD & Windows 11 Mica/i)
+      ).toBeInTheDocument();
     } finally {
       localStorage.removeItem('betterjungler_last_seen_version');
     }

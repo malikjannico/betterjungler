@@ -17,37 +17,38 @@
 /* ------------------------------------------------------------------ */
 :root,
 .m3-shell {
-  /* Surface hierarchy */
-  --md-sys-color-surface: #111318;
-  --md-sys-color-surface-dim: #111318;
-  --md-sys-color-surface-container-lowest: #0c0e13;
-  --md-sys-color-surface-container-low: #191c20;
-  --md-sys-color-surface-container: #1d2026;
-  --md-sys-color-surface-container-high: #282a31;
-  --md-sys-color-surface-container-highest: #33353a;
-  --md-sys-color-surface-bright: #37393e;
-  --md-sys-color-on-surface: #e2e2e9;
-  --md-sys-color-on-surface-variant: #c4c6d0;
-  --md-sys-color-outline: #8e9099;
-  --md-sys-color-outline-variant: #44474e;
-  --md-sys-color-inverse-surface: #e2e2e9;
-  --md-sys-color-inverse-on-surface: #2e3036;
-  --md-sys-color-inverse-primary: #415f91;
+  color-scheme: dark;
+  /* Rift Teal (#0F766E seed) dark surface hierarchy */
+  --md-sys-color-surface: #0e1413;
+  --md-sys-color-surface-dim: #0e1413;
+  --md-sys-color-surface-container-lowest: #090e0e;
+  --md-sys-color-surface-container-low: #161d1c;
+  --md-sys-color-surface-container: #1b2221;
+  --md-sys-color-surface-container-high: #252d2b;
+  --md-sys-color-surface-container-highest: #303836;
+  --md-sys-color-surface-bright: #343d3b;
+  --md-sys-color-on-surface: #e0e6e4;
+  --md-sys-color-on-surface-variant: #bec9c5;
+  --md-sys-color-outline: #899390;
+  --md-sys-color-outline-variant: #3f4946;
+  --md-sys-color-inverse-surface: #e0e6e4;
+  --md-sys-color-inverse-on-surface: #2a3230;
+  --md-sys-color-inverse-primary: #0f766e;
   --md-sys-color-scrim: #000000;
 
-  /* Primary / Secondary / Tertiary */
-  --md-sys-color-primary: #aac7ff;
-  --md-sys-color-on-primary: #0a305f;
-  --md-sys-color-primary-container: #284777;
-  --md-sys-color-on-primary-container: #d6e3ff;
-  --md-sys-color-secondary: #bec6dc;
-  --md-sys-color-on-secondary: #283141;
-  --md-sys-color-secondary-container: #3e4759;
-  --md-sys-color-on-secondary-container: #dae2f9;
-  --md-sys-color-tertiary: #ddbce0;
-  --md-sys-color-on-tertiary: #3f2844;
-  --md-sys-color-tertiary-container: #573e5c;
-  --md-sys-color-on-tertiary-container: #fad8fd;
+  /* Primary / Secondary / Tertiary (Rift Teal tonal palette) */
+  --md-sys-color-primary: #5fd8c5;
+  --md-sys-color-on-primary: #003731;
+  --md-sys-color-primary-container: #0f766e;
+  --md-sys-color-on-primary-container: #ccfbf1;
+  --md-sys-color-secondary: #b1ccc6;
+  --md-sys-color-on-secondary: #1c3530;
+  --md-sys-color-secondary-container: #324b46;
+  --md-sys-color-on-secondary-container: #cde8e2;
+  --md-sys-color-tertiary: #a7cce0;
+  --md-sys-color-on-tertiary: #0b3446;
+  --md-sys-color-tertiary-container: #264b5d;
+  --md-sys-color-on-tertiary-container: #c7e7f9;
 
   /* Error */
   --md-sys-color-error: #ffb4ab;
@@ -56,14 +57,23 @@
   --md-sys-color-on-error-container: #ffdad6;
 
   /* Custom harmonized semantic roles */
-  --md-ext-success: #8fd8a0;
-  --md-ext-on-success: #00391b;
-  --md-ext-success-container: #1e5130;
-  --md-ext-on-success-container: #abf5bc;
-  --md-ext-warning: #f3c06b;
+  --md-ext-success: #7ddcb0;
+  --md-ext-on-success: #003824;
+  --md-ext-success-container: #12513b;
+  --md-ext-on-success-container: #a7f3d0;
+  --md-ext-warning: #f5c26b;
   --md-ext-on-warning: #432c00;
   --md-ext-warning-container: #5c4200;
   --md-ext-on-warning-container: #ffdea6;
+
+  /* Colorblind-safe gameplay & telemetry tokens (blue/orange Okabe-Ito split) */
+  --bj-ally: #38bdf8;
+  --bj-ally-fill: rgba(56, 189, 248, 0.24);
+  --bj-enemy: #fb923c;
+  --bj-enemy-fill: rgba(251, 146, 60, 0.24);
+  --bj-positive: #5fd8c5;
+  --bj-warning: #fbbf24;
+  --bj-danger: #f87171;
 
   /* Shape scale */
   --md-sys-shape-corner-extra-small: 4px;
@@ -85,7 +95,7 @@
   --md-sys-state-focus: 0.1;
   --md-sys-state-pressed: 0.12;
 
-  /* Motion (expressive springs approximated as cubic-béziers) */
+  /* Motion (expressive springs approximated as cubic-beziers) */
   --md-sys-motion-spring-spatial: cubic-bezier(0.34, 1.56, 0.64, 1);
   --md-sys-motion-spring-spatial-dur: 500ms;
   --md-sys-motion-spring-fast-dur: 350ms;
@@ -94,8 +104,87 @@
   --md-sys-motion-effects-dur: 200ms;
 
   /* Typography */
-  --md-ref-typeface-brand: 'Roboto Flex Variable', 'Inter Variable', system-ui, sans-serif;
-  --md-ref-typeface-plain: 'Roboto Flex Variable', 'Inter Variable', system-ui, sans-serif;
+  --md-ref-typeface-brand: 'Roboto Flex Variable', 'Segoe UI Variable', system-ui, sans-serif;
+  --md-ref-typeface-plain: 'Roboto Flex Variable', 'Segoe UI Variable', system-ui, sans-serif;
+}
+
+[data-theme='high-contrast'],
+[data-theme='high-contrast'] .m3-shell {
+  color-scheme: dark;
+  --md-sys-color-surface: #050808;
+  --md-sys-color-surface-dim: #050808;
+  --md-sys-color-surface-container-lowest: #000000;
+  --md-sys-color-surface-container-low: #0b1110;
+  --md-sys-color-surface-container: #101817;
+  --md-sys-color-surface-container-high: #192422;
+  --md-sys-color-surface-container-highest: #23302e;
+  --md-sys-color-on-surface: #ffffff;
+  --md-sys-color-on-surface-variant: #dce6e3;
+  --md-sys-color-outline: #b4c2be;
+  --md-sys-color-outline-variant: #6b7b77;
+  --md-sys-color-primary: #7df4e0;
+  --md-sys-color-on-primary: #00201c;
+  --md-sys-color-primary-container: #115e59;
+  --md-sys-color-on-primary-container: #ffffff;
+  --md-sys-color-secondary-container: #264540;
+  --md-sys-color-on-secondary-container: #ffffff;
+  --bj-ally: #60d5ff;
+  --bj-ally-fill: rgba(96, 213, 255, 0.32);
+  --bj-enemy: #ffad5c;
+  --bj-enemy-fill: rgba(255, 173, 92, 0.32);
+  --bj-positive: #7df4e0;
+  --bj-warning: #ffd452;
+  --bj-danger: #ff8a80;
+}
+
+[data-theme='light'],
+[data-theme='light'] .m3-shell {
+  color-scheme: light;
+  --md-sys-color-surface: #f4f7f6;
+  --md-sys-color-surface-dim: #eaeff0;
+  --md-sys-color-surface-container-lowest: #ffffff;
+  --md-sys-color-surface-container-low: #eef3f2;
+  --md-sys-color-surface-container: #e6eceb;
+  --md-sys-color-surface-container-high: #dce4e2;
+  --md-sys-color-surface-container-highest: #d2dcd9;
+  --md-sys-color-surface-bright: #ffffff;
+  --md-sys-color-on-surface: #141d1c;
+  --md-sys-color-on-surface-variant: #3f4b48;
+  --md-sys-color-outline: #6c7976;
+  --md-sys-color-outline-variant: #becac7;
+  --md-sys-color-inverse-surface: #273230;
+  --md-sys-color-inverse-on-surface: #eff5f3;
+  --md-sys-color-primary: #0f766e;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #b2f0e6;
+  --md-sys-color-on-primary-container: #00201d;
+  --md-sys-color-secondary: #4a635e;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #cce8e2;
+  --md-sys-color-on-secondary-container: #06201c;
+  --md-sys-color-tertiary: #296380;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #c7e7f9;
+  --md-sys-color-on-tertiary-container: #001f2d;
+  --md-sys-color-error: #ba1a1a;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #ffdad6;
+  --md-sys-color-on-error-container: #410002;
+  --md-ext-success: #0d6e4c;
+  --md-ext-on-success: #ffffff;
+  --md-ext-success-container: #b9f3d9;
+  --md-ext-on-success-container: #002114;
+  --md-ext-warning: #8a5600;
+  --md-ext-on-warning: #ffffff;
+  --md-ext-warning-container: #ffdea6;
+  --md-ext-on-warning-container: #2c1900;
+  --bj-ally: #0284c7;
+  --bj-ally-fill: rgba(2, 132, 199, 0.2);
+  --bj-enemy: #c2410c;
+  --bj-enemy-fill: rgba(194, 65, 12, 0.2);
+  --bj-positive: #0f766e;
+  --bj-warning: #b45309;
+  --bj-danger: #b91c1c;
 }
 
 /* ------------------------------------------------------------------ */
@@ -998,7 +1087,18 @@
     border-left: 1px solid var(--md-sys-color-outline-variant);
   }
 
-  /* Subtle M3 skin for the legacy GlassSurface plain plate */
+  /* Selective Mica tint for desktop Tauri shell rail & top bar */
+  [data-tauri='true'] .m3-rail,
+  [data-tauri='true'] .m3-topbar {
+    background: color-mix(
+      in srgb,
+      var(--md-sys-color-surface) 88%,
+      var(--md-sys-color-primary-container) 12%
+    );
+    backdrop-filter: saturate(125%);
+  }
+
+  /* M3 plain plate replacement */
   .m3-surface-low {
     background: color-mix(in srgb, var(--md-sys-color-surface-container-low) 82%, transparent);
     border-radius: var(--md-sys-shape-corner-large);

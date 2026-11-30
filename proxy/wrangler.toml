@@ -4,3 +4,12 @@ compatibility_date = "2026-11-01"
 
 [vars]
 ALLOWED_CLIENT = "betterjungler"
+
+# Bind Cloudflare Workers Rate Limiting API in production:
+[[ratelimits]]
+name = "RIOT_RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 60, period = 60 }
+
+# Recommended production secret (configure via `wrangler secret put PROXY_HMAC_SECRET`):
+# When set, requests must supply X-App-Timestamp (unix secs) + X-App-Signature (HMAC-SHA256 hex).

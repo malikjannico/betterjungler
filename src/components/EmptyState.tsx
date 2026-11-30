@@ -1,6 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { GlassSurface } from './GlassSurface';
+import { M3Button, M3Card } from './m3';
 
 interface EmptyStateProps {
   icon: LucideIcon;
@@ -15,7 +15,7 @@ interface EmptyStateProps {
 }
 
 /**
- * Calm, top-left aligned architectural empty state used across all gated views.
+ * Calm, top-left aligned M3 surface empty state used across all gated views.
  */
 export function EmptyState({
   icon: Icon,
@@ -25,29 +25,29 @@ export function EmptyState({
   children,
 }: EmptyStateProps) {
   return (
-    <GlassSurface className="p-6 text-left">
+    <M3Card variant="module" className="!p-6 text-left">
       <div className="flex items-start gap-3.5">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] border border-white/[0.08] bg-white/[0.04] text-white/[0.78]">
-          <Icon className="h-4 w-4" />
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]">
+          <Icon className="h-4 w-4" aria-hidden="true" />
         </div>
         <div className="min-w-0 flex-1 space-y-1.5">
-          <h2 className="t-title text-white/[0.92]">{title}</h2>
-          <p className="t-body max-w-xl text-white/[0.62]">{description}</p>
+          <h2 className="m3-title-m text-[var(--md-sys-color-on-surface)]">{title}</h2>
+          <p className="m3-body-m m3-muted max-w-xl">{description}</p>
           {children}
           {action && (
             <div className="flex flex-wrap items-center gap-3 pt-2">
-              <button
-                type="button"
+              <M3Button
+                variant="filled"
+                size="sm"
                 disabled={action.disabled}
                 onClick={action.onClick}
-                className="lg-btn-primary px-3.5 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {action.label}
-              </button>
+              </M3Button>
             </div>
           )}
         </div>
       </div>
-    </GlassSurface>
+    </M3Card>
   );
 }

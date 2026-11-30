@@ -4,7 +4,8 @@
   "description": "Least-privilege capability for the click-through BetterJungler HUD window",
   "windows": ["hud"],
   "permissions": [
-    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
     "allow-get-app-state",
     "allow-get-settings",
@@ -15,6 +16,7 @@
     "allow-reset-hud-widgets",
     "allow-get-active-patch-pack",
     "allow-get-cached-matches",
-    "allow-get-personal-learning-snapshot"
+    "allow-get-personal-learning-snapshot",
+    "allow-get-climb-goals"
   ]
 }

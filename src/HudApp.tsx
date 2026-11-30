@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
 import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
 import { findChampionIdByName, findJungleChampionByName } from './data/jungleKnowledgePack';
 import { findAdcChampionByName } from './data/adcKnowledgePack';
@@ -27,11 +26,13 @@ import {
   getAppState,
   getCachedMatches,
   getPersonalLearningSnapshot,
+  loadClimbGoals,
   loadSettings,
   resetHudWidgets,
   saveHudWidgets,
   setHudLocked,
   setOverlayMode,
+  subscribeClimbGoalsUpdated,
   subscribeGameState,
   subscribeHudPreferences,
   subscribePatchPackUpdated,
@@ -108,6 +109,8 @@ export function HudApp() {
   const hudWidgetsRef = useRef<HudWidgetMap>(hudWidgets);
   hudWidgetsRef.current = hudWidgets;
   const [targetDivision, setTargetDivision] = useState('PLATINUM IV');
+  const [showAdaptiveBuilds, setShowAdaptiveBuilds] = useState(true);
+  const [focusGoalTitle, setFocusGoalTitle] = useState<string | null>(null);
   const [patchPackStatus, setPatchPackStatus] = useState<ActivePatchPackStatus | null>(null);
   const [cachedMatches, setCachedMatches] = useState<MatchV5Detail[]>([]);
   const [sqlPersonalLearning, setSqlPersonalLearning] = useState<SqlPersonalLearningSummary | null>(
@@ -120,6 +123,15 @@ export function HudApp() {
     let active = true;
     let lastPhase = '';
     let lastPuuid = '';
+    const refreshFocusGoal = () => {
+      void loadClimbGoals()
+        .then((goals) => {
+          if (!active) return;
+          const focused = goals.find((g) => g.isFocusGoal);
+          setFocusGoalTitle(focused ? focused.title : null);
+        })
+        .catch(() => {});
+    };
     const refreshPersonalAndPack = (puuid?: string | null) => {
       void getActivePatchPack()
         .then((pack) => {
@@ -144,7 +156,10 @@ export function HudApp() {
           if (active) setAdcSqlPersonalLearning(snap.jungleMatchCount > 0 ? snap : null);
         })
         .catch(() => {});
+      refreshFocusGoal();
     };
+
+    refreshFocusGoal();
 
     void loadSettings()
       .then((s) => {
@@ -153,6 +168,7 @@ export function HudApp() {
         setScalePercent((s.hudScale ?? 100) as HudScalePercent);
         setHotkey(s.overlayHotkey);
         setTargetDivision(s.targetDivision);
+        setShowAdaptiveBuilds(s.showAdaptiveBuilds !== false);
         if (s.hudWidgets) setHudWidgets(s.hudWidgets);
       })
       .catch((err) => {
@@ -206,12 +222,16 @@ export function HudApp() {
         setPatchPackStatus(pack);
       }
     });
+    const unsubGoals = subscribeClimbGoalsUpdated(() => {
+      refreshFocusGoal();
+    });
 
     return () => {
       active = false;
       void unsubGame.then((fn) => fn());
       void unsubPrefs.then((fn) => fn());
       void unsubPatchPack.then((fn) => fn());
+      void unsubGoals.then((fn) => fn());
     };
   }, []);
 
@@ -464,12 +484,8 @@ export function HudApp() {
     );
   }, [runtimeState.liveGame, isJungleLive, patchPackStatus]);
 
-  const hudStyle = {
-    '--hud-alpha': String(Math.max(0.7, Math.min(1, opacity / 100))),
-  } as CSSProperties;
-
   return (
-    <div style={hudStyle} className="h-screen w-screen bg-transparent p-0">
+    <div className="h-screen w-screen bg-transparent p-0">
       <HudOverlayCanvas
         phase={runtimeState.phase}
         gameTime={interpolatedTime}
@@ -487,12 +503,15 @@ export function HudApp() {
         activeRole={livePlayedRole}
         isOffRole={livePlayedRole === 'off_role'}
         creepScore={selfLivePlayer?.scores.creepScore}
+        currentGold={runtimeState.liveGame?.activePlayer.currentGold}
         targetCsPerMin={targetCsPerMin}
         targetDivisionLabel={targetTier}
         skillOrder={skillOrder}
         winPlan={winPlan}
         adcWinPlan={adcWinPlan}
         smiteStatus={smiteStatus}
+        focusGoalTitle={focusGoalTitle}
+        showAdaptiveBuilds={showAdaptiveBuilds}
         onSaveWidgets={(next) => {
           hudWidgetsRef.current = next;
           setHudWidgets(next);

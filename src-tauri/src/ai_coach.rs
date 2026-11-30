@@ -872,9 +872,11 @@ pub fn validate_grounded_ai_response(context: &str, response: &str) -> Result<()
                                 .any(|&g| matches_value(g, f, explicit_sign, 0.05))
                         }
                         UnitKind::None => {
-                            if !explicit_sign
-                                && !token.contains('.')
-                                && facts.exact_tokens.contains(lookup)
+                            let before = &normalized_line[..start];
+                            if (lookup == "0" && before.trim_end().ends_with("\"timestampSec\":"))
+                                || (!explicit_sign
+                                    && !token.contains('.')
+                                    && facts.exact_tokens.contains(lookup))
                             {
                                 true
                             } else {
@@ -1331,13 +1333,13 @@ pub fn build_debrief_system_prompt(context: &str) -> &'static str {
 
     match (is_adc, is_post_game) {
         (true, true) => {
-            "You are a concise, constructive League of Legends ADC (bot lane) coach reviewing a completed match. Give 3 or 4 actionable '-' bullet points covering laning CS/min, positioning/deaths, damage share, and mid-game transitions. Format as plain '-' bullets with NO headings, NO numbered lists, and NO intro/outro counts. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context. Never invent or estimate levels, timers, benchmarks, statistics, or summoner names, and NEVER mention jungle concepts such as Smite, camp cycling, opening clear, or jungle clear; give qualitative advice without extra numbers."
+            "You are a concise, constructive League of Legends ADC (bot lane) coach reviewing a completed match. Return ONLY valid JSON with no markdown code fences using schema {\"summary\":\"one concise sentence\",\"moments\":[{\"timestampSec\":number,\"title\":\"short 4-7 word moment title\",\"kpi\":\"CS/min|Positioning|Damage Share|Macro\",\"fix\":\"one actionable coaching fix\"}]}. Include 3 or 4 moments covering laning CS/min, positioning/deaths, damage share, and mid-game transitions. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context (use 0 for timestampSec when referencing an overall game KPI without a specific timestamp). Never invent or estimate levels, timers, benchmarks, statistics, or summoner names, and NEVER mention jungle concepts such as Smite, camp cycling, opening clear, or jungle clear; give qualitative advice without extra numbers."
         }
         (true, false) => {
             "You are a concise, constructive League of Legends ADC (bot lane) coach briefing the player before or during a match. Give 3 or 4 actionable '-' bullet points covering the 2v2 lane plan, support synergy, threat windows, and teamfight positioning. Format as plain '-' bullets with NO headings, NO numbered lists, and NO intro/outro counts. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context. Never invent or estimate levels, timers, benchmarks, statistics, or summoner names, and NEVER mention jungle concepts such as Smite, camp cycling, opening clear, or jungle clear; give qualitative advice without extra numbers."
         }
         (false, true) => {
-            "You are a concise, constructive League of Legends jungle coach reviewing a completed match. Give 3 or 4 actionable '-' bullet points covering pathing, objectives, vision, and macro. Format as plain '-' bullets with NO headings, NO numbered lists, and NO intro/outro counts. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context. Never invent or estimate levels, timers, benchmarks, statistics, or summoner names; give qualitative advice without extra numbers."
+            "You are a concise, constructive League of Legends jungle coach reviewing a completed match. Return ONLY valid JSON with no markdown code fences using schema {\"summary\":\"one concise sentence\",\"moments\":[{\"timestampSec\":number,\"title\":\"short 4-7 word moment title\",\"kpi\":\"Pathing|Objectives|Vision|Macro\",\"fix\":\"one actionable coaching fix\"}]}. Include 3 or 4 moments covering pathing, objectives, vision, and macro. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context (use 0 for timestampSec when referencing an overall game KPI without a specific timestamp). Never invent or estimate levels, timers, benchmarks, statistics, or summoner names; give qualitative advice without extra numbers."
         }
         (false, false) => {
             "You are a concise, constructive League of Legends jungle coach briefing the player before or during a match. Give 3 or 4 actionable '-' bullet points covering first clear tempo, strong-side ganks, objective setup, and vision. Format as plain '-' bullets with NO headings, NO numbered lists, and NO intro/outro counts. STRICT FACTUAL GROUNDING: cite ONLY numbers, timestamps, percentages, or gold figures present in the JSON telemetry context. Never invent or estimate levels, timers, benchmarks, statistics, or summoner names; give qualitative advice without extra numbers."
@@ -1351,14 +1353,21 @@ where
     Fut: std::future::Future<Output = AppResult<String>>,
 {
     let system_prompt = build_debrief_system_prompt(context).to_string();
+    let is_post_game = system_prompt.contains("Return ONLY valid JSON");
     let first_reply = runner(system_prompt.clone(), context.to_string()).await?;
 
     let Err(first_ungrounded) = validate_grounded_ai_response(context, &first_reply) else {
         return Ok(first_reply);
     };
 
+    let format_instruction = if is_post_game {
+        "Rewrite the coaching response using ONLY the exact required JSON object schema {\"summary\":...,\"moments\":[...]} with NO markdown code fences"
+    } else {
+        "Rewrite the coaching response as 3 or 4 plain '-' bullet points"
+    };
+
     let repair_prompt = format!(
-        "Original telemetry JSON:\n{context}\n\nYour previous draft:\n{first_reply}\n\nYour previous draft was rejected because it included ungrounded numbers or wrong-role terms: {}.\nRewrite the coaching response as 3 or 4 plain '-' bullet points using ONLY numbers/timestamps/percentages present in the original telemetry JSON above, or replace rejected figures with qualitative guidance. Do not add headings, numbered lists, or any new numbers.",
+        "Original telemetry JSON:\n{context}\n\nYour previous draft:\n{first_reply}\n\nYour previous draft was rejected because it included ungrounded numbers or wrong-role terms: {}.\n{format_instruction} using ONLY numbers/timestamps/percentages present in the original telemetry JSON above, or replace rejected figures with qualitative guidance. Do not add extra prose or any new numbers.",
         first_ungrounded.join(", ")
     );
 
@@ -1720,5 +1729,28 @@ __4.__ Past S14 / patch16.23, 1:02:15 (total 1,234,567) keeps vision near 3.2.";
         let msg = err.to_string();
         assert!(msg.contains("after self-correction"));
         assert!(msg.contains("12 kills"));
+    }
+
+    #[tokio::test]
+    async fn post_game_json_debrief_validates_and_repairs_as_json() {
+        let ctx = r#"{"role":"jungle","kpis":{"csPerMin":6.4,"deaths":2},"events":[{"timestampSec":270}]}"#;
+
+        let valid_json = r#"{"summary":"Steady 6.4 CS/min with 2 deaths overall.","moments":[{"timestampSec":0,"title":"Full game farming pace","kpi":"Pathing","fix":"Maintain 6.4 CS/min into mid-game."},{"timestampSec":270,"title":"River skirmish check","kpi":"Objectives","fix":"Secure lane prio before 270s river fight."}]}"#;
+        assert!(validate_grounded_ai_response(ctx, valid_json).is_ok());
+
+        let repaired = generate_ai_debrief_with_runner(ctx, |_, user_prompt| {
+            let prompt = user_prompt.clone();
+            async move {
+                if prompt.contains("previous draft was rejected") {
+                    assert!(prompt.contains("exact required JSON object schema"));
+                    Ok(valid_json.to_string())
+                } else {
+                    Ok(r#"{"summary":"Achieved 99 CS/min.","moments":[]}"#.to_string())
+                }
+            }
+        })
+        .await
+        .expect("repaired JSON reply should succeed");
+        assert!(repaired.contains("\"moments\""));
     }
 }

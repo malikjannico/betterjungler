@@ -4,11 +4,14 @@ import type {
   AiProvider,
   ApiKeyHealthStatus,
   AppMetaInfo,
+  AppThemeMode,
   ClimbGoal,
+  DdragonHydratedCatalog,
   GameCfgReplayStatus,
   HardwareEncoderStatus,
   HighEloMetaSnapshot,
   HudCorner,
+  HudLayoutPreset,
   HudMonitorTarget,
   HudScalePercent,
   HudWidgetId,
@@ -57,7 +60,7 @@ export const DEFAULT_RECORDING_SETTINGS: RecordingSettings = {
 export const DEFAULT_HUD_WIDGETS: HudWidgetMap = {
   objectives: { enabled: true, xPct: 69, yPct: 79 },
   build: { enabled: true, xPct: 69, yPct: 89 },
-  cs: { enabled: true, xPct: 82, yPct: 2.5 },
+  cs: { enabled: true, xPct: 69, yPct: 71.5 },
   skillOrder: { enabled: true, xPct: 42.5, yPct: 75.5 },
   gamePlan: { enabled: true, xPct: 1.5, yPct: 14 },
   cue: { enabled: true, xPct: 35, yPct: 4.5 },
@@ -80,11 +83,11 @@ export function sanitizeHudWidgetsClient(raw?: Partial<Record<HudWidgetId, Parti
       enabled: typeof entry.enabled === 'boolean' ? entry.enabled : DEFAULT_HUD_WIDGETS[id].enabled,
       xPct:
         typeof entry.xPct === 'number' && Number.isFinite(entry.xPct)
-          ? Math.max(0, Math.min(95, Math.round(entry.xPct * 100) / 100))
+          ? Math.max(0, Math.min(92, Math.round(entry.xPct * 100) / 100))
           : DEFAULT_HUD_WIDGETS[id].xPct,
       yPct:
         typeof entry.yPct === 'number' && Number.isFinite(entry.yPct)
-          ? Math.max(0, Math.min(95, Math.round(entry.yPct * 100) / 100))
+          ? Math.max(0, Math.min(92, Math.round(entry.yPct * 100) / 100))
           : DEFAULT_HUD_WIDGETS[id].yPct,
     };
   }
@@ -105,6 +108,11 @@ const DEFAULT_SETTINGS: UserSettings = {
   hudY: null,
   hudLocked: true,
   hudWidgets: DEFAULT_HUD_WIDGETS,
+  hudLayoutPreset: 'minimap_cluster' satisfies HudLayoutPreset,
+  autoShowHudInGame: true,
+  showAdaptiveBuilds: true,
+  autoSwitchTabs: true,
+  theme: 'dark' satisfies AppThemeMode,
   primaryRole: 'jungle',
   secondaryRole: 'bottom',
   autoDetectRole: true,
@@ -117,6 +125,8 @@ const DEFAULT_SETTINGS: UserSettings = {
     model: 'gemini-3.8-flash',
     endpoint: 'http://127.0.0.1:11434',
     hasApiKey: false,
+    hasGeminiKey: false,
+    hasOpenaiKey: false,
   },
   recording: DEFAULT_RECORDING_SETTINGS,
 };
@@ -322,11 +332,14 @@ export async function saveRiotApiKey(apiKey: string): Promise<boolean> {
   return invokeTauri<boolean>('save_riot_api_key', { apiKey });
 }
 
-export async function saveAiApiKey(apiKey: string): Promise<boolean> {
+export async function saveAiApiKey(apiKey: string, provider?: AiProvider): Promise<boolean> {
   if (!isTauriEnvironment()) {
     return apiKey.trim().length > 0;
   }
-  return invokeTauri<boolean>('save_ai_api_key', { apiKey });
+  return invokeTauri<boolean>('save_ai_api_key', {
+    apiKey,
+    provider: provider ?? null,
+  });
 }
 
 export async function fetchSummonerProfile(
@@ -643,6 +656,8 @@ export async function saveRecordingClip(
       endSec: Math.round(gameTimeSec) + 6,
       pinned: true,
       createdAt: new Date().toISOString(),
+      notes: '',
+      tags: [],
     };
   }
   return invokeTauri<RecordingClipRecord>('save_recording_clip', {
@@ -652,6 +667,86 @@ export async function saveRecordingClip(
     kind,
     gameTimeSec,
   });
+}
+
+export async function updateRecordingClip(
+  clipId: string,
+  label: string,
+  notes: string,
+  tags: string[],
+  pinned?: boolean
+): Promise<RecordingClipRecord> {
+  if (!isTauriEnvironment()) {
+    return {
+      id: clipId,
+      recordingId: 'demo-rec',
+      matchId: null,
+      label,
+      kind: 'bookmark',
+      gameTimeSec: 0,
+      startSec: 0,
+      endSec: 18,
+      pinned: pinned ?? true,
+      createdAt: new Date().toISOString(),
+      notes,
+      tags,
+    };
+  }
+  return invokeTauri<RecordingClipRecord>('update_recording_clip', {
+    clipId,
+    label,
+    notes,
+    tags,
+    pinned: pinned ?? null,
+  });
+}
+
+export async function getDdragonCatalogFromDb(): Promise<DdragonHydratedCatalog | null> {
+  if (!isTauriEnvironment()) {
+    return null;
+  }
+  return invokeTauri<DdragonHydratedCatalog | null>('get_ddragon_catalog');
+}
+
+export async function saveDdragonCatalogToDb(
+  patchVersion: string,
+  payload: DdragonHydratedCatalog
+): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  await invokeTauri<void>('save_ddragon_catalog', { patchVersion, payload });
+}
+
+export async function validateAiResponse(
+  context: string,
+  response: string
+): Promise<string[]> {
+  if (!isTauriEnvironment()) {
+    return [];
+  }
+  return invokeTauri<string[]>('validate_ai_response', { context, response });
+}
+
+export async function submitAiFeedback(
+  matchId: string,
+  provider: AiProvider,
+  rating: 'helpful' | 'inaccurate',
+  note = ''
+): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  await invokeTauri<void>('submit_ai_feedback', { matchId, provider, rating, note });
+}
+
+export async function subscribeClimbGoalsUpdated(
+  onUpdate: () => void
+): Promise<() => void> {
+  if (!isTauriEnvironment()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  const unlisten = await listen<unknown>('climb-goals-updated', () => {
+    onUpdate();
+  });
+  return () => {
+    unlisten();
+  };
 }
 
 export async function deleteRecordingClip(clipId: string): Promise<void> {

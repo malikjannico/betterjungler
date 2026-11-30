@@ -4,12 +4,15 @@
   "description": "Capability for BetterJungler main desktop companion window",
   "windows": ["main"],
   "permissions": [
-    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "core:window:allow-set-size",
     "core:window:allow-set-position",
     "core:window:allow-center",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-is-maximized",
     "core:window:allow-close",
     "core:window:allow-start-dragging",
     "global-shortcut:default",
@@ -33,6 +36,8 @@
     "allow-save-ai-api-key",
     "allow-generate-ai-debrief",
     "allow-test-ai-connection",
+    "allow-validate-ai-response",
+    "allow-submit-ai-feedback",
     "allow-update-overlay-preferences",
     "allow-set-hud-locked",
     "allow-save-hud-position",
@@ -53,6 +58,7 @@
     "allow-toggle-recording-pin",
     "allow-delete-recording",
     "allow-save-recording-clip",
+    "allow-update-recording-clip",
     "allow-delete-recording-clip",
     "allow-open-recordings-folder",
     "allow-get-personal-learning-snapshot",
@@ -61,6 +67,8 @@
     "allow-check-and-update-patch-pack",
     "allow-inspect-replay-config",
     "allow-set-replay-api-enabled",
-    "allow-seek-riot-replay"
+    "allow-seek-riot-replay",
+    "allow-get-ddragon-catalog",
+    "allow-save-ddragon-catalog"
   ]
 }

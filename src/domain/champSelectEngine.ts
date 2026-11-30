@@ -10,29 +10,32 @@ import type {
 import type { ChampSelectPlayerSlot, LcuChampSelectSession } from '../types/riot';
 
 /**
- * Enforces Riot Ranked Solo/Duo anonymity rules:
- * non-local, non-party slots must NEVER display real summoner names.
+ * Enforces Riot Champ Select anonymity rules:
+ * - Allies in Ranked Solo/Duo mask non-local, non-party summoners.
+ * - Enemies are ALWAYS masked as "Enemy 1..5" across ALL queues.
  */
 export function sanitizeChampSelectSession(
   session: LcuChampSelectSession
 ): LcuChampSelectSession {
-  const maskSlot = (
+  const maskAllySlot = (
     slot: ChampSelectPlayerSlot,
-    index: number,
-    prefix: 'Ally' | 'Enemy'
+    index: number
   ): ChampSelectPlayerSlot => {
     const keepRealName =
       !session.isRankedSoloDuo || slot.isLocalPlayer || slot.isPartyMember;
     return {
       ...slot,
-      displayName: keepRealName ? slot.displayName : `${prefix} ${index + 1}`,
+      displayName: keepRealName ? slot.displayName : `Ally ${index + 1}`,
     };
   };
 
   return {
     ...session,
-    myTeam: session.myTeam.map((slot, idx) => maskSlot(slot, idx, 'Ally')),
-    theirTeam: session.theirTeam.map((slot, idx) => maskSlot(slot, idx, 'Enemy')),
+    myTeam: session.myTeam.map((slot, idx) => maskAllySlot(slot, idx)),
+    theirTeam: session.theirTeam.map((slot, idx) => ({
+      ...slot,
+      displayName: `Enemy ${idx + 1}`,
+    })),
   };
 }
 

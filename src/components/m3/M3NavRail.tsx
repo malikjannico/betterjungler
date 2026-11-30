@@ -146,11 +146,18 @@ export function M3NavRail<T extends string>({
         className="m3-rail__dest"
       >
         <span className="m3-rail__ind">
-          <Icon className="shrink-0" />
-          <span className="m3-rail__ind-label m3-label-l font-semibold">{item.label}</span>
+          <Icon className="shrink-0" aria-hidden="true" />
+          <span
+            aria-hidden={collapsed}
+            className="m3-rail__ind-label m3-label-l font-semibold"
+          >
+            {item.label}
+          </span>
           {item.live && <span title="Active match phase" className="m3-rail__live" />}
         </span>
-        <span className="m3-rail__dest-label">{item.shortLabel ?? item.label}</span>
+        <span aria-hidden={!collapsed} className="m3-rail__dest-label">
+          {item.shortLabel ?? item.label}
+        </span>
       </button>
     );
   }

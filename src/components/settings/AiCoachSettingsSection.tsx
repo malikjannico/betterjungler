@@ -81,6 +81,13 @@ export function AiCoachSettingsSection({
     setDraft((prev) => ({ ...prev, aiCoach: { ...prev.aiCoach, ...patch } }));
   }
 
+  const activeProviderHasKey =
+    aiProvider === 'gemini'
+      ? (draft.aiCoach.hasGeminiKey ?? draft.aiCoach.hasApiKey)
+      : aiProvider === 'openai'
+        ? (draft.aiCoach.hasOpenaiKey ?? draft.aiCoach.hasApiKey)
+        : draft.aiCoach.hasApiKey;
+
   async function handleSaveAiKey() {
     notify.clear();
     if (!aiKeyInput.trim()) {
@@ -88,17 +95,25 @@ export function AiCoachSettingsSection({
       return;
     }
     try {
-      const ok = await saveAiApiKey(aiKeyInput.trim());
+      const ok = await saveAiApiKey(aiKeyInput.trim(), aiProvider);
       if (ok) {
+        const providerFlags = {
+          hasApiKey: true,
+          ...(aiProvider === 'gemini' ? { hasGeminiKey: true } : {}),
+          ...(aiProvider === 'openai' ? { hasOpenaiKey: true } : {}),
+        };
         const persisted: UserSettings = {
           ...settings,
-          aiCoach: { ...draft.aiCoach, hasApiKey: true },
+          aiCoach: { ...draft.aiCoach, ...providerFlags },
         };
-        setDraft((prev) => ({ ...prev, aiCoach: { ...prev.aiCoach, hasApiKey: true } }));
+        setDraft((prev) => ({
+          ...prev,
+          aiCoach: { ...prev.aiCoach, ...providerFlags },
+        }));
         await saveSettings(persisted);
         onSettingsChanged(persisted);
         setAiKeyInput('');
-        notify.status('AI Coach API key stored in Windows Credential Manager.');
+        notify.status(`${AI_PROVIDER_LABELS[aiProvider]} API key stored in Windows Credential Manager.`);
       }
     } catch (err) {
       notify.error(err instanceof Error ? err.message : 'Failed to store AI API key.');
@@ -272,9 +287,9 @@ export function AiCoachSettingsSection({
           </SettingsRow>
         ) : aiProvider !== 'off' ? (
           <SettingsRow
-            label={`AI Key (${draft.aiCoach.hasApiKey ? 'Stored Securely' : 'Not Saved'})`}
+            label={`${AI_PROVIDER_LABELS[aiProvider]} Key (${activeProviderHasKey ? 'Stored Securely' : 'Not Saved'})`}
             htmlFor={keyId}
-            description="Stored in Windows Credential Manager · only ever sent to the selected provider."
+            description="Stored per provider in Windows Credential Manager · only ever sent to the selected provider."
             stacked
           >
             <div className="flex flex-wrap gap-2">

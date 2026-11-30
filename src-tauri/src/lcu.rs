@@ -60,6 +60,15 @@ pub struct ChampSelectPlayerSlot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChampSelectTimer {
+    pub phase: String,
+    pub adjusted_time_left_in_phase_ms: i64,
+    pub total_time_in_phase_ms: i64,
+    pub is_infinite: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SanitizedChampSelectSession {
     pub queue_id: i64,
     pub is_ranked_solo_duo: bool,
@@ -69,6 +78,8 @@ pub struct SanitizedChampSelectSession {
     pub ally_bans: Vec<i64>,
     pub enemy_bans: Vec<i64>,
     pub map_side: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer: Option<ChampSelectTimer>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +134,19 @@ struct RawLcuBans {
     their_team_bans: Vec<i64>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLcuTimer {
+    #[serde(default, deserialize_with = "null_to_default")]
+    phase: String,
+    #[serde(default, deserialize_with = "null_to_default")]
+    adjusted_time_left_in_phase: i64,
+    #[serde(default, deserialize_with = "null_to_default")]
+    total_time_in_phase: i64,
+    #[serde(default, deserialize_with = "null_to_default")]
+    is_infinite: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawLcuSession {
@@ -136,6 +160,8 @@ struct RawLcuSession {
     bans: RawLcuBans,
     #[serde(default, deserialize_with = "null_to_default")]
     actions: Vec<Vec<RawLcuAction>>,
+    #[serde(default)]
+    timer: Option<RawLcuTimer>,
 }
 
 /// Ensures local TLS client ONLY ever contacts loopback HTTPS (`https://127.0.0.1`).
@@ -210,7 +236,9 @@ fn auth_header(creds: &LockfileCredentials) -> String {
     format!("Basic {token}")
 }
 
-/// Enforces Riot's Ranked Solo/Duo Champ Select anonymity mandate at the backend boundary.
+/// Enforces Riot's Champ Select anonymity mandate at the backend boundary:
+/// enemy slots are ALWAYS masked across every queue, and non-local/non-party allies
+/// are masked in Ranked Solo/Duo.
 pub fn sanitize_champ_select(
     mut session: SanitizedChampSelectSession,
 ) -> SanitizedChampSelectSession {
@@ -220,9 +248,9 @@ pub fn sanitize_champ_select(
                 slot.display_name = format!("Ally {}", idx + 1);
             }
         }
-        for (idx, slot) in session.their_team.iter_mut().enumerate() {
-            slot.display_name = format!("Enemy {}", idx + 1);
-        }
+    }
+    for (idx, slot) in session.their_team.iter_mut().enumerate() {
+        slot.display_name = format!("Enemy {}", idx + 1);
     }
     session
 }
@@ -390,6 +418,19 @@ fn parse_raw_champ_select_session(
         })
         .collect();
 
+    let timer = raw.timer.and_then(|t| {
+        if t.phase.trim().is_empty() && t.total_time_in_phase <= 0 {
+            None
+        } else {
+            Some(ChampSelectTimer {
+                phase: t.phase,
+                adjusted_time_left_in_phase_ms: t.adjusted_time_left_in_phase.max(0),
+                total_time_in_phase_ms: t.total_time_in_phase.max(0),
+                is_infinite: t.is_infinite,
+            })
+        }
+    });
+
     sanitize_champ_select(SanitizedChampSelectSession {
         queue_id,
         is_ranked_solo_duo: queue_id == 420,
@@ -399,6 +440,7 @@ fn parse_raw_champ_select_session(
         ally_bans,
         enemy_bans,
         map_side,
+        timer,
     })
 }
 
@@ -934,6 +976,7 @@ mod tests {
             map_side: "blue".to_string(),
             ally_bans: vec![],
             enemy_bans: vec![],
+            timer: None,
             my_team: vec![
                 ChampSelectPlayerSlot {
                     cell_id: 0,

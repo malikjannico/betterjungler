@@ -21,7 +21,6 @@ import {
   isTauriEnvironment,
   listRecordings,
   probeHardwareEncoder,
-  resetHudPosition,
   resetHudWidgets,
   saveHudWidgets,
   saveSettings,
@@ -35,6 +34,7 @@ import type {
   AppMetaInfo,
   GameCfgReplayStatus,
   HardwareEncoderStatus,
+  HudLayoutPreset,
   HudWidgetMap,
   RecordingRecord,
   RecordingSettings,
@@ -97,9 +97,21 @@ const SETTINGS_CATEGORIES: SettingsCategory[] = [
     id: 'roles',
     group: 'Account & Coaching',
     title: 'Roles & Preferences',
-    description: 'Primary / secondary coached role and auto-detect from Champ Select.',
+    description: 'Primary / secondary coached role, theme, tab auto-switch and adaptive builds.',
     icon: Users,
-    keywords: ['Primary Role', 'Secondary Role', 'Jungle', 'ADC', 'Auto-detect role', 'Champ Select'],
+    keywords: [
+      'Primary Role',
+      'Secondary Role',
+      'Jungle',
+      'ADC',
+      'Auto-detect role',
+      'Theme',
+      'Dark',
+      'High Contrast',
+      'Light',
+      'Auto-switch tabs',
+      'Adaptive builds',
+    ],
   },
   {
     id: 'ai',
@@ -113,17 +125,19 @@ const SETTINGS_CATEGORIES: SettingsCategory[] = [
     id: 'overlay',
     group: 'In-Game',
     title: 'Overlay & HUD',
-    description: 'Compact HUD position, drag Unlock / Lock, hotkey, scale and recommended LoL HUD settings.',
+    description: 'Modular HUD layout presets, drag Unlock / Lock, hotkey, scale and LoL HUD setup.',
     icon: PictureInPicture2,
     keywords: [
       'Global Hotkey',
-      'Compact HUD Corner',
+      'HUD Layout Preset',
+      'Minimap Cluster',
+      'Left Stack',
+      'Minimal',
+      'Auto-show HUD in-game',
       'HUD Scale',
-      'HUD Opacity',
+      'HUD Card Alpha',
       'HUD Monitor Target',
-      'Minimap Side',
       'Unlock HUD for Dragging',
-      'Reset HUD Position',
       'Recommended In-Game League HUD Settings',
     ],
   },
@@ -242,9 +256,6 @@ export function SettingsView({
   const [replayCfg, setReplayCfg] = useState<GameCfgReplayStatus | null>(null);
   const [storedRecordings, setStoredRecordings] = useState<RecordingRecord[]>([]);
   const [hudLocked, setHudLockedState] = useState(settings.hudLocked ?? true);
-  const [customHudCoords, setCustomHudCoords] = useState<{ x: number; y: number } | null>(
-    settings.hudX != null && settings.hudY != null ? { x: settings.hudX, y: settings.hudY } : null
-  );
   const searchRef = useRef<HTMLInputElement>(null);
   const subHeadingRef = useRef<HTMLHeadingElement>(null);
   const lastOpenedRef = useRef<SettingsSectionId | null>(null);
@@ -319,11 +330,6 @@ export function SettingsView({
       if (!active) return;
       if (typeof prefs.hudLocked === 'boolean') {
         setHudLockedState(prefs.hudLocked);
-      }
-      if (prefs.hudX != null && prefs.hudY != null) {
-        setCustomHudCoords({ x: prefs.hudX, y: prefs.hudY });
-      } else if (prefs.hudX === null && prefs.hudY === null) {
-        setCustomHudCoords(null);
       }
       if (prefs.hudWidgets) {
         const nextWidgets = prefs.hudWidgets;
@@ -554,14 +560,25 @@ export function SettingsView({
     });
   }
 
-  function handleResetHudPosition() {
-    void resetHudPosition()
-      .then(() => {
-        setCustomHudCoords(null);
-        notify.status('HUD position reset to corner preset.');
-      })
+  function handleSelectHudPreset(preset: HudLayoutPreset, widgets: HudWidgetMap) {
+    const nextSettings: UserSettings = { ...settings, hudLayoutPreset: preset, hudWidgets: widgets };
+    setDraft((prev) => ({ ...prev, hudLayoutPreset: preset, hudWidgets: widgets }));
+    onSettingsChanged(nextSettings);
+    void Promise.all([saveSettings(nextSettings), saveHudWidgets(widgets)])
+      .then(() => notify.status('HUD layout preset applied.'))
       .catch((err) => {
-        notify.error(err instanceof Error ? err.message : 'Unable to reset HUD position.');
+        notify.error(err instanceof Error ? err.message : 'Unable to apply HUD layout preset.');
+      });
+  }
+
+  function handleToggleAutoShowHud(enabled: boolean) {
+    const nextSettings: UserSettings = { ...settings, autoShowHudInGame: enabled };
+    setDraft((prev) => ({ ...prev, autoShowHudInGame: enabled }));
+    onSettingsChanged(nextSettings);
+    void saveSettings(nextSettings)
+      .then(() => notify.status('In-game auto-show HUD preference saved.'))
+      .catch((err) => {
+        notify.error(err instanceof Error ? err.message : 'Unable to save HUD preference.');
       });
   }
 
@@ -860,12 +877,12 @@ export function SettingsView({
           draft={draft}
           isTauri={isTauri}
           hudLocked={hudLocked}
-          customHudCoords={customHudCoords}
           onOverlayPatch={handleImmediateOverlayPatch}
           onToggleHudLock={handleToggleHudLock}
-          onResetHudPosition={handleResetHudPosition}
           onSaveHudWidgets={handleSaveHudWidgets}
           onResetHudWidgets={handleResetHudWidgets}
+          onSelectHudPreset={handleSelectHudPreset}
+          onToggleAutoShowHud={handleToggleAutoShowHud}
         />
       )}
 

@@ -9,7 +9,8 @@ interface HudCardProps {
 }
 
 /**
- * Sharp broadcast-inspired translucent HUD plate with high-contrast outer keyline.
+ * Sharp broadcast-inspired translucent HUD plate with single-layer alpha via --hud-alpha
+ * and accessible colorblind-safe outer ring on urgent telemetry.
  */
 export function HudCard({
   children,
@@ -21,9 +22,9 @@ export function HudCard({
   return (
     <div
       data-testid={testId}
-      className={`hud-card text-xs text-white/[0.94] ${
-        pill ? 'rounded-[3px]' : ''
-      } ${urgent ? 'ring-1 ring-amber-400/70' : ''} ${className}`}
+      className={`hud-card text-xs text-white/[0.95] ${
+        pill ? 'rounded-[4px]' : ''
+      } ${urgent ? 'ring-1 ring-[var(--bj-warning,#f59e0b)]/85' : ''} ${className}`}
     >
       {children}
     </div>

@@ -3,6 +3,8 @@ import type { SkillOrderAdvice } from './skillOrderEngine';
 import type { AdcWinConditionPlan } from './adc/types';
 import type {
   AdaptiveBuildPlan,
+  HudLayoutPreset,
+  HudWidgetMap,
   JungleRoute,
   MacroCue,
   ObjectiveWindow,
@@ -10,6 +12,41 @@ import type {
   WinConditionPlan,
 } from '../types/coaching';
 import type { GamePhase } from '../types/riot';
+
+export const HUD_LAYOUT_PRESETS: Record<HudLayoutPreset, HudWidgetMap> = {
+  minimap_cluster: {
+    objectives: { enabled: true, xPct: 69, yPct: 79 },
+    build: { enabled: true, xPct: 69, yPct: 89 },
+    cs: { enabled: true, xPct: 69, yPct: 71.5 },
+    skillOrder: { enabled: true, xPct: 42.5, yPct: 75.5 },
+    gamePlan: { enabled: true, xPct: 1.5, yPct: 14 },
+    cue: { enabled: true, xPct: 35, yPct: 4.5 },
+  },
+  left_stack: {
+    objectives: { enabled: true, xPct: 1.5, yPct: 22 },
+    build: { enabled: true, xPct: 1.5, yPct: 34 },
+    cs: { enabled: true, xPct: 1.5, yPct: 44 },
+    skillOrder: { enabled: true, xPct: 42.5, yPct: 75.5 },
+    gamePlan: { enabled: true, xPct: 1.5, yPct: 11 },
+    cue: { enabled: true, xPct: 35, yPct: 4.5 },
+  },
+  minimal: {
+    objectives: { enabled: true, xPct: 69, yPct: 79 },
+    build: { enabled: false, xPct: 69, yPct: 89 },
+    cs: { enabled: true, xPct: 69, yPct: 71.5 },
+    skillOrder: { enabled: false, xPct: 42.5, yPct: 75.5 },
+    gamePlan: { enabled: false, xPct: 1.5, yPct: 14 },
+    cue: { enabled: true, xPct: 35, yPct: 4.5 },
+  },
+};
+
+export interface OffRoleLiveFundamentals {
+  csPerMin: number;
+  currentCs: number;
+  plateRemainingSec: number | null;
+  currentGold: number | null;
+  objectiveSummary: string;
+}
 
 export type ObjectiveBadgeKind =
   | 'scuttle'
@@ -80,6 +117,7 @@ export interface HudGamePlanCard {
   planSummary: string;
   powerSpikeLabel: string;
   smiteBadge?: string;
+  focusGoalTitle?: string | null;
 }
 
 export interface HudCardModel {
@@ -91,6 +129,8 @@ export interface HudCardModel {
   skillOrderCard: SkillOrderAdvice | null;
   gamePlanCard: HudGamePlanCard | null;
   cueCard: HudCueCard | null;
+  offRoleFundamentals?: OffRoleLiveFundamentals | null;
+  focusGoalTitle?: string | null;
   isUrgent: boolean;
 }
 
@@ -105,12 +145,15 @@ export interface DeriveHudCardsInput {
   isOffRole?: boolean;
   activeRole?: 'jungle' | 'bottom' | 'off_role';
   creepScore?: number;
+  currentGold?: number;
   targetCsPerMin?: number;
   targetDivisionLabel?: string;
   skillOrder?: SkillOrderAdvice | null;
   winPlan?: WinConditionPlan | null;
   adcWinPlan?: AdcWinConditionPlan | null;
   smiteStatus?: SmiteTierStatus | null;
+  focusGoalTitle?: string | null;
+  showAdaptiveBuilds?: boolean;
 }
 
 function inferObjectiveBadgeKind(obj: ObjectiveWindow): ObjectiveBadgeKind {
@@ -216,6 +259,12 @@ function buildGamePlanCard(
   return null;
 }
 
+function condenseCueDetail(raw: string): string {
+  const firstClause = raw.split(/[.;]/)[0]?.trim() ?? raw.trim();
+  if (firstClause.length <= 78) return firstClause;
+  return `${firstClause.slice(0, 75).trimEnd()}...`;
+}
+
 /**
  * Pure transformer driving the modular transparent In-Game HUD widgets.
  */
@@ -228,6 +277,8 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
   const effectiveRole: 'jungle' | 'bottom' | 'off_role' =
     input.activeRole ?? (input.isOffRole ? 'off_role' : 'jungle');
   const isOffRole = effectiveRole === 'off_role';
+  const showAdaptiveBuilds = input.showAdaptiveBuilds !== false;
+  const focusGoalTitle = input.focusGoalTitle?.trim() || null;
 
   const statusChip: HudStatusChip = {
     dotTone: isUrgent
@@ -296,6 +347,7 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
       : null;
 
   const buyCard: HudBuyCard | null =
+    showAdaptiveBuilds &&
     !isOffRole &&
     !showOpeningRoute &&
     input.phase === 'in_game' &&
@@ -342,7 +394,7 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
   const skillOrderCard: SkillOrderAdvice | null =
     !isOffRole && input.phase === 'in_game' ? (input.skillOrder ?? null) : null;
 
-  const gamePlanCard: HudGamePlanCard | null =
+  const rawGamePlan =
     !isOffRole && (input.phase === 'in_game' || input.phase === 'loading')
       ? buildGamePlanCard(
           effectiveRole === 'bottom' ? 'bottom' : 'jungle',
@@ -353,6 +405,9 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
           input.smiteStatus
         )
       : null;
+  const gamePlanCard: HudGamePlanCard | null = rawGamePlan
+    ? { ...rawGamePlan, focusGoalTitle }
+    : null;
 
   const cueCard: HudCueCard | null =
     !isOffRole &&
@@ -361,8 +416,28 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
     (input.topCue.priority === 'urgent' || input.topCue.priority === 'high')
       ? {
           title: input.topCue.title,
-          detail: input.topCue.detail,
+          detail: condenseCueDetail(input.topCue.detail),
           urgent: input.topCue.priority === 'urgent',
+        }
+      : null;
+
+  const offRoleFundamentals: OffRoleLiveFundamentals | null =
+    isOffRole && input.phase === 'in_game'
+      ? {
+          csPerMin:
+            input.gameTime >= 30
+              ? Math.round(((input.creepScore ?? 0) / Math.max(0.5, input.gameTime / 60)) * 10) / 10
+              : 0,
+          currentCs: input.creepScore ?? 0,
+          plateRemainingSec:
+            input.gameTime >= 60 && input.gameTime < 840 ? Math.max(0, Math.round(840 - input.gameTime)) : null,
+          currentGold:
+            typeof input.currentGold === 'number' && Number.isFinite(input.currentGold)
+              ? Math.floor(input.currentGold)
+              : null,
+          objectiveSummary: primaryObj
+            ? `${primaryObj.name} ${primaryObj.status === 'live' ? 'LIVE' : `in ${formatClock(primaryObj.secondsRemaining)}`}`
+            : 'Tracking global spawns',
         }
       : null;
 
@@ -375,6 +450,8 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
     skillOrderCard,
     gamePlanCard,
     cueCard,
+    offRoleFundamentals,
+    focusGoalTitle,
     isUrgent,
   };
 }

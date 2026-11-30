@@ -1,4 +1,13 @@
-import { ArrowLeft, ChevronLeft, ChevronRight, History, RefreshCw, Sparkles } from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  History,
+  RefreshCw,
+  Sparkles,
+  ThumbsDown,
+  ThumbsUp,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import pkg from '../../package.json';
 import { analyzeAdcPostGameMatch } from '../domain/adc/adcPostGameEngine';
@@ -21,20 +30,45 @@ import {
 } from '../domain/postGameReviewEngine';
 import type { EmptyReason } from '../domain/sessionContext';
 import { getChampionIconUrl } from '../services/ddragonService';
-import { generateAiDebrief } from '../services/tauriBridge';
+import { generateAiDebrief, submitAiFeedback } from '../services/tauriBridge';
 import type {
   AiCoachConfig,
   ClimbGoal,
   PostGameReviewReport,
   ReviewFinding,
+  StructuredAiDebrief,
   TimelineMapMarker,
 } from '../types/coaching';
 import type { MatchV5Detail } from '../types/riot';
 import { EmptyState } from './EmptyState';
 import { GoldXpDiffChart } from './GoldXpDiffChart';
 import { M3Button, M3Card, M3Chip, M3SegmentedButton, cx } from './m3';
-import { RecordingPlayerCard } from './RecordingPlayerCard';
+import { RecordingPlayerCard, type CuratedWatchMoment } from './RecordingPlayerCard';
 import { RiftMap } from './RiftMap';
+
+function parseStructuredAiDebrief(raw: string): StructuredAiDebrief | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as Partial<StructuredAiDebrief>;
+    if (typeof parsed.summary === 'string' && Array.isArray(parsed.moments)) {
+      return {
+        summary: parsed.summary,
+        moments: parsed.moments.filter(
+          (m) =>
+            m &&
+            typeof m.timestampSec === 'number' &&
+            typeof m.title === 'string' &&
+            typeof m.kpi === 'string' &&
+            typeof m.fix === 'string'
+        ),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 type MatchRoleKind = 'jungle' | 'adc' | 'off_role';
 type MatchFilter = 'all' | 'jungle' | 'adc';
@@ -227,6 +261,11 @@ export function PostGameReviewView({
     matchId: string;
     kind: 'success' | 'error';
     message: string;
+  } | null>(null);
+  const [aiFeedbackState, setAiFeedbackState] = useState<{
+    matchId: string;
+    rating: 'helpful' | 'inaccurate';
+    error?: string;
   } | null>(null);
   const mountedRef = useRef(true);
   const pendingRevokesRef = useRef<Array<{ timerId: number; url: string }>>([]);
@@ -969,13 +1008,19 @@ export function PostGameReviewView({
             />
 
             <div ref={timelineCardRef}>
-              <M3Card variant="hero" as="section" aria-label="Map & Timeline" className="space-y-3">
+              <M3Card variant="hero" as="section" aria-label="Map & Timeline" className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="m3-title-m">Map &amp; Timeline</h3>
                   <span className={cx('m3-body-s', MUTED)}>
                     Plates shown as objective pins · isolated deaths highlighted
                   </span>
                 </div>
+                <GoldXpDiffChart
+                  key={`chart-${selectedMatch.matchId}`}
+                  match={selectedMatch}
+                  activeSecond={cursorSecond}
+                  onSelectSecond={setCursor}
+                />
                 <RiftMap
                   key={`map-${selectedMatch.matchId}`}
                   mode="replay"
@@ -998,7 +1043,7 @@ export function PostGameReviewView({
           <M3Card variant="hero" as="section" aria-label="Off-role match">
             <div
               role="status"
-              className="m3-body-m rounded-[var(--md-sys-shape-corner-large)] bg-[color:var(--md-sys-color-tertiary-container)] px-4 py-3 text-[color:var(--md-sys-color-on-tertiary-container)]"
+              className="m3-body-m rounded-[var(--md-sys-shape-corner-large)] bg-[color:var(--md-ext-warning-container)] px-4 py-3 text-[color:var(--md-ext-on-warning-container)]"
             >
               <strong className="font-semibold">
                 Off-role game ({selectedSummary.roleLabel})
@@ -1024,85 +1069,198 @@ export function PostGameReviewView({
 
         {/* Video & Replay (all roles) */}
         <section aria-label="Video & Replay">
-          <RecordingPlayerCard
-            key={`rec-${selectedMatch.matchId}`}
-            matchId={selectedMatch.matchId}
-            durationSeconds={selectedMatch.durationSeconds}
-            activeSecond={cursorSecond}
-            isTauri={isTauri}
-            onSelectSecond={setCursor}
-            onOpenSettings={onOpenSettings ? () => onOpenSettings('recording') : undefined}
-          />
+          {(() => {
+            const rawFindings = [
+              ...(selectedKind === 'jungle' ? (report?.mistakes ?? []) : (adcReport?.mistakes ?? [])),
+              ...(selectedKind === 'jungle' ? (report?.highlights ?? []) : (adcReport?.highlights ?? [])),
+            ];
+            const curatedMoments: CuratedWatchMoment[] = rawFindings
+              .filter((f): f is ReviewFinding & { timestampSec: number } => typeof f.timestampSec === 'number')
+              .slice(0, 3)
+              .map((f) => ({
+                second: f.timestampSec,
+                title: f.title,
+                detail: f.detail,
+              }));
+            return (
+              <RecordingPlayerCard
+                key={`rec-${selectedMatch.matchId}`}
+                matchId={selectedMatch.matchId}
+                durationSeconds={selectedMatch.durationSeconds}
+                activeSecond={cursorSecond}
+                isTauri={isTauri}
+                curatedMoments={curatedMoments}
+                onSelectSecond={setCursor}
+                onOpenSettings={onOpenSettings ? () => onOpenSettings('recording') : undefined}
+              />
+            );
+          })()}
         </section>
 
         {/* AI Debrief (Jungle & ADC only) */}
-        {selectedKind !== 'off_role' && aiContextJson && (
-          <M3Card variant="hero" as="section" aria-label="AI Debrief">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="m3-title-m flex items-center gap-2">
-                  <Sparkles className="h-4 w-4" aria-hidden /> AI Debrief
-                </h3>
-                <span className={cx('m3-body-s', MUTED)}>
-                  Optional AI Coach Debrief (
-                  {aiConfig.provider === 'off'
-                    ? 'Built-in Coaching Preview / Configure AI in Settings'
-                    : `${aiConfig.provider.toUpperCase()} · ${aiConfig.model}`}
-                  )
-                </span>
+        {selectedKind !== 'off_role' && aiContextJson && (() => {
+          const structuredDebrief = aiDebrief ? parseStructuredAiDebrief(aiDebrief) : null;
+          const activeFeedback =
+            aiFeedbackState?.matchId === selectedMatch.matchId ? aiFeedbackState : null;
+          async function handleRateDebrief(rating: 'helpful' | 'inaccurate') {
+            if (!selectedMatch) return;
+            try {
+              await submitAiFeedback(selectedMatch.matchId, aiConfig.provider, rating);
+              if (mountedRef.current) {
+                setAiFeedbackState({ matchId: selectedMatch.matchId, rating });
+              }
+            } catch (err) {
+              if (mountedRef.current) {
+                setAiFeedbackState({
+                  matchId: selectedMatch.matchId,
+                  rating,
+                  error: err instanceof Error ? err.message : 'Unable to save feedback.',
+                });
+              }
+            }
+          }
+          return (
+            <M3Card variant="hero" as="section" aria-label="AI Debrief">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="m3-title-m flex items-center gap-2">
+                    <Sparkles className="h-4 w-4" aria-hidden /> AI Debrief
+                  </h3>
+                  <span className={cx('m3-body-s', MUTED)}>
+                    Optional AI Coach Debrief (
+                    {aiConfig.provider === 'off'
+                      ? 'Built-in Coaching Preview / Configure AI in Settings'
+                      : `${aiConfig.provider.toUpperCase()} · ${aiConfig.model}`}
+                    )
+                  </span>
+                </div>
+                <M3Button
+                  variant="filled"
+                  size="sm"
+                  disabled={isAiLoading}
+                  onClick={() => void handleGenerateAiDebrief()}
+                >
+                  {isAiLoading
+                    ? 'Generating...'
+                    : aiDebrief
+                      ? 'Regenerate AI Debrief'
+                      : 'Generate AI Coach Debrief'}
+                </M3Button>
               </div>
-              <M3Button
-                variant="filled"
-                size="sm"
-                disabled={isAiLoading}
-                onClick={() => void handleGenerateAiDebrief()}
-              >
-                {isAiLoading
-                  ? 'Generating...'
-                  : aiDebrief
-                    ? 'Regenerate AI Debrief'
-                    : 'Generate AI Coach Debrief'}
-              </M3Button>
-            </div>
 
-            {aiDebrief && (
-              <div className="mt-3 space-y-2">
-                {(aiDebriefVerified || aiDebriefFromCache) && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {aiDebriefVerified && (
-                      <M3Chip
+              {aiDebrief && (
+                <div className="mt-3 space-y-3">
+                  {(aiDebriefVerified || aiDebriefFromCache) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {aiDebriefVerified && (
+                        <M3Chip
+                          size="sm"
+                          tone="success"
+                          title="Cited metrics and timestamps matched against provided match telemetry."
+                        >
+                          Telemetry Numbers Checked
+                        </M3Chip>
+                      )}
+                      {aiDebriefFromCache && (
+                        <M3Chip size="sm" tone="plain" className={ON_SURFACE}>
+                          Cached
+                        </M3Chip>
+                      )}
+                    </div>
+                  )}
+
+                  {structuredDebrief ? (
+                    <div className="space-y-3 rounded-[var(--md-sys-shape-corner-large)] bg-[color:var(--md-sys-color-surface-container-lowest)] p-4">
+                      <p className="m3-body-m leading-relaxed text-[color:var(--md-sys-color-on-surface)]">
+                        {structuredDebrief.summary}
+                      </p>
+                      {structuredDebrief.moments.length > 0 && (
+                        <div className="space-y-2">
+                          <div className={cx('m3-label-m uppercase tracking-wider', MUTED)}>
+                            Key Moments · Click to Jump Timeline
+                          </div>
+                          <div className="grid gap-2 md:grid-cols-3">
+                            {structuredDebrief.moments.map((moment, idx) => (
+                              <button
+                                key={`${moment.timestampSec}-${idx}`}
+                                type="button"
+                                onClick={() => jumpToSecond(moment.timestampSec)}
+                                className="m3-card m3-card--interactive m3-state flex flex-col gap-1.5 rounded-[var(--md-sys-shape-corner-medium)] bg-[color:var(--md-sys-color-surface-container-high)] p-3 text-left"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <M3Chip size="sm" tone="primary" className="num">
+                                    {formatClock(moment.timestampSec)}
+                                  </M3Chip>
+                                  <span className={cx('m3-label-m', MUTED)}>Jump</span>
+                                </div>
+                                <div className="m3-title-s text-[color:var(--md-sys-color-on-surface)]">
+                                  {moment.title}
+                                </div>
+                                <p className={cx('m3-body-s', MUTED)}>{moment.kpi}</p>
+                                <div className="mt-auto border-t border-[var(--md-sys-color-outline-variant)] pt-1.5 text-[11px] font-medium text-[color:var(--md-sys-color-primary)]">
+                                  Next game: {moment.fix}
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <pre className="m3-body-m whitespace-pre-wrap rounded-[var(--md-sys-shape-corner-large)] bg-[color:var(--md-sys-color-surface-container-lowest)] p-4 font-sans leading-relaxed">
+                      {aiDebrief}
+                    </pre>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--md-sys-color-outline-variant)] pt-2">
+                    <span className={cx('m3-body-s', MUTED)}>
+                      Was this debrief accurate and actionable?
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <M3Button
+                        variant={activeFeedback?.rating === 'helpful' ? 'filled' : 'outlined'}
                         size="sm"
-                        tone="success"
-                        title="Cited metrics and timestamps matched against provided match telemetry."
+                        icon={<ThumbsUp className="h-3.5 w-3.5" />}
+                        onClick={() => void handleRateDebrief('helpful')}
                       >
-                        Telemetry Numbers Checked
-                      </M3Chip>
-                    )}
-                    {aiDebriefFromCache && (
-                      <M3Chip size="sm" tone="plain" className={ON_SURFACE}>
-                        Cached
-                      </M3Chip>
-                    )}
+                        Helpful
+                      </M3Button>
+                      <M3Button
+                        variant={activeFeedback?.rating === 'inaccurate' ? 'filled' : 'outlined'}
+                        size="sm"
+                        icon={<ThumbsDown className="h-3.5 w-3.5" />}
+                        onClick={() => void handleRateDebrief('inaccurate')}
+                      >
+                        Inaccurate
+                      </M3Button>
+                      {activeFeedback && !activeFeedback.error && (
+                        <span className="m3-label-m text-[color:var(--md-ext-success)]">
+                          Feedback saved
+                        </span>
+                      )}
+                      {activeFeedback?.error && (
+                        <span role="alert" className="m3-label-m text-[color:var(--md-sys-color-error)]">
+                          {activeFeedback.error}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                )}
-                <pre className="m3-body-m whitespace-pre-wrap rounded-[var(--md-sys-shape-corner-large)] bg-[color:var(--md-sys-color-surface-container-lowest)] p-4 font-sans leading-relaxed">
-                  {aiDebrief}
-                </pre>
-              </div>
-            )}
-            {!aiDebrief && !aiError && (
-              <p className={cx('m3-body-s mt-3', MUTED)}>
-                Click &quot;Generate AI Coach Debrief&quot; for a narrative summary grounded in your{' '}
-                {title} match telemetry.
-              </p>
-            )}
-            {aiError && (
-              <p role="alert" className="m3-body-s mt-2 text-[color:var(--md-sys-color-error)]">
-                {aiError}
-              </p>
-            )}
-          </M3Card>
-        )}
+                </div>
+              )}
+              {!aiDebrief && !aiError && (
+                <p className={cx('m3-body-s mt-3', MUTED)}>
+                  Click &quot;Generate AI Coach Debrief&quot; for a narrative summary grounded in your{' '}
+                  {title} match telemetry.
+                </p>
+              )}
+              {aiError && (
+                <p role="alert" className="m3-body-s mt-2 text-[color:var(--md-sys-color-error)]">
+                  {aiError}
+                </p>
+              )}
+            </M3Card>
+          );
+        })()}
       </div>
     );
   }
@@ -1128,7 +1286,7 @@ export function PostGameReviewView({
         />
         <div className="flex flex-wrap items-center gap-2">
           {newIds.size > 0 && (
-            <M3Chip size="sm" tone="tertiary">
+            <M3Chip size="sm" tone="primary">
               {newIds.size} new
             </M3Chip>
           )}
@@ -1305,7 +1463,7 @@ function MatchSummaryCard({
       aria-label={ariaLabel}
       className={cx(
         'm3-card m3-card--interactive m3-state group relative grid w-full grid-cols-[48px_minmax(0,1fr)_auto] items-center gap-x-4 overflow-hidden rounded-[var(--md-sys-shape-corner-large-increased)] bg-[color:var(--md-sys-color-surface-container)] py-3 pl-5 pr-4 text-left hover:rounded-[var(--md-sys-shape-corner-extra-large)] hover:bg-[color:var(--md-sys-color-surface-container-high)]',
-        isNew && 'shadow-[inset_0_0_0_1px_var(--md-sys-color-tertiary)]'
+        isNew && 'shadow-[inset_0_0_0_1px_var(--md-sys-color-primary)]'
       )}
     >
       <span
@@ -1341,7 +1499,7 @@ function MatchSummaryCard({
             {match.win ? 'W' : 'L'}
           </span>
           {isNew && (
-            <M3Chip size="sm" tone="tertiary">
+            <M3Chip size="sm" tone="primary">
               New
             </M3Chip>
           )}

@@ -510,6 +510,8 @@ export interface RecordingClipRecord {
   endSec: number;
   pinned: boolean;
   createdAt: string;
+  notes?: string;
+  tags?: string[];
 }
 
 export interface GameCfgReplayStatus {
@@ -551,11 +553,28 @@ export interface MatchRecordingBundle {
   replayApiEnabled: boolean;
 }
 
+export type HudLayoutPreset = 'minimap_cluster' | 'left_stack' | 'minimal';
+export type AppThemeMode = 'dark' | 'high-contrast' | 'light';
+
+export interface AiDebriefMoment {
+  timestampSec: number;
+  title: string;
+  kpi: string;
+  fix: string;
+}
+
+export interface StructuredAiDebrief {
+  summary: string;
+  moments: AiDebriefMoment[];
+}
+
 export interface AiCoachConfig {
   provider: AiProvider;
   model: string;
   endpoint: string;
   hasApiKey: boolean;
+  hasGeminiKey?: boolean;
+  hasOpenaiKey?: boolean;
 }
 
 export interface UserSettings {
@@ -572,6 +591,11 @@ export interface UserSettings {
   hudY?: number | null;
   hudLocked?: boolean;
   hudWidgets?: HudWidgetMap;
+  hudLayoutPreset?: HudLayoutPreset;
+  autoShowHudInGame?: boolean;
+  showAdaptiveBuilds?: boolean;
+  autoSwitchTabs?: boolean;
+  theme?: AppThemeMode;
   primaryRole?: CoachedRole;
   secondaryRole?: CoachedRole;
   autoDetectRole?: boolean;

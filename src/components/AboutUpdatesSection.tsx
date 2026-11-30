@@ -1,6 +1,5 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { CircleCheck, Download, FolderOpen, RefreshCw, ScrollText, ShieldCheck } from 'lucide-react';
-import changelogRaw from '../../CHANGELOG.md?raw';
 import { parseChangelog } from '../domain/changelogParser';
 import { formatClock } from '../domain/liveCoachEngine';
 import { isPackStale } from '../domain/patchKnowledgeEngine';
@@ -79,7 +78,21 @@ export function AboutUpdatesSection({
   const [packMessage, setPackMessage] = useState<string | null>(null);
   const [packError, setPackError] = useState<string | null>(null);
   const [logsError, setLogsError] = useState<string | null>(null);
-  const changelogEntries = useMemo(() => parseChangelog(changelogRaw), []);
+  const [changelogRaw, setChangelogRaw] = useState<string | null>(null);
+  useEffect(() => {
+    if (!changelogOpen || changelogRaw !== null) return;
+    let active = true;
+    void import('../../CHANGELOG.md?raw').then((mod) => {
+      if (active) setChangelogRaw(mod.default);
+    });
+    return () => {
+      active = false;
+    };
+  }, [changelogOpen, changelogRaw]);
+  const changelogEntries = useMemo(
+    () => (changelogRaw ? parseChangelog(changelogRaw) : []),
+    [changelogRaw]
+  );
   const changelogId = `${ids}-changelog`;
   const packStale = Boolean(
     patchPackStatus && ddragonPatch && isPackStale(ddragonPatch, patchPackStatus.patch)
@@ -372,6 +385,9 @@ export function AboutUpdatesSection({
       {changelogOpen && (
         <M3Card as="section" variant="hero" id={changelogId} className="space-y-2.5">
           <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">Changelog</h3>
+          {changelogEntries.length === 0 && (
+            <p className="m3-body-s m3-muted">Loading changelog...</p>
+          )}
           {changelogEntries.map((entry) => (
             <M3Card key={entry.version} variant="module" as="article">
               <div className="flex items-center justify-between gap-2">

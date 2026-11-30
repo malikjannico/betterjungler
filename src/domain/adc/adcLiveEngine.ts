@@ -582,12 +582,12 @@ export function computeAdcMacroCues(
         source: 'standard',
         title:
           matchState.recentAce.team === 'ally'
-            ? 'ACE — Take turrets, Inhibitor, or Baron/Dragon now'
-            : 'Enemy Ace — clear super/cannon waves under tower',
+            ? 'Ally Ace — neutral objectives & structures uncontested'
+            : 'Enemy Ace — waveclear & respawn timer window',
         detail:
           matchState.recentAce.team === 'ally'
-            ? 'Push mid/bot wave directly into objectives while enemy timers are down.'
-            : 'Avoid staggered recalls or face-checking until your frontline respawns.',
+            ? 'All 5 enemies are on respawn timers; outer towers and objectives are open.'
+            : 'Incoming enemy waves threaten turrets until allied respawn timers complete.',
       });
     }
 
@@ -602,12 +602,12 @@ export function computeAdcMacroCues(
         source: 'standard',
         title:
           matchState.activeElderBuff.team === 'ally'
-            ? `Elder Buff (${secs}s) — hit closest target behind frontline`
-            : `Enemy Elder (${secs}s) — stall under tower, avoid sub-20% trades`,
+            ? `Ally Elder Buff active (${secs}s remaining)`
+            : `Enemy Elder Buff active (${secs}s remaining)`,
         detail:
           matchState.activeElderBuff.team === 'ally'
-            ? 'Stay alive and auto-attack from max range to proc Elder execute.'
-            : 'Concede outer plates/dragons if needed until Elder burn expires.',
+            ? 'Aspect of the Dragon execute burn active on auto-attacks from max range.'
+            : 'Enemy sub-20% execute threat remains active until Elder buff expires.',
       });
     } else if (matchState.activeBaronBuff) {
       const secs = matchState.activeBaronBuff.secondsRemaining;
@@ -620,12 +620,12 @@ export function computeAdcMacroCues(
         source: 'standard',
         title:
           matchState.activeBaronBuff.team === 'ally'
-            ? `Baron Buff (${secs}s) — stay with cannon wave to siege`
-            : `Enemy Baron (${secs}s) — waveclear safely at max range`,
+            ? `Ally Baron Buff active (${secs}s remaining)`
+            : `Enemy Baron Buff active (${secs}s remaining)`,
         detail:
           matchState.activeBaronBuff.team === 'ally'
-            ? 'Stand behind your tank line and chip turret HP with buffed cannons.'
-            : 'Do not walk into unwarded side lanes while Baron minions push.',
+            ? 'Empowered allied cannon minions increase turret siege pressure.'
+            : 'Empowered enemy waves push toward turrets across outer lanes.',
       });
     }
 
@@ -640,8 +640,8 @@ export function computeAdcMacroCues(
           score: 91,
           tag: `JG DOWN ${respawn}s`,
           source: 'standard',
-          title: `Enemy ${jgName} dead (${respawn}s) — shove & take ${topObjective.name}`,
-          detail: 'Zero enemy Smite pressure — crash wave and burn the objective cleanly.',
+          title: `Enemy ${jgName} down (${respawn}s) — Smite offline for ${topObjective.name}`,
+          detail: `No enemy Smite pressure for ${respawn}s around ${topObjective.name}.`,
         });
       } else if (gameTime >= 150 && gameTime < 840 && respawn >= 10) {
         cues.push({
@@ -651,8 +651,8 @@ export function computeAdcMacroCues(
           score: 78,
           tag: `JG DOWN ${respawn}s`,
           source: 'standard',
-          title: `Enemy ${jgName} dead (${respawn}s) — shove lane & pressure plates`,
-          detail: 'No jungle gank threat for the next wave — push aggressively with Support.',
+          title: `Enemy ${jgName} down (${respawn}s) — lane gank threat offline`,
+          detail: `${respawn}s window with enemy jungler off the map.`,
         });
       }
     }
@@ -676,8 +676,8 @@ export function computeAdcMacroCues(
           score: 90,
           tag: `${matchState.aliveAllies}v${matchState.aliveEnemies}`,
           source: 'standard',
-          title: `${matchState.aliveAllies}v${matchState.aliveEnemies} (${deadNote}) — start ${topObjective.name}`,
-          detail: 'Push mid/bot prio first, then DPS objective from safe river side.',
+          title: `${matchState.aliveAllies}v${matchState.aliveEnemies} numbers edge near ${topObjective.name}`,
+          detail: `Map status (${deadNote}) supports river priority around ${topObjective.name}.`,
         });
       } else if (
         (teamNumDiff <= -1 || matchState.deadAllyJungler) &&
@@ -692,9 +692,9 @@ export function computeAdcMacroCues(
           tag: `${matchState.aliveAllies}v${matchState.aliveEnemies}`,
           source: 'standard',
           title: matchState.deadAllyJungler
-            ? `Ally JG down — give ${topObjective.name} & catch side wave`
-            : `Outnumbered ${matchState.aliveAllies}v${matchState.aliveEnemies} — trade waves vs ${topObjective.name}`,
-          detail: 'Do not step into pit range without Smite or frontline numbers.',
+            ? `Ally JG down during ${topObjective.name} window`
+            : `${matchState.aliveAllies}v${matchState.aliveEnemies} numbers deficit near ${topObjective.name}`,
+          detail: 'Allied Smite or frontline numbers absent at pit; side waves remain uncontested.',
         });
       }
     }
@@ -710,12 +710,12 @@ export function computeAdcMacroCues(
         source: 'standard',
         title:
           inhib.side === 'enemy'
-            ? `Enemy ${inhib.lane.toUpperCase()} inhib down (${inhib.secondsRemaining}s) — push opposite lane/Baron`
-            : `Ally ${inhib.lane.toUpperCase()} inhib down (${inhib.secondsRemaining}s) — farm super waves safely`,
+            ? `Enemy ${inhib.lane.toUpperCase()} inhib down (${inhib.secondsRemaining}s)`
+            : `Ally ${inhib.lane.toUpperCase()} inhib down (${inhib.secondsRemaining}s)`,
         detail:
           inhib.side === 'enemy'
-            ? 'Let super minions pressure that lane while you group elsewhere.'
-            : 'Harvest super-minion waves safely before stepping into river.',
+            ? 'Super minions auto-pressure that lane without allied carry presence.'
+            : 'Super-minion waves push toward allied base for farm.',
       });
     }
 
@@ -733,8 +733,8 @@ export function computeAdcMacroCues(
         score: 85,
         tag: `${Math.round(matchState.selfHpPct * 100)}% HP`,
         source: 'standard',
-        title: `Low HP (${Math.round(matchState.selfHpPct * 100)}%) — recall before ${topObjective.name}`,
-        detail: 'Reset on a pushed wave so you arrive full HP for the fight.',
+        title: `Low HP (${Math.round(matchState.selfHpPct * 100)}%) ahead of ${topObjective.name}`,
+        detail: `Recall window available before ${topObjective.name} spawn to reset HP and spend gold.`,
       });
     }
 
@@ -747,8 +747,8 @@ export function computeAdcMacroCues(
         score: 75,
         tag: 'ITEM GAP',
         source: 'standard',
-        title: `${opp.player.championName} up ${Math.abs(matchState.counterpartItemDelta)} completed item — farm safely`,
-        detail: `Respect their power spike; catch waves until you complete ${nextItem?.item.name ?? 'your spike'}.`,
+        title: `${opp.player.championName} +${Math.abs(matchState.counterpartItemDelta)} completed item delta`,
+        detail: `Item deficit noted until ${nextItem?.item.name ?? 'next core spike'} is completed.`,
       });
     } else if (matchState.counterpartItemDelta >= 1 && matchState.laneOpponent) {
       cues.push({
@@ -758,8 +758,8 @@ export function computeAdcMacroCues(
         score: 73,
         tag: '+ITEM LEAD',
         source: 'standard',
-        title: `Up ${matchState.counterpartItemDelta} completed item vs ${matchState.laneOpponent.player.championName} — push prio`,
-        detail: 'Step forward with your Support to zone waves and control river entrances.',
+        title: `+${matchState.counterpartItemDelta} completed item lead vs ${matchState.laneOpponent.player.championName}`,
+        detail: '2v2 stat advantage favors lane priority and river vision control.',
       });
     } else {
       const topFed = matchState.enemies
@@ -773,8 +773,8 @@ export function computeAdcMacroCues(
           score: 74,
           tag: 'THREAT',
           source: 'standard',
-          title: `Respect fed ${topFed.player.championName} (${topFed.player.scores.kills}K · ${topFed.completedItems} items)`,
-          detail: 'Hold positioning behind frontline and track their flank angles before hitting towers.',
+          title: `High-threat carry: ${topFed.player.championName} (${topFed.player.scores.kills}K · ${topFed.completedItems} items)`,
+          detail: 'High burst/DPS profile on scoreboard; flank coverage matters before turret hits.',
         });
       }
     }
@@ -793,8 +793,8 @@ export function computeAdcMacroCues(
       source: 'standard',
       title: `${topObjective.name} (${topObjective.status === 'live' ? 'LIVE' : `in ${secs}s`})`,
       detail: isDragon
-        ? 'Shove the bot wave first, then rotate to Dragon with your Support — arrive before the enemy duo.'
-        : 'Push your wave, group with your team, and position behind your frontline — no face-checks.',
+        ? 'Bot wave state and river ward coverage shape early Dragon pit control.'
+        : 'Mid wave state and frontline vision coverage shape river contest odds.',
     });
   }
 
@@ -814,8 +814,8 @@ export function computeAdcMacroCues(
         score: 81,
         tag: 'SPIKE BUY',
         source: 'standard',
-        title: `Recall to finish ${nextItem.item.name} (${currentGold}g)${aheadOf}`,
-        detail: 'Crash the current wave and reset immediately to lock in your completed spike.',
+        title: `Recall spike ready: ${nextItem.item.name} (${currentGold}g)${aheadOf}`,
+        detail: 'Banked gold completes next item spike ahead of upcoming fight window.',
       });
     }
   } else if (currentGold >= ADC_RECALL_SPIKE_GOLD) {
@@ -834,8 +834,8 @@ export function computeAdcMacroCues(
         title: `Recall spike: ${currentGold}g${aheadOf}`,
         detail:
           currentGold >= 3000
-            ? 'Full item available — crash the wave and reset to complete it now.'
-            : 'B.F. Sword spike (1300g) — crash the wave into tower, reset, and return before the next wave.',
+            ? 'Banked gold threshold reached for a completed item purchase.'
+            : '1300g B.F. Sword component threshold reached for reset timing.',
       });
     }
   }

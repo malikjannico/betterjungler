@@ -280,11 +280,65 @@ describe('hudModel', () => {
       hotkey: 'Alt+J',
       activeRole: 'off_role',
       creepScore: 24,
+      currentGold: 1350,
       skillOrder: adcFull.skillOrderCard,
       adcWinPlan: null,
     });
     expect(offRole.csCard).toBeNull();
     expect(offRole.skillOrderCard).toBeNull();
     expect(offRole.gamePlanCard).toBeNull();
+    expect(offRole.offRoleFundamentals?.csPerMin).toBe(8);
+    expect(offRole.offRoleFundamentals?.plateRemainingSec).toBe(660);
+    expect(offRole.offRoleFundamentals?.currentGold).toBe(1350);
+  });
+
+  it('hides buyCard when showAdaptiveBuilds is false and surfaces active focusGoalTitle', () => {
+    const adcPlan = generateAdcGamePlan({
+      playerChampionId: 145,
+      allyRoles: { bottom: 145, utility: 89 },
+      enemyRoles: { jungle: 64, bottom: 222, utility: 117 },
+      mapSide: 'blue',
+    });
+    const hiddenBuild = deriveHudCards({
+      phase: 'in_game',
+      gameTime: 650,
+      objectives: [],
+      buildPlan: {
+        threats: {
+          healingThreat: false,
+          apThreat: false,
+          adThreat: true,
+          critThreat: false,
+          tankThreat: false,
+          ccThreat: false,
+          reasons: [],
+        },
+        nextItem: {
+          item: { id: 3032, name: 'Yun Tal Wildarrows', cost: 3000, tags: [], shortReason: '' },
+          reason: 'Core',
+          affordableNow: false,
+          goldNeeded: 400,
+          affordableComponents: [],
+        },
+        upcomingQueue: [],
+        trinketAdvice: {
+          item: { id: 3363, name: 'Farsight Alteration', cost: 0, tags: ['trinket'], shortReason: '' },
+          reason: 'Safe ward',
+        },
+        consumableAdvice: [],
+        isFullBuild: false,
+        fullBuildAlternatives: [],
+      },
+      topCue: null,
+      openingRoute: null,
+      hotkey: 'Alt+J',
+      activeRole: 'bottom',
+      showAdaptiveBuilds: false,
+      focusGoalTitle: 'Reach 7.2 CS/min',
+      adcWinPlan: adcPlan,
+    });
+    expect(hiddenBuild.buyCard).toBeNull();
+    expect(hiddenBuild.focusGoalTitle).toBe('Reach 7.2 CS/min');
+    expect(hiddenBuild.gamePlanCard?.focusGoalTitle).toBe('Reach 7.2 CS/min');
   });
 });

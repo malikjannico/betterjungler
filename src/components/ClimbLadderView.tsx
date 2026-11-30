@@ -9,7 +9,7 @@ import {
   TrendingUp,
   Trees,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   findJungleChampionById,
   getLiveRuneName,
@@ -17,6 +17,8 @@ import {
 } from '../data/jungleKnowledgePack';
 import { findAdcChampionById, resolveAdcItem } from '../data/adcKnowledgePack';
 import { getItemIconUrl } from '../services/ddragonService';
+import { inspectReplayConfig, isTauriEnvironment } from '../services/tauriBridge';
+import type { GameCfgReplayStatus } from '../types/coaching';
 import {
   ADC_KPI_KEYS,
   ADC_KPI_META,
@@ -256,6 +258,58 @@ export function ClimbLadderView({
   const [metaError, setMetaError] = useState<string | null>(null);
   const [syncingMatches, setSyncingMatches] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [replayConfig, setReplayConfig] = useState<GameCfgReplayStatus | null>(null);
+  const isTauri = isTauriEnvironment();
+  useEffect(() => {
+    if (!isTauri) return;
+    let active = true;
+    void inspectReplayConfig()
+      .then((cfg) => {
+        if (active) setReplayConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isTauri]);
+
+  const ritualStorageKey = `betterjungler_prequeue_ritual_${new Date().toISOString().slice(0, 10)}`;
+  const [ritualChecks, setRitualChecks] = useState<{
+    focusReviewed: boolean;
+    stopLossCommitted: boolean;
+    warmupReady: boolean;
+  }>(() => {
+    try {
+      const raw = localStorage.getItem(ritualStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{
+          focusReviewed: boolean;
+          stopLossCommitted: boolean;
+          warmupReady: boolean;
+        }>;
+        return {
+          focusReviewed: Boolean(parsed.focusReviewed),
+          stopLossCommitted: Boolean(parsed.stopLossCommitted),
+          warmupReady: Boolean(parsed.warmupReady),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { focusReviewed: false, stopLossCommitted: false, warmupReady: false };
+  });
+
+  function toggleRitualItem(key: keyof typeof ritualChecks) {
+    setRitualChecks((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem(ritualStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
 
   function handleSelectRole(next: CoachedRole) {
     if (onSelectRole) onSelectRole(next);
@@ -391,6 +445,35 @@ export function ClimbLadderView({
         .reverse(),
     [roleMatches]
   );
+
+  const habitTrend5 = useMemo(() => {
+    const sorted = [...roleMatches].sort(
+      (a, b) => (Date.parse(b.playedAt) || 0) - (Date.parse(a.playedAt) || 0)
+    );
+    const last5 = sorted.slice(0, 5);
+    if (last5.length === 0) return null;
+    const wins = last5.filter((m) => m.win).length;
+    const avgDeaths = (last5.reduce((s, m) => s + m.deaths, 0) / last5.length).toFixed(1);
+    const avgCsMin = (
+      last5.reduce((s, m) => s + m.cs / Math.max(1, m.durationSeconds / 60), 0) / last5.length
+    ).toFixed(1);
+    const prior5 = sorted.slice(5, 10);
+    const priorCsMin =
+      prior5.length > 0
+        ? prior5.reduce((s, m) => s + m.cs / Math.max(1, m.durationSeconds / 60), 0) /
+          prior5.length
+        : null;
+    const csDelta =
+      priorCsMin !== null ? Math.round((Number(avgCsMin) - priorCsMin) * 10) / 10 : null;
+    return {
+      count: last5.length,
+      wins,
+      winRatePct: Math.round((wins / last5.length) * 100),
+      avgDeaths,
+      avgCsMin,
+      csDelta,
+    };
+  }, [roleMatches]);
 
   const metricOptions: Array<{ key: JungleKpiKey | AdcKpiKey; label: string }> = isAdc
     ? ADC_KPI_KEYS.map((k) => ({ key: k, label: ADC_KPI_META[k].label }))
@@ -623,11 +706,25 @@ export function ClimbLadderView({
               </M3Card>
 
               <M3Card variant="module" className="flex items-start gap-2.5 p-3">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--md-sys-color-primary)]" />
+                {replayConfig &&
+                (replayConfig.windowMode === 'borderless' ||
+                  replayConfig.windowMode === 'windowed') ? (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--md-ext-success)]" />
+                ) : replayConfig?.windowMode === 'fullscreen' ? (
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--md-ext-warning)]" />
+                ) : (
+                  <Circle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--md-sys-color-primary)]" />
+                )}
                 <div className="m3-body-s">
                   <div className="m3-title-s text-[var(--md-sys-color-on-surface)]">Borderless Video Mode</div>
                   <p className="mt-0.5 text-[var(--md-sys-color-on-surface-variant)]">
-                    Set League Video Mode to Borderless or Windowed so the click-through HUD stays visible.
+                    {replayConfig
+                      ? replayConfig.cfgExists
+                        ? `Detected: ${replayConfig.windowMode} mode · Replay API ${
+                            replayConfig.replayApiEnabled ? 'enabled' : 'disabled'
+                          }.`
+                        : 'League game.cfg not found yet — verify install path in Settings.'
+                      : 'Set League Video Mode to Borderless or Windowed so the click-through HUD stays visible.'}
                   </p>
                 </div>
               </M3Card>
@@ -868,6 +965,133 @@ export function ClimbLadderView({
                 ))}
               </div>
             </div>
+          )}
+        </M3Card>
+      </div>
+
+      {/* Row 1.5 — Pre-Queue Ritual & 5-Game Habit Trend */}
+      <div className="grid gap-3 lg:grid-cols-2">
+        <M3Card variant="hero" as="section" aria-label="Pre-Queue Ritual" className="space-y-2.5">
+          {(() => {
+            const doneCount = [
+              ritualChecks.focusReviewed,
+              ritualChecks.stopLossCommitted,
+              ritualChecks.warmupReady,
+            ].filter(Boolean).length;
+            const items: Array<{
+              key: keyof typeof ritualChecks;
+              label: string;
+              hint: string;
+            }> = [
+              {
+                key: 'focusReviewed',
+                label: 'Reviewed active Match Focus goal',
+                hint: focusGoal ? formatGoalTitle(focusGoal.title) : 'Select a Match Focus goal below',
+              },
+              {
+                key: 'stopLossCommitted',
+                label: 'Committed to Stop-Loss rule (pause after 2–3 tilt losses)',
+                hint: sessionTilting ? 'Stop-Loss Guard active — take 10 min before queueing' : 'Protect LP during cold streaks',
+              },
+              {
+                key: 'warmupReady',
+                label: 'Checked Borderless video mode, HUD hotkey & ping',
+                hint: replayConfig?.cfgExists
+                  ? `Video mode: ${replayConfig.windowMode} · Hotkey ${overlayHotkey}`
+                  : `HUD Hotkey ${overlayHotkey}`,
+              },
+            ];
+            return (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">Pre-Queue Ritual</h3>
+                  <M3Chip size="sm" tone={doneCount === 3 ? 'success' : 'plain'}>
+                    {doneCount} / 3 ready
+                  </M3Chip>
+                </div>
+                <div className="space-y-1.5">
+                  {items.map((item) => {
+                    const checked = ritualChecks[item.key];
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={checked}
+                        onClick={() => toggleRitualItem(item.key)}
+                        className="m3-focus-ring flex w-full items-start gap-2.5 rounded-[12px] bg-[var(--md-sys-color-surface-container-high)] px-3 py-2 text-left hover:bg-[var(--md-sys-color-surface-container-highest)]"
+                      >
+                        {checked ? (
+                          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--md-ext-success)]" />
+                        ) : (
+                          <Circle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--md-sys-color-outline)]" />
+                        )}
+                        <div className="min-w-0">
+                          <div
+                            className={`m3-label-l ${
+                              checked
+                                ? 'text-[var(--md-sys-color-outline)] line-through'
+                                : 'text-[var(--md-sys-color-on-surface)]'
+                            }`}
+                          >
+                            {item.label}
+                          </div>
+                          <div className="m3-body-s text-[var(--md-sys-color-on-surface-variant)]">
+                            {item.hint}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            );
+          })()}
+        </M3Card>
+
+        <M3Card variant="hero" as="section" aria-label="5-Game Habit Trend" className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">5-Game Habit Trend</h3>
+            <M3Chip size="sm" tone="primary">
+              Last {habitTrend5?.count ?? 0} {roleNoun} games
+            </M3Chip>
+          </div>
+          {habitTrend5 ? (
+            <div className="grid grid-cols-3 gap-2">
+              <M3Card variant="module">
+                <div className="m3-label-m text-[var(--md-sys-color-on-surface-variant)]">Win Rate</div>
+                <div className="m3-title-l num mt-0.5 text-[var(--md-sys-color-on-surface)]">
+                  {habitTrend5.winRatePct}%
+                </div>
+                <div className="m3-body-s num text-[var(--md-sys-color-on-surface-variant)]">
+                  {habitTrend5.wins}W / {habitTrend5.count - habitTrend5.wins}L
+                </div>
+              </M3Card>
+              <M3Card variant="module">
+                <div className="m3-label-m text-[var(--md-sys-color-on-surface-variant)]">Avg CS / min</div>
+                <div className="m3-title-l num mt-0.5 text-[var(--md-sys-color-on-surface)]">
+                  {habitTrend5.avgCsMin}
+                </div>
+                <div className="m3-body-s num text-[var(--md-sys-color-on-surface-variant)]">
+                  {habitTrend5.csDelta !== null
+                    ? `${habitTrend5.csDelta >= 0 ? '+' : ''}${habitTrend5.csDelta} vs prior 5`
+                    : 'Current window'}
+                </div>
+              </M3Card>
+              <M3Card variant="module">
+                <div className="m3-label-m text-[var(--md-sys-color-on-surface-variant)]">Avg Deaths</div>
+                <div className="m3-title-l num mt-0.5 text-[var(--md-sys-color-on-surface)]">
+                  {habitTrend5.avgDeaths}
+                </div>
+                <div className="m3-body-s text-[var(--md-sys-color-on-surface-variant)]">
+                  Lower boosts uptime
+                </div>
+              </M3Card>
+            </div>
+          ) : (
+            <p className="m3-body-m text-[var(--md-sys-color-on-surface-variant)]">
+              Sync recent ranked {roleNoun} matches to unlock 5-game habit velocity tracking.
+            </p>
           )}
         </M3Card>
       </div>

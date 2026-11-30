@@ -18,8 +18,7 @@
     margin: 0;
     padding: 0;
     font-family:
-      'Inter Variable',
-      'Inter',
+      'Roboto Flex Variable',
       'Segoe UI Variable',
       'Segoe UI',
       system-ui,
@@ -131,11 +130,6 @@
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.2),
       0 14px 32px -12px rgba(0, 0, 0, 0.65);
-  }
-
-  .mat-lens {
-    -webkit-backdrop-filter: blur(16px) saturate(145%);
-    backdrop-filter: blur(16px) saturate(145%) url(#lg-lens);
   }
 
   /* Tier 3: .mat-plain (.lg-surface) — flat architectural plate without gradient/shadow bloat */

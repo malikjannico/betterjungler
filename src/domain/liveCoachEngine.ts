@@ -975,12 +975,12 @@ export function computeMacroGuidance(
       source: 'standard',
       title:
         matchState.recentAce.team === 'ally'
-          ? 'ACE — Take Baron / Dragon or Inhibitor now'
-          : 'Enemy Ace — Defend turrets cleanly & avoid staggered deaths',
+          ? 'Ally Ace — neutral objectives & structures uncontested'
+          : 'Enemy Ace — waveclear & respawn timer window',
       detail:
         matchState.recentAce.team === 'ally'
-          ? 'All enemies are off the map — ping nearest neutral objective or open inhib turret immediately.'
-          : 'Clear incoming waves under turret until respawns stabilize.',
+          ? 'All 5 enemy champs are on respawn timers; map objectives and open turrets are exposed.'
+          : 'Incoming waves threaten outer turrets until allied respawn timers complete.',
     });
   }
 
@@ -995,12 +995,12 @@ export function computeMacroGuidance(
       source: 'standard',
       title:
         matchState.activeElderBuff.team === 'ally'
-          ? `Elder Execute active (${secs}s) — force decisive fight or end`
-          : `Enemy Elder active (${secs}s) — clear waves safely, avoid 5v5`,
+          ? `Ally Elder Buff active (${secs}s remaining)`
+          : `Enemy Elder Buff active (${secs}s remaining)`,
       detail:
         matchState.activeElderBuff.team === 'ally'
-          ? 'Group as 5 around Baron/turrets while execute burn lasts.'
-          : 'Sacrifice outer towers if needed until Elder execute expires.',
+          ? 'Aspect of the Dragon execute burn favors 5v5 Baron or base sieges during buff duration.'
+          : 'Sub-20% execute threat active against your team while Elder buff remains.',
     });
   } else if (matchState.activeBaronBuff) {
     const secs = matchState.activeBaronBuff.secondsRemaining;
@@ -1013,12 +1013,12 @@ export function computeMacroGuidance(
       source: 'standard',
       title:
         matchState.activeBaronBuff.team === 'ally'
-          ? `Baron Buff active (${secs}s) — push with cannon waves`
-          : `Enemy Baron Buff (${secs}s) — stall waves, no fog face-checks`,
+          ? `Ally Baron Buff active (${secs}s remaining)`
+          : `Enemy Baron Buff active (${secs}s remaining)`,
       detail:
         matchState.activeBaronBuff.team === 'ally'
-          ? 'Synchronize side and mid minion waves to crack tier-2 / inhibitor turrets.'
-          : 'Clear empowered minions under tower without getting picked off.',
+          ? 'Empowered allied cannon waves accelerate tier-2 and inhibitor siege pacing.'
+          : 'Empowered enemy waves push lanes while vision around outer fog is contested.',
     });
   }
 
@@ -1033,8 +1033,8 @@ export function computeMacroGuidance(
         score: 92,
         tag: `JG DOWN ${respawn}s`,
         source: 'standard',
-        title: `Enemy ${jgName} dead (${respawn}s) — secure ${topObjective.name} uncontested`,
-        detail: 'No enemy Smite on the map — pull objective cleanly with lane prio before respawn.',
+        title: `Enemy ${jgName} down (${respawn}s) — Smite offline for ${topObjective.name}`,
+        detail: `No enemy Smite contest window for ${respawn}s while allied lanes hold wave priority.`,
       });
     } else if (respawn >= 12) {
       cues.push({
@@ -1044,8 +1044,8 @@ export function computeMacroGuidance(
         score: 76,
         tag: `JG DOWN ${respawn}s`,
         source: 'standard',
-        title: `Enemy ${jgName} dead (${respawn}s) — invade camps or force dive`,
-        detail: 'Punish respawn timer by taking their active quadrant or forcing an advantaged lane play.',
+        title: `Enemy ${jgName} down (${respawn}s) — jungle presence offline`,
+        detail: `${respawn}s window without enemy jungle counter-gank or quadrant contest threat.`,
       });
     }
   }
@@ -1069,8 +1069,8 @@ export function computeMacroGuidance(
         score: 90,
         tag: `${matchState.aliveAllies}v${matchState.aliveEnemies}`,
         source: 'standard',
-        title: `${matchState.aliveAllies}v${matchState.aliveEnemies} (${respawnNote}) — pressure ${topObjective.name}`,
-        detail: 'Push nearby waves and convert the man advantage into objective control or deep wards.',
+        title: `${matchState.aliveAllies}v${matchState.aliveEnemies} numbers advantage around ${topObjective.name}`,
+        detail: `Map state (${respawnNote}) favors wave priority and vision control around pit.`,
       });
     } else if (
       (teamNumDiff <= -1 || matchState.deadAllyJungler) &&
@@ -1084,8 +1084,8 @@ export function computeMacroGuidance(
         score: 88,
         tag: `${matchState.aliveAllies}v${matchState.aliveEnemies}`,
         source: 'standard',
-        title: `Outnumbered ${matchState.aliveAllies}v${matchState.aliveEnemies} — trade opposite map vs ${topObjective.name}`,
-        detail: 'Do not flip a 4v5 into pit fog — steal opposite quadrant or crash side waves instead.',
+        title: `${matchState.aliveAllies}v${matchState.aliveEnemies} numbers deficit near ${topObjective.name}`,
+        detail: 'Low-odds 50/50 pit contest; cross-map camp/wave trades preserve steady income.',
       });
     }
   }
@@ -1101,12 +1101,12 @@ export function computeMacroGuidance(
       source: 'standard',
       title:
         inhib.side === 'enemy'
-          ? `Enemy ${inhib.lane.toUpperCase()} inhib down (${inhib.secondsRemaining}s) — pressure opposite lane/Baron`
-          : `Ally ${inhib.lane.toUpperCase()} inhib down (${inhib.secondsRemaining}s) — catch supers before grouping`,
+          ? `Enemy ${inhib.lane.toUpperCase()} inhib down (${inhib.secondsRemaining}s)`
+          : `Ally ${inhib.lane.toUpperCase()} inhib down (${inhib.secondsRemaining}s)`,
       detail:
         inhib.side === 'enemy'
-          ? 'Super minions pull an enemy defender — force the other side of the map.'
-          : 'Assign waveclear before stepping out for river vision.',
+          ? 'Super minions auto-pressure that lane, drawing defender tempo away from neutral pits.'
+          : 'Super-minion pressure in base requires waveclear balance before river contests.',
     });
   }
 
@@ -1125,8 +1125,8 @@ export function computeMacroGuidance(
       score: 86,
       tag: `${Math.round(matchState.selfHpPct * 100)}% HP`,
       source: 'standard',
-      title: `Low HP (${Math.round(matchState.selfHpPct * 100)}%) before ${topObjective.name} — reset cleanly`,
-      detail: 'Spend gold and arrive full HP/mana instead of gifting a pre-objective pick.',
+      title: `Low HP (${Math.round(matchState.selfHpPct * 100)}%) ahead of ${topObjective.name}`,
+      detail: `Reset window available before ${topObjective.name} (${Math.round(topObjective.secondsRemaining)}s) to spend gold and restore HP.`,
     });
   }
 
@@ -1160,8 +1160,8 @@ export function computeMacroGuidance(
       score: 81,
       tag: 'SPIKE BUY',
       source: 'standard',
-      title: `Recall to finish ${nextItem.item.name} (${currentGold}g)`,
-      detail: `Your next completed spike is ready (${Math.round(topObjective.secondsRemaining)}s to ${topObjective.name}).`,
+      title: `Recall spike ready: ${nextItem.item.name} (${currentGold}g)`,
+      detail: `Sufficient gold banked for ${nextItem.item.name} (${Math.round(topObjective.secondsRemaining)}s to ${topObjective.name}).`,
     });
   } else if (currentGold >= 1300 && topObjective && topObjective.secondsRemaining > 35) {
     cues.push({
@@ -1170,8 +1170,8 @@ export function computeMacroGuidance(
       priority: 'high',
       score: 79,
       source: 'standard',
-      title: `Spend ${currentGold}g before next objective`,
-      detail: 'Clear remaining quadrant camps -> Reset & spend gold so you arrive at full strength.',
+      title: `Unspent gold threshold (${currentGold}g) before ${topObjective.name}`,
+      detail: `Base timing available with ${Math.round(topObjective.secondsRemaining)}s until ${topObjective.name} spawn.`,
     });
   } else if (gameTime < 190) {
     cues.push({
@@ -1181,9 +1181,9 @@ export function computeMacroGuidance(
       score: 68,
       source: 'standard',
       title: winPlan
-        ? `Execute ${winPlan.strongSide.toUpperCase()} pathing tempo`
-        : 'Execute disciplined opening clear',
-      detail: 'Do not force low-percentage ganks before finishing your quadrant; keep Smite for 2:55 Scuttle.',
+        ? `Opening clear telemetry · ${winPlan.strongSide.toUpperCase()} focus`
+        : 'Opening clear · 2:55 Scuttle benchmark',
+      detail: 'Standard opening clear pacing preserves HP and Smite charge for 2:55 Scuttle spawn.',
     });
   } else {
     cues.push({
@@ -1192,10 +1192,12 @@ export function computeMacroGuidance(
       priority: 'normal',
       score: 50,
       source: 'standard',
-      title: 'Sequence camps toward strong side',
+      title: winPlan
+        ? `Camp respawn pacing toward ${winPlan.strongSide.toUpperCase()}`
+        : 'Camp respawn & objective alignment',
       detail: winPlan
-        ? `Clear camps from ${winPlan.weakSide.toUpperCase()} -> ${winPlan.strongSide.toUpperCase()} so you are naturally positioned for ganks & objectives.`
-        : 'Clear toward your next spawning neutral objective so you arrive with spent gold and camp tempo.',
+        ? `Clear flow from ${winPlan.weakSide.toUpperCase()} toward ${winPlan.strongSide.toUpperCase()} aligns camp timers with strong side.`
+        : 'Full quadrant clears maintain XP/gold floor ahead of neutral spawn timers.',
     });
   }
 

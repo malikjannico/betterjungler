@@ -19,12 +19,23 @@ export interface GoldXpSeriesSummary {
 }
 
 export function buildGoldXpSeries(match: MatchV5Detail): GoldXpSeriesSummary {
-  const points: GoldXpSeriesPoint[] = match.frames.map((f) => ({
-    minute: f.minute,
-    goldDiff: f.totalGold - f.enemyJunglerGold,
-    xpDiff: f.xp - f.enemyJunglerXp,
-    csDiff: f.cs - f.enemyJunglerCs,
-  }));
+  const isLaneRole = Boolean(match.role && match.role !== 'JUNGLE');
+  const points: GoldXpSeriesPoint[] = match.frames.map((f) => {
+    const useLaneOpponent =
+      isLaneRole &&
+      typeof f.laneOpponentGold === 'number' &&
+      typeof f.laneOpponentXp === 'number' &&
+      typeof f.laneOpponentCs === 'number';
+    const oppGold = useLaneOpponent ? f.laneOpponentGold! : f.enemyJunglerGold;
+    const oppXp = useLaneOpponent ? f.laneOpponentXp! : f.enemyJunglerXp;
+    const oppCs = useLaneOpponent ? f.laneOpponentCs! : f.enemyJunglerCs;
+    return {
+      minute: f.minute,
+      goldDiff: f.totalGold - oppGold,
+      xpDiff: f.xp - oppXp,
+      csDiff: f.cs - oppCs,
+    };
+  });
 
   let maxLead = 0;
   let maxDeficit = 0;

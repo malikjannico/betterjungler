@@ -72,7 +72,7 @@ describe('HudApp', () => {
     expect(screen.getByTestId('hud-widget-skillOrder')).toHaveTextContent('LEVEL R NOW');
     expect(screen.getByTestId('hud-macro-cue')).toBeInTheDocument();
 
-    // Unlock HUD for dragging -> shows floating edit bar and toggles widget cleanly
+    // Unlock HUD for dragging -> shows floating edit bar, safe-zone guides, presets, and toggles widget cleanly
     await act(async () => {
       pushPrefs?.({
         hudCorner: 'beside-minimap',
@@ -85,6 +85,10 @@ describe('HudApp', () => {
       });
     });
     expect(screen.getByText(/HUD Layout Edit/i)).toBeInTheDocument();
+    expect(screen.getByTestId('hud-safe-zone-guides')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Minimap Cluster' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Left Stack' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Minimal' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'CS / min' }));
     expect(spySaveWidgets).toHaveBeenCalled();
 
