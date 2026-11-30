@@ -4,12 +4,26 @@ compatibility_date = "2026-11-01"
 
 [vars]
 ALLOWED_CLIENT = "betterjungler"
+RIOT_QUOTA_PER_SEC = "18"
+RIOT_QUOTA_PER_2MIN = "90"
 
-# Bind Cloudflare Workers Rate Limiting API in production:
-[[ratelimits]]
-name = "RIOT_RATE_LIMITER"
-namespace_id = "1001"
-simple = { limit = 60, period = 60 }
+# Global Durable Object coordinating edge-wide Riot API quota + HMAC nonce replay protection:
+[[durable_objects.bindings]]
+name = "GLOBAL_RIOT_QUOTA"
+class_name = "GlobalRiotQuotaLimiter"
 
-# Recommended production secret (configure via `wrangler secret put PROXY_HMAC_SECRET`):
-# When set, requests must supply X-App-Timestamp (unix secs) + X-App-Signature (HMAC-SHA256 hex).
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GlobalRiotQuotaLimiter"]
+
+# Optional Cloudflare per-IP Edge Rate Limiting (replace with your account's numeric namespace_id before uncommenting):
+# [[ratelimits]]
+# name = "RIOT_RATE_LIMITER"
+# namespace_id = "<your-cloudflare-rate-limit-namespace-id>"
+# simple = { limit = 60, period = 60 }
+
+# Production authentication secrets (set via `wrangler secret put`):
+# - RIOT_API_KEY: Riot Games API key (required)
+# - PROXY_TOKEN_SECRET: HMAC key for revocable per-install `Authorization: Bearer bj1.<installId>.<iat>.<exp>.<sig>` tokens
+# - REVOKED_TOKENS: Optional comma-separated list of revoked install IDs
+# - PROXY_HMAC_SECRET: Optional HMAC-SHA256 key requiring X-App-Timestamp + X-App-Nonce + X-App-Signature

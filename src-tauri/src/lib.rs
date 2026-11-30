@@ -6,6 +6,7 @@ mod lcu;
 mod live_client;
 mod overlay;
 mod patch_pack;
+mod poller_state;
 mod rate_limiter;
 mod recorder;
 mod replay_api;
@@ -34,6 +35,9 @@ use crate::commands::*;
 use crate::lcu::SanitizedChampSelectSession;
 use crate::live_client::LiveClientPollResult;
 use crate::overlay::OverlayController;
+use crate::poller_state::{
+    poll_interval_ms, should_poll_live_client, PollerRecordingAction, PollerStateMachine,
+};
 use crate::rate_limiter::RiotRateLimiter;
 use crate::recorder::HardwareEncoderStatus;
 use crate::riot_api::SummonerProfileSummary;
@@ -77,6 +81,7 @@ impl Default for AppRuntimeState {
 
 pub struct SharedState {
     pub(crate) db: Mutex<Connection>,
+    pub(crate) db_read: Mutex<Connection>,
     pub(crate) runtime: Mutex<AppRuntimeState>,
     pub(crate) overlay: OverlayController,
     pub(crate) loopback_client: reqwest::Client,
@@ -85,6 +90,7 @@ pub struct SharedState {
     pub(crate) riot_limiter: Arc<RiotRateLimiter>,
     pub(crate) install_path: Arc<RwLock<String>>,
     pub(crate) recordings_dir: PathBuf,
+    pub(crate) legacy_recordings_dir: PathBuf,
     pub(crate) recorder: Arc<recorder::RecorderManager>,
     pub(crate) recording_settings: Arc<RwLock<RecordingSettings>>,
     pub(crate) settings_cache: Arc<RwLock<UserSettings>>,
@@ -118,7 +124,7 @@ impl SharedState {
     }
 }
 
-pub fn persist_main_window_bounds(app: &AppHandle, shared: &SharedState) {
+pub fn persist_main_window_bounds(app: &AppHandle, shared: &Arc<SharedState>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -133,68 +139,22 @@ pub fn persist_main_window_bounds(app: &AppHandle, shared: &SharedState) {
         let w = f64::from(size.width) / scale;
         let h = f64::from(size.height) / scale;
         if w >= 960.0 && h >= 680.0 && pos.x > -10_000 && pos.y > -10_000 {
-            if let Ok(conn) = shared.db.lock() {
-                if let Ok(mut s) = storage::load_settings(&conn) {
-                    s.window_width = Some(w);
-                    s.window_height = Some(h);
-                    s.window_x = Some(pos.x);
-                    s.window_y = Some(pos.y);
-                    let _ = storage::save_settings(&conn, &s);
-                    shared.update_settings_cache(&s);
+            let shared_bg = Arc::clone(shared);
+            let px = pos.x;
+            let py = pos.y;
+            std::thread::spawn(move || {
+                if let Ok(conn) = shared_bg.db.lock() {
+                    if let Ok(mut s) = storage::load_settings(&conn) {
+                        s.window_width = Some(w);
+                        s.window_height = Some(h);
+                        s.window_x = Some(px);
+                        s.window_y = Some(py);
+                        let _ = storage::save_settings(&conn, &s);
+                        shared_bg.update_settings_cache(&s);
+                    }
                 }
-            }
+            });
         }
-    }
-}
-
-fn is_terminal_post_game_flow(gameflow: &str) -> bool {
-    matches!(
-        gameflow,
-        "WaitingForStats" | "PreEndOfGame" | "EndOfGame" | "Lobby" | "None"
-    )
-}
-
-fn is_playable_live_match(
-    payload: &serde_json::Value,
-    lcu_connected: bool,
-    gameflow_phase: &str,
-) -> bool {
-    let has_active_player = payload
-        .pointer("/activePlayer/riotId")
-        .and_then(|v| v.as_str())
-        .is_some_and(|s| !s.trim().is_empty())
-        || payload
-            .pointer("/activePlayer/summonerName")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty());
-    if !has_active_player {
-        return false;
-    }
-    !lcu_connected || matches!(gameflow_phase, "InProgress" | "Reconnect")
-}
-
-fn should_poll_live_client(lcu_connected: bool, gameflow_phase: &str, was_in_game: bool) -> bool {
-    if !lcu_connected || was_in_game {
-        return true;
-    }
-    !matches!(
-        gameflow_phase,
-        "ChampSelect"
-            | "Lobby"
-            | "Matchmaking"
-            | "ReadyCheck"
-            | "None"
-            | "PreEndOfGame"
-            | "EndOfGame"
-            | "WaitingForStats"
-    )
-}
-
-fn poll_interval_ms(phase: &str, gameflow_phase: &str) -> u64 {
-    if phase == "champ_select" || gameflow_phase == "ChampSelect" {
-        500
-    } else {
-        1800
     }
 }
 
@@ -215,9 +175,22 @@ fn compute_runtime_fingerprint(state: &AppRuntimeState) -> u64 {
         prof.league_points.hash(&mut hasher);
     }
     if let Some(ref cs) = state.champ_select {
-        serde_json::to_string(cs)
-            .unwrap_or_default()
-            .hash(&mut hasher);
+        cs.queue_id.hash(&mut hasher);
+        cs.local_player_cell_id.hash(&mut hasher);
+        cs.ally_bans.hash(&mut hasher);
+        cs.enemy_bans.hash(&mut hasher);
+        if let Some(ref t) = cs.timer {
+            t.phase.hash(&mut hasher);
+            (t.adjusted_time_left_in_phase_ms / 1000).hash(&mut hasher);
+        }
+        for slot in cs.my_team.iter().chain(cs.their_team.iter()) {
+            slot.cell_id.hash(&mut hasher);
+            slot.champion_id.hash(&mut hasher);
+            slot.assigned_position.hash(&mut hasher);
+            slot.spell1_id.hash(&mut hasher);
+            slot.spell2_id.hash(&mut hasher);
+            slot.completed.hash(&mut hasher);
+        }
     }
     if let Some(ref lg) = state.live_game {
         lg.pointer("/gameData/gameTime")
@@ -230,30 +203,48 @@ fn compute_runtime_fingerprint(state: &AppRuntimeState) -> u64 {
             .map(|g| g.round() as i64)
             .unwrap_or(0)
             .hash(&mut hasher);
+        lg.pointer("/activePlayer/level")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(1)
+            .hash(&mut hasher);
         lg.pointer("/events/Events")
             .and_then(|v| v.as_array())
             .map(|a| a.len())
             .unwrap_or(0)
             .hash(&mut hasher);
-        lg.pointer("/allPlayers")
-            .and_then(|v| serde_json::to_string(v).ok())
-            .unwrap_or_default()
-            .hash(&mut hasher);
+        if let Some(players) = lg.pointer("/allPlayers").and_then(|v| v.as_array()) {
+            players.len().hash(&mut hasher);
+            for p in players {
+                p["championName"].as_str().unwrap_or("").hash(&mut hasher);
+                p["level"].as_i64().unwrap_or(1).hash(&mut hasher);
+                p["scores"]["creepScore"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .hash(&mut hasher);
+                p["scores"]["kills"].as_i64().unwrap_or(0).hash(&mut hasher);
+                p["scores"]["deaths"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .hash(&mut hasher);
+                p["scores"]["assists"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .hash(&mut hasher);
+                if let Some(items) = p["items"].as_array() {
+                    for it in items {
+                        it["itemID"].as_i64().unwrap_or(0).hash(&mut hasher);
+                        it["slot"].as_i64().unwrap_or(0).hash(&mut hasher);
+                    }
+                }
+            }
+        }
     }
     hasher.finish()
 }
 
 fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
-    enum PollerRecAction {
-        None,
-        SyncOrStart(f64),
-        Stop,
-    }
-
     tauri::async_runtime::spawn(async move {
-        let mut post_game_latch_ticks: u8 = 0;
-        let mut rec_attempted_for_match = false;
-        let mut last_queue_is_ranked: Option<bool> = None;
+        let mut sm = PollerStateMachine::default();
         let mut boot_tracker = live_client::LiveBootTracker::default();
         let mut last_phase = "idle".to_string();
         let mut last_fingerprint: Option<u64> = None;
@@ -297,99 +288,63 @@ fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
                     LiveClientPollResult::NotInGame
                 };
 
+            let has_session = shared.recorder.has_active_session();
             let locked_result = {
                 if let Ok(mut rt) = shared.runtime.lock() {
                     rt.lcu_connected = lcu_connected;
                     rt.gameflow_phase = gameflow_phase.clone();
 
-                    let mut action = PollerRecAction::None;
-                    match live_result {
-                        LiveClientPollResult::Active(mut payload) => {
-                            post_game_latch_ticks = 0;
-                            shared.live_miss_streak.store(0, Ordering::SeqCst);
-                            rt.phase = "in_game".to_string();
-                            rt.live_client_connected = true;
-                            let game_time = payload
-                                .pointer("/gameData/gameTime")
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(0.0);
-                            let has_session = shared.recorder.has_active_session();
-                            if !rec_settings.enabled && has_session {
-                                action = PollerRecAction::Stop;
-                            } else if rec_settings.enabled
-                                && game_time >= 1.0
-                                && is_playable_live_match(&payload, lcu_connected, &gameflow_phase)
-                            {
-                                action = PollerRecAction::SyncOrStart(game_time);
-                            }
-                            boot_tracker.observe_and_annotate(&mut payload);
-                            rt.live_game = Some(payload);
-                        }
-                        LiveClientPollResult::Loading => {
-                            post_game_latch_ticks = 0;
-                            rec_attempted_for_match = false;
+                    let next_misses = if matches!(live_result, LiveClientPollResult::NotInGame) {
+                        shared
+                            .live_miss_streak
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
+                                Some(prev.saturating_add(1))
+                            })
+                            .unwrap_or(255)
+                            .saturating_add(1)
+                    } else {
+                        0
+                    };
+
+                    let tr = sm.evaluate_transition(
+                        &rt.phase,
+                        lcu_connected,
+                        &gameflow_phase,
+                        champ_select.as_ref(),
+                        &live_result,
+                        next_misses,
+                        rec_settings.enabled,
+                        has_session,
+                    );
+
+                    if tr.miss_streak_reset {
+                        shared.live_miss_streak.store(0, Ordering::SeqCst);
+                    }
+                    rt.phase = tr.phase;
+                    rt.live_client_connected = tr.live_client_connected;
+                    if let LiveClientPollResult::Active(mut payload) = live_result {
+                        boot_tracker.observe_and_annotate(&mut payload);
+                        rt.live_game = Some(payload);
+                    } else {
+                        if matches!(live_result, LiveClientPollResult::Loading)
+                            || (tr.clear_live_game
+                                && !matches!(
+                                    tr.recording_action,
+                                    PollerRecordingAction::SyncOrStart(_)
+                                ))
+                        {
                             boot_tracker.reset();
-                            shared.live_miss_streak.store(0, Ordering::SeqCst);
-                            rt.phase = "loading".to_string();
-                            rt.live_client_connected = true;
+                        }
+                        if tr.clear_live_game {
                             rt.live_game = None;
                         }
-                        LiveClientPollResult::NotInGame => {
-                            let misses = shared
-                                .live_miss_streak
-                                .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
-                                    Some(prev.saturating_add(1))
-                                })
-                                .unwrap_or(255)
-                                .saturating_add(1);
-                            let was_in_game = rt.phase == "in_game";
-                            let should_keep_in_game = was_in_game
-                                && misses < 3
-                                && !is_terminal_post_game_flow(&gameflow_phase);
-
-                            if should_keep_in_game {
-                                rt.live_client_connected = false;
-                            } else {
-                                action = PollerRecAction::Stop;
-                                rec_attempted_for_match = false;
-                                boot_tracker.reset();
-                                rt.live_client_connected = false;
-                                rt.live_game = None;
-                                if let Some(cs) = champ_select {
-                                    post_game_latch_ticks = 0;
-                                    last_queue_is_ranked = Some(cs.is_ranked_solo_duo);
-                                    rt.phase = "champ_select".to_string();
-                                    rt.champ_select = Some(cs);
-                                } else {
-                                    rt.champ_select = None;
-                                    if was_in_game
-                                        || matches!(
-                                            gameflow_phase.as_str(),
-                                            "EndOfGame" | "PreEndOfGame" | "WaitingForStats"
-                                        )
-                                    {
-                                        post_game_latch_ticks = 10;
-                                        rt.phase = "post_game".to_string();
-                                    } else if post_game_latch_ticks > 0 {
-                                        post_game_latch_ticks -= 1;
-                                        rt.phase = "post_game".to_string();
-                                    } else {
-                                        if matches!(
-                                            gameflow_phase.as_str(),
-                                            "None"
-                                                | "Lobby"
-                                                | "EndOfGame"
-                                                | "PreEndOfGame"
-                                                | "WaitingForStats"
-                                        ) {
-                                            last_queue_is_ranked = None;
-                                        }
-                                        rt.phase = "idle".to_string();
-                                    }
-                                }
-                            }
+                        if let Some(cs) = champ_select {
+                            rt.champ_select = Some(cs);
+                        } else if tr.clear_champ_select {
+                            rt.champ_select = None;
                         }
                     }
+
                     let misses = shared.live_miss_streak.load(Ordering::SeqCst);
                     rt.can_install_update = updater::is_safe_to_install_update(
                         &rt.phase,
@@ -397,7 +352,7 @@ fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
                         rt.live_client_connected,
                         misses,
                     );
-                    Some((rt.clone(), action))
+                    Some((rt.clone(), tr.recording_action))
                 } else {
                     None
                 }
@@ -408,7 +363,7 @@ fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
             };
 
             match rec_action {
-                PollerRecAction::SyncOrStart(game_time) => {
+                PollerRecordingAction::SyncOrStart(game_time) => {
                     if let Some((rec_id, elapsed_sec)) =
                         pre_lcu_elapsed.or_else(|| shared.recorder.current_elapsed_sec())
                     {
@@ -426,20 +381,22 @@ fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
                         if shared.recorder.has_active_session() {
                             stop_and_finalize_active_recording_async(&shared).await;
                         }
-                        if !rec_attempted_for_match {
-                            if rec_settings.auto_record_ranked && last_queue_is_ranked.is_none() {
+                        if !sm.rec_attempted_for_match {
+                            if rec_settings.auto_record_ranked && sm.last_queue_is_ranked.is_none()
+                            {
                                 if let Some(ref creds) = lcu_creds {
                                     if let Some(queue_id) =
                                         lcu::fetch_gameflow_queue_id(&shared.loopback_client, creds)
                                             .await
                                     {
-                                        last_queue_is_ranked = Some(queue_id == 420);
+                                        sm.last_queue_is_ranked =
+                                            Some(queue_id == 420 || queue_id == 440);
                                     }
                                 }
                             }
-                            rec_attempted_for_match = true;
+                            sm.rec_attempted_for_match = true;
                             let skip_for_non_ranked = rec_settings.auto_record_ranked
-                                && last_queue_is_ranked != Some(true);
+                                && sm.last_queue_is_ranked != Some(true);
                             if !skip_for_non_ranked {
                                 let shared_rec = Arc::clone(&shared);
                                 let preset = rec_settings.preset.clone();
@@ -500,12 +457,12 @@ fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
                         }
                     }
                 }
-                PollerRecAction::Stop => {
+                PollerRecordingAction::Stop => {
                     if shared.recorder.has_active_session() {
                         stop_and_finalize_active_recording_async(&shared).await;
                     }
                 }
-                PollerRecAction::None => {}
+                PollerRecordingAction::None => {}
             }
 
             if let Some((_id, elapsed)) = shared.recorder.current_elapsed_sec() {
@@ -653,8 +610,13 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("betterjungler"));
+            let local_app_dir = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| app_dir.clone());
             let log_dir = app_dir.join("logs");
-            let recordings_dir = app_dir.join("recordings");
+            let recordings_dir = local_app_dir.join("recordings");
+            let legacy_recordings_dir = app_dir.join("recordings");
             let pack_dir = app_dir.join("packs");
             let _ = std::fs::create_dir_all(&recordings_dir);
             let _ = std::fs::create_dir_all(&pack_dir);
@@ -662,16 +624,26 @@ pub fn run() {
 
             let db_path = app_dir.join("betterjungler.db");
             let conn = storage::init_database(&db_path)?;
+            let read_conn = storage::init_read_connection(&db_path)?;
             let _ = storage::reconcile_interrupted_recordings(&conn);
             let loopback_client = lcu::build_loopback_client()?;
             let riot_web_client = riot_api::build_riot_web_client()?;
             let ai_client = ai_coach::build_ai_client()?;
             let overlay_ctrl = OverlayController::default();
             let initial_settings = storage::load_settings(&conn).unwrap_or_default();
+            let initial_pack = patch_pack::load_active_patch_pack_with_hwm(
+                &pack_dir,
+                storage::load_patch_pack_hwm(&conn)
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+            )
+            .ok();
             overlay_ctrl.apply_preferences(
                 None,
                 &initial_settings.hud_corner,
                 &initial_settings.overlay_hotkey,
+                Some(&initial_settings.bookmark_hotkey),
                 initial_settings.hud_opacity,
                 initial_settings.hud_scale,
                 &initial_settings.hud_monitor,
@@ -720,8 +692,10 @@ pub fn run() {
             }
 
             let initial_hotkey = initial_settings.overlay_hotkey.clone();
+            let initial_bookmark_hotkey = initial_settings.bookmark_hotkey.clone();
             let shared = Arc::new(SharedState {
                 db: Mutex::new(conn),
+                db_read: Mutex::new(read_conn),
                 runtime: Mutex::new(AppRuntimeState::default()),
                 overlay: overlay_ctrl.clone(),
                 loopback_client,
@@ -730,10 +704,11 @@ pub fn run() {
                 riot_limiter: Arc::new(RiotRateLimiter::with_default_pacing()),
                 install_path: Arc::new(RwLock::new(initial_settings.lol_install_path.clone())),
                 recordings_dir,
+                legacy_recordings_dir,
                 recorder: Arc::new(recorder::RecorderManager::default()),
                 recording_settings: Arc::new(RwLock::new(initial_settings.recording.clone())),
                 settings_cache: Arc::new(RwLock::new(initial_settings)),
-                active_pack_cache: Arc::new(RwLock::new(None)),
+                active_pack_cache: Arc::new(RwLock::new(initial_pack)),
                 hardware_probe_cache: Mutex::new(None),
                 clip_seq: AtomicU64::new(1),
                 live_miss_streak: Arc::new(AtomicU8::new(0)),
@@ -775,11 +750,23 @@ pub fn run() {
                 }
             });
 
+            let bookmark_shared = shared.clone();
+            let on_bookmark: Arc<dyn Fn(&AppHandle) + Send + Sync> = Arc::new(move |handle| {
+                crate::commands::recording::trigger_live_bookmark(
+                    handle,
+                    &bookmark_shared,
+                    None,
+                    None,
+                );
+            });
+
             if let Err(err) = overlay::setup_overlay_controls(
                 app.handle(),
                 overlay_ctrl,
                 &initial_hotkey,
+                &initial_bookmark_hotkey,
                 on_toggle_lock,
+                on_bookmark,
                 on_quit,
             ) {
                 tracing::warn!(
@@ -846,7 +833,14 @@ pub fn run() {
             set_replay_api_enabled,
             seek_riot_replay,
             get_ddragon_catalog,
-            save_ddragon_catalog
+            save_ddragon_catalog,
+            save_focus_checkin,
+            list_focus_checkins,
+            list_matchup_notes,
+            upsert_matchup_note,
+            delete_matchup_note,
+            save_live_bookmark,
+            save_riot_proxy_token
         ])
         .run(tauri::generate_context!())
         .expect("error while running BetterJungler");
@@ -856,6 +850,7 @@ pub fn run() {
 mod tests {
     use super::*;
     use crate::commands::riot::record_lp_if_changed;
+    use crate::poller_state::is_playable_live_match;
 
     fn sample_profile(tier: &str, rank: &str, lp: i32) -> SummonerProfileSummary {
         SummonerProfileSummary {

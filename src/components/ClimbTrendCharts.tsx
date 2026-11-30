@@ -1,4 +1,4 @@
-import { useId, useMemo } from 'react';
+import { useId, useMemo, useState } from 'react';
 import {
   ORDERED_DIVISIONS,
   aggregateDeathHeatmap,
@@ -30,8 +30,44 @@ export function ClimbTrendCharts({
   const lpGradId = `${uid}-lp`;
   const heatPreId = `${uid}-pre`;
   const heatStdId = `${uid}-std`;
+  const [deathPhaseFilter, setDeathPhaseFilter] = useState<'all' | 'early' | 'late'>('all');
   const lpSummary = useMemo(() => computeLpDeltaSummary(lpHistory), [lpHistory]);
-  const heatmap = useMemo(() => aggregateDeathHeatmap(matches), [matches]);
+  const rawHeatmap = useMemo(() => aggregateDeathHeatmap(matches), [matches]);
+  const heatmap = useMemo(() => {
+    if (deathPhaseFilter === 'all') return rawHeatmap;
+    const filteredPoints = rawHeatmap.points.filter((pt) =>
+      deathPhaseFilter === 'early' ? pt.timestampSec < 840 : pt.timestampSec >= 840
+    );
+    const counts = {
+      'Top River / Baron': 0,
+      'Bot River / Dragon': 0,
+      'Mid Lane': 0,
+      'Blue Quadrant': 0,
+      'Red Quadrant': 0,
+    };
+    let preObj = 0;
+    for (const pt of filteredPoints) {
+      counts[pt.zone] += 1;
+      if (pt.isPreObjective) preObj += 1;
+    }
+    let topZone: typeof rawHeatmap.topDangerZone = null;
+    let maxZone = 0;
+    for (const [z, c] of Object.entries(counts) as Array<
+      [keyof typeof counts, number]
+    >) {
+      if (c > maxZone) {
+        maxZone = c;
+        topZone = z;
+      }
+    }
+    return {
+      points: filteredPoints,
+      totalDeaths: filteredPoints.length,
+      preObjectiveDeaths: preObj,
+      topDangerZone: topZone,
+      zoneCounts: counts,
+    };
+  }, [deathPhaseFilter, rawHeatmap]);
 
   const latestAbsLp = useMemo(() => {
     if (lpHistory.length > 0) {
@@ -177,29 +213,43 @@ export function ClimbTrendCharts({
             <svg
               viewBox={`0 0 ${width} ${height}`}
               role="img"
-              aria-label="LP Progression Chart"
+              aria-label={`LP Progression Chart across ${lpHistory.length} games`}
               className="block h-auto w-full"
             >
               <defs>
                 <linearGradient id={lpGradId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.26" />
-                  <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
+                  <stop offset="0%" stopColor="var(--bj-ally)" stopOpacity="0.26" />
+                  <stop offset="100%" stopColor="var(--bj-ally)" stopOpacity="0.02" />
                 </linearGradient>
               </defs>
 
-              {/* Horizontal Division Threshold Lines */}
-              {visibleDivisions.map((div) => {
+              {/* Alternating Division Background Bands + Threshold Lines */}
+              {visibleDivisions.map((div, dIdx) => {
                 const y = yForLp(div.baseLp);
+                const nextY = yForLp(div.baseLp + 100);
+                const bandTop = Math.max(padY, Math.min(y, nextY));
+                const bandBottom = Math.min(height - padY, Math.max(y, nextY));
+                const bandHeight = Math.max(0, bandBottom - bandTop);
                 const isTargetLine = targetProgress?.targetAbsLp === div.baseLp;
                 return (
                   <g key={div.baseLp}>
+                    {dIdx % 2 === 0 && bandHeight > 0 && (
+                      <rect
+                        x={padLeft}
+                        y={bandTop}
+                        width={width - padLeft - padRight}
+                        height={bandHeight}
+                        fill="var(--md-sys-color-on-surface)"
+                        fillOpacity="0.03"
+                      />
+                    )}
                     <line
                       x1={padLeft}
                       y1={y}
                       x2={width - padRight}
                       y2={y}
-                      stroke={isTargetLine ? '#34d399' : '#94a3b8'}
-                      strokeOpacity={isTargetLine ? 0.72 : 0.22}
+                      stroke={isTargetLine ? 'var(--bj-positive)' : 'var(--md-sys-color-outline)'}
+                      strokeOpacity={isTargetLine ? 0.78 : 0.28}
                       strokeWidth={isTargetLine ? 1.6 : 1}
                       strokeDasharray={isTargetLine ? '6 3' : '3 4'}
                     />
@@ -209,7 +259,7 @@ export function ClimbTrendCharts({
                       textAnchor="end"
                       fontSize="10.5"
                       fontWeight={isTargetLine ? '700' : '500'}
-                      fill={isTargetLine ? '#8fd8a0' : '#94a3b8'}
+                      fill={isTargetLine ? 'var(--bj-positive)' : 'var(--md-sys-color-on-surface-variant)'}
                     >
                       {div.shortLabel}
                     </text>
@@ -222,46 +272,93 @@ export function ClimbTrendCharts({
                 <polyline
                   points={lpPolyline}
                   fill="none"
-                  stroke="#e2e8f0"
+                  stroke="var(--md-sys-color-on-surface)"
                   strokeWidth="2.4"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
               )}
-              {lpCoords.map((c, idx) => (
-                <circle
-                  key={`${c.pt.timestamp}-${idx}`}
-                  cx={c.x}
-                  cy={c.y}
-                  r="4.5"
-                  stroke="#0c0e13"
-                  strokeWidth="1.2"
-                  fill={
-                    c.pt.win === true
-                      ? '#34d399'
-                      : c.pt.win === false
-                        ? '#fb7185'
-                        : '#94a3b8'
-                  }
-                >
-                  <title>{`${c.pt.tier} ${c.pt.rank} · ${c.pt.leaguePoints} LP`}</title>
-                </circle>
-              ))}
+              {lpCoords.map((c, idx) => {
+                const title = `${c.pt.tier} ${c.pt.rank} · ${c.pt.leaguePoints} LP`;
+                if (c.pt.win === true) {
+                  return (
+                    <polygon
+                      key={`${c.pt.timestamp}-${idx}`}
+                      points={`${c.x},${c.y - 5.5} ${c.x + 5},${c.y + 4.5} ${c.x - 5},${c.y + 4.5}`}
+                      fill="var(--bj-ally)"
+                      stroke="var(--md-sys-color-surface-container-lowest)"
+                      strokeWidth="1.2"
+                    >
+                      <title>{title} (Win)</title>
+                    </polygon>
+                  );
+                }
+                if (c.pt.win === false) {
+                  return (
+                    <polygon
+                      key={`${c.pt.timestamp}-${idx}`}
+                      points={`${c.x},${c.y + 5.5} ${c.x + 5},${c.y - 4.5} ${c.x - 5},${c.y - 4.5}`}
+                      fill="var(--bj-enemy)"
+                      stroke="var(--md-sys-color-surface-container-lowest)"
+                      strokeWidth="1.2"
+                    >
+                      <title>{title} (Loss)</title>
+                    </polygon>
+                  );
+                }
+                return (
+                  <circle
+                    key={`${c.pt.timestamp}-${idx}`}
+                    cx={c.x}
+                    cy={c.y}
+                    r="4.2"
+                    stroke="var(--md-sys-color-surface-container-lowest)"
+                    strokeWidth="1.2"
+                    fill="var(--md-sys-color-outline)"
+                  >
+                    <title>{title}</title>
+                  </circle>
+                );
+              })}
             </svg>
           )}
         </div>
 
+        {lpHistory.length > 0 && (
+          <table className="sr-only">
+            <caption>Recent ranked LP snapshots</caption>
+            <thead>
+              <tr>
+                <th>Game</th>
+                <th>Rank</th>
+                <th>LP</th>
+                <th>Outcome</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lpHistory.map((pt, idx) => (
+                <tr key={`${pt.timestamp}-${idx}`}>
+                  <td>{idx + 1}</td>
+                  <td>{pt.tier} {pt.rank}</td>
+                  <td>{pt.leaguePoints}</td>
+                  <td>{pt.win === true ? 'Win' : pt.win === false ? 'Loss' : 'Baseline'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
         <div className="mt-auto flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-3 border-t-2 border-dashed border-[#34d399]" />
+            <span className="h-0.5 w-3 border-t-2 border-dashed border-[var(--bj-positive)]" />
             Target division boundary
           </span>
           <span className="inline-flex items-center gap-3">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[#34d399]" /> Win
+            <span className="inline-flex items-center gap-1">
+              <span aria-hidden="true" className="text-[var(--bj-ally)]">▲</span> Win
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[#fb7185]" /> Loss
+            <span className="inline-flex items-center gap-1">
+              <span aria-hidden="true" className="text-[var(--bj-enemy)]">▼</span> Loss
             </span>
           </span>
         </div>
@@ -285,6 +382,34 @@ export function ClimbTrendCharts({
               {heatmap.preObjectiveDeaths} Pre-Obj
             </M3Chip>
           </div>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Filter death heatmap by match phase"
+          className="inline-flex w-fit items-center rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] p-0.5 text-[11px]"
+        >
+          {(
+            [
+              ['all', 'All'],
+              ['early', 'Early <14m'],
+              ['late', 'Late 14m+'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={deathPhaseFilter === id}
+              onClick={() => setDeathPhaseFilter(id)}
+              className={`m3-focus-ring rounded-full px-2.5 py-0.5 font-medium transition ${
+                deathPhaseFilter === id
+                  ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+                  : 'text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         <div className="mx-auto aspect-square w-full max-w-[232px] overflow-hidden rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[#080b11] p-1">
@@ -319,7 +444,7 @@ export function ClimbTrendCharts({
                   cx={pt.x}
                   cy={pt.y}
                   r="12"
-                  fill={pt.isPreObjective ? '#ef4444' : '#fb7185'}
+                  fill={pt.isPreObjective ? 'var(--bj-danger)' : 'var(--bj-enemy)'}
                   stroke="#06090f"
                   strokeWidth="4"
                 />
@@ -337,45 +462,64 @@ export function ClimbTrendCharts({
           </span>
           <span className="inline-flex items-center gap-3">
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[#ef4444]" /> Pre-Obj
+              <span className="h-2 w-2 rounded-full bg-[var(--bj-danger)]" /> Pre-Obj
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[#fb7185]" /> Other
+              <span className="h-2 w-2 rounded-full bg-[var(--bj-enemy)]" /> Other
             </span>
           </span>
         </div>
 
         {/* Death Counts Breakdown Below Map */}
         {zoneEntries.length > 0 ? (
-          <div className="grid grid-cols-2 gap-1.5" aria-label="Deaths by map zone">
-            {zoneEntries.map(([zone, count]) => {
-              const barPct = Math.max(12, Math.round((count / maxZoneCount) * 100));
-              return (
-                <div
-                  key={zone}
-                  className="rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-lowest)] px-2.5 py-2"
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="truncate text-[var(--md-sys-color-on-surface-variant)]">
-                      {zone}
-                    </span>
-                    <span className="num shrink-0 font-bold text-[var(--md-sys-color-error)]">
-                      {count}
-                    </span>
+          <>
+            <div className="grid grid-cols-2 gap-1.5" aria-label="Deaths by map zone">
+              {zoneEntries.map(([zone, count]) => {
+                const barPct = Math.max(12, Math.round((count / maxZoneCount) * 100));
+                return (
+                  <div
+                    key={zone}
+                    className="rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-lowest)] px-2.5 py-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="truncate text-[var(--md-sys-color-on-surface-variant)]">
+                        {zone}
+                      </span>
+                      <span className="num shrink-0 font-bold text-[var(--md-sys-color-error)]">
+                        {count}
+                      </span>
+                    </div>
+                    <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-high)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--bj-enemy)]"
+                        style={{ width: `${barPct}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-high)]">
-                    <div
-                      className="h-full rounded-full bg-[#fb7185]"
-                      style={{ width: `${barPct}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+            <table className="sr-only">
+              <caption>Death counts by map zone</caption>
+              <thead>
+                <tr>
+                  <th>Zone</th>
+                  <th>Deaths</th>
+                </tr>
+              </thead>
+              <tbody>
+                {zoneEntries.map(([zone, count]) => (
+                  <tr key={zone}>
+                    <td>{zone}</td>
+                    <td>{count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
         ) : (
           <p className="m3-body-s m3-muted text-center">
-            No deaths recorded in your recent games.
+            No deaths recorded in this phase filter.
           </p>
         )}
       </M3Card>

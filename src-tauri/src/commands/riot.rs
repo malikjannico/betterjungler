@@ -9,7 +9,10 @@ use crate::commands::run_blocking;
 use crate::error::{AppError, AppResult};
 use crate::lcu::{self, RunePageSpec};
 use crate::riot_api::{self, SummonerProfileSummary};
-use crate::storage::{self, tier_rank_to_absolute_lp, ClimbGoalRecord, LpHistoryRecord};
+use crate::storage::{
+    self, tier_rank_to_absolute_lp, ClimbGoalRecord, FocusCheckinRecord, LpHistoryRecord,
+    MatchupNoteRecord,
+};
 use crate::{high_elo_sampler, patch_pack, AppRuntimeState, SharedState};
 
 #[derive(Serialize)]
@@ -23,7 +26,11 @@ pub(crate) fn resolve_riot_auth(state: &SharedState) -> AppResult<riot_api::Riot
     let trimmed_proxy = proxy_url.trim();
     if !trimmed_proxy.is_empty() {
         let clean = riot_api::validate_proxy_url(trimmed_proxy)?;
-        return Ok(riot_api::RiotAuth::ProxyUrl(clean));
+        let bearer_token = storage::load_riot_proxy_token();
+        return Ok(riot_api::RiotAuth::Proxy {
+            base_url: clean,
+            bearer_token,
+        });
     }
     let api_key = storage::load_riot_api_key()?;
     Ok(riot_api::RiotAuth::ApiKey(api_key))
@@ -365,15 +372,21 @@ pub async fn sync_recent_matches(
         let mid_save = match_id.clone();
         let p_save = effective_puuid.clone();
         let detail_save = detail.clone();
+        let active_timings = state
+            .active_pack_cache
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|p| p.payload.objective_timings.clone()));
         run_blocking(&shared, move |s| {
             let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
-            storage::cache_match_record(
+            storage::cache_match_record_with_timings(
                 &conn,
                 &mid_save,
                 &p_save,
                 &played_at,
                 &summary_stub,
                 &detail_save,
+                active_timings.as_ref(),
             )?;
             let _ = storage::bind_unlinked_recording_to_match(&conn, &mid_save, &played_at);
             Ok(())
@@ -393,7 +406,10 @@ pub async fn get_cached_matches(
 ) -> AppResult<Vec<Value>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
         let (_summaries, details) = storage::list_cached_matches(&conn, puuid.as_deref(), 30)?;
         if details.is_empty() {
             if let Some(ref p) = puuid {
@@ -414,7 +430,10 @@ pub async fn get_climb_goals(
 ) -> AppResult<Vec<ClimbGoalRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
         storage::list_climb_goals(&conn)
     })
     .await
@@ -538,7 +557,10 @@ pub async fn get_cached_meta_snapshot(
 ) -> AppResult<Option<Value>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
         storage::load_meta_snapshot_for(&conn, patch.as_deref(), region.as_deref())
     })
     .await
@@ -548,7 +570,10 @@ pub async fn get_cached_meta_snapshot(
 pub async fn get_lp_history(state: State<'_, Arc<SharedState>>) -> AppResult<Vec<LpHistoryRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
         storage::list_lp_history(&conn, 20)
     })
     .await
@@ -562,13 +587,89 @@ pub async fn get_personal_learning_snapshot(
 ) -> AppResult<storage::PersonalLearningSummary> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
         let effective_puuid = puuid
             .as_deref()
             .map(str::trim)
             .filter(|p| !p.is_empty() && !riot_api::is_unencrypted_lcu_uuid(p));
         let effective_role = role.as_deref().unwrap_or("JUNGLE");
         storage::load_personal_learning_summary_for_role(&conn, effective_puuid, effective_role)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_focus_checkin(
+    state: State<'_, Arc<SharedState>>,
+    checkin: FocusCheckinRecord,
+) -> AppResult<()> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::save_focus_checkin(&conn, &checkin)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_focus_checkins(
+    state: State<'_, Arc<SharedState>>,
+    role: Option<String>,
+    limit: Option<usize>,
+) -> AppResult<Vec<FocusCheckinRecord>> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::list_focus_checkins(&conn, role.as_deref(), limit.unwrap_or(20))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_matchup_notes(
+    state: State<'_, Arc<SharedState>>,
+    role: Option<String>,
+    my_champion: Option<String>,
+) -> AppResult<Vec<MatchupNoteRecord>> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::list_matchup_notes(&conn, role.as_deref(), my_champion.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn upsert_matchup_note(
+    state: State<'_, Arc<SharedState>>,
+    role: String,
+    my_champion: String,
+    enemy_champion: String,
+    note: String,
+) -> AppResult<MatchupNoteRecord> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::upsert_matchup_note(&conn, &role, &my_champion, &enemy_champion, &note)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_matchup_note(state: State<'_, Arc<SharedState>>, id: String) -> AppResult<()> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::delete_matchup_note(&conn, &id)
     })
     .await
 }

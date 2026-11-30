@@ -203,8 +203,10 @@ export interface MatchV5FramePoint {
   enemyJunglerPosition?: MatchV5TimelinePosition | null;
   laneOpponentPosition?: MatchV5TimelinePosition | null;
   totalGold: number;
+  currentGold?: number;
   xp: number;
   cs: number;
+  jungleMinionsKilled?: number;
   enemyJunglerGold: number;
   enemyJunglerXp: number;
   enemyJunglerCs: number;

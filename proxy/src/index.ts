@@ -1,13 +1,32 @@
 export interface WorkerRateLimiter {
-  limit: (options: { key: string }) => Promise<{ success: boolean }>;
+  limit(opts: { key: string }): Promise<{ success: boolean }>;
+}
+
+export interface DurableObjectStubLike {
+  fetch(input: string | Request, init?: RequestInit): Promise<Response>;
+}
+
+export interface DurableObjectNamespaceLike {
+  idFromName(name: string): unknown;
+  get(id: unknown): DurableObjectStubLike;
+}
+
+export interface DurableObjectStateLike {
+  id?: unknown;
 }
 
 export interface Env {
   RIOT_API_KEY: string;
   ALLOWED_CLIENT?: string;
   PROXY_HMAC_SECRET?: string;
+  PROXY_TOKEN_SECRET?: string;
+  REVOKED_TOKENS?: string;
   ALLOW_LEGACY_CLIENT_HEADER?: string;
+  ALLOW_UNKNOWN_CLIENT_IP?: string;
+  RIOT_QUOTA_PER_SEC?: string;
+  RIOT_QUOTA_PER_2MIN?: string;
   RIOT_RATE_LIMITER?: WorkerRateLimiter;
+  GLOBAL_RIOT_QUOTA?: DurableObjectNamespaceLike;
 }
 
 export interface RateLimitEntry {
@@ -19,10 +38,12 @@ export interface ProxyHandlerOptions {
   fetchFn?: typeof fetch;
   nowFn?: () => number;
   rateMap?: Map<string, RateLimitEntry>;
+  nonceMap?: Map<string, number>;
   maxRequestsPerWindow?: number;
   windowMs?: number;
   maxRateMapEntries?: number;
   cacheStorage?: Cache | null;
+  allowMissingClientIp?: boolean;
 }
 
 export const ALLOWED_ROUTING_HOSTS = new Set<string>([
@@ -75,7 +96,12 @@ const DEFAULT_WINDOW_MS = 60_000;
 const DEFAULT_MAX_REQUESTS = 60;
 const DEFAULT_MAX_MAP_ENTRIES = 10_000;
 const HMAC_MAX_SKEW_SECS = 300;
+const DEFAULT_RIOT_QUOTA_PER_SEC = 18;
+const DEFAULT_RIOT_QUOTA_PER_2MIN = 90;
+const TOKEN_PREFIX = 'bj1';
+
 const sharedRateMap = new Map<string, RateLimitEntry>();
+const sharedNonceMap = new Map<string, number>();
 
 function jsonError(status: number, message: string, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify({ error: message }), {
@@ -162,6 +188,29 @@ function evictRateMapIfNeeded(
   }
 }
 
+function recordAndCheckNonce(
+  nonceMap: Map<string, number>,
+  nonceKey: string,
+  nowMs: number,
+  ttlMs: number
+): boolean {
+  for (const [k, exp] of nonceMap) {
+    if (exp <= nowMs) {
+      nonceMap.delete(k);
+    }
+  }
+  const existingExp = nonceMap.get(nonceKey);
+  if (existingExp !== undefined && existingExp > nowMs) {
+    return false;
+  }
+  if (nonceMap.size >= DEFAULT_MAX_MAP_ENTRIES) {
+    const oldest = nonceMap.keys().next().value;
+    if (oldest !== undefined) nonceMap.delete(oldest);
+  }
+  nonceMap.set(nonceKey, nowMs + ttlMs);
+  return true;
+}
+
 function timingSafeHexEqual(a: string, b: string): boolean {
   const normA = a.trim().toLowerCase();
   const normB = b.trim().toLowerCase();
@@ -173,12 +222,7 @@ function timingSafeHexEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export async function signProxyRequest(
-  secret: string,
-  timestampSec: number,
-  method: string,
-  pathname: string
-): Promise<string> {
+async function hmacSha256Hex(secret: string, payload: string): Promise<string> {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     'raw',
@@ -187,49 +231,254 @@ export async function signProxyRequest(
     false,
     ['sign']
   );
-  const sigBuf = await crypto.subtle.sign(
-    'HMAC',
-    key,
-    enc.encode(`${timestampSec}:${method.toUpperCase()}:${pathname}`)
-  );
+  const sigBuf = await crypto.subtle.sign('HMAC', key, enc.encode(payload));
   return Array.from(new Uint8Array(sigBuf))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 }
 
+/**
+ * Compute HMAC-SHA256 request signature for Worker authentication.
+ * Signs timestamp, replay nonce, uppercase HTTP method, and canonical path+query.
+ */
+export async function signProxyRequest(
+  secret: string,
+  timestampSec: number,
+  method: string,
+  pathWithQuery: string,
+  nonce = ''
+): Promise<string> {
+  const payload = nonce
+    ? `${timestampSec}:${nonce}:${method.toUpperCase()}:${pathWithQuery}`
+    : `${timestampSec}:${method.toUpperCase()}:${pathWithQuery}`;
+  return hmacSha256Hex(secret, payload);
+}
+
+/**
+ * Issue a revocable per-install Bearer token backed by `PROXY_TOKEN_SECRET`.
+ * Format: `bj1.<installId>.<issuedAtSec>.<expiresAtSec>.<hmacHex>`.
+ */
+export async function issueInstallToken(
+  secret: string,
+  installId: string,
+  issuedAtSec: number,
+  expiresAtSec = 0
+): Promise<string> {
+  const cleanId = installId.trim();
+  if (!/^[a-z0-9_-]{4,64}$/i.test(cleanId)) {
+    throw new Error('installId must be 4-64 alphanumeric, hyphen, or underscore characters');
+  }
+  const sig = await hmacSha256Hex(
+    secret,
+    `${TOKEN_PREFIX}:${cleanId}:${issuedAtSec}:${expiresAtSec}`
+  );
+  return `${TOKEN_PREFIX}.${cleanId}.${issuedAtSec}.${expiresAtSec}.${sig}`;
+}
+
+function parseRevokedSet(raw?: string): Set<string> {
+  const set = new Set<string>();
+  if (!raw) return set;
+  for (const part of raw.split(/[\s,]+/)) {
+    const trimmed = part.trim();
+    if (trimmed) set.add(trimmed);
+  }
+  return set;
+}
+
+async function verifyInstallBearerToken(
+  token: string,
+  secret: string,
+  revokedSet: Set<string>,
+  nowSec: number
+): Promise<{ ok: true; installId: string } | { ok: false; reason: string }> {
+  const parts = token.trim().split('.');
+  if (parts.length !== 5 || parts[0] !== TOKEN_PREFIX) {
+    return { ok: false, reason: 'malformed install Bearer token' };
+  }
+  const [, installId, iatRaw, expRaw, sigHex] = parts;
+  if (!installId || !/^[a-z0-9_-]{4,64}$/i.test(installId)) {
+    return { ok: false, reason: 'invalid install id in Bearer token' };
+  }
+  if (revokedSet.has(installId) || revokedSet.has(token.trim())) {
+    return { ok: false, reason: 'install token has been revoked' };
+  }
+  const iatSec = Number(iatRaw);
+  const expSec = Number(expRaw);
+  if (!Number.isInteger(iatSec) || iatSec < 0 || !Number.isInteger(expSec) || expSec < 0) {
+    return { ok: false, reason: 'invalid timestamps in Bearer token' };
+  }
+  if (expSec > 0 && nowSec > expSec) {
+    return { ok: false, reason: 'install token has expired' };
+  }
+  if (!sigHex || sigHex.length !== 64) {
+    return { ok: false, reason: 'invalid Bearer token signature length' };
+  }
+  const expectedSig = await hmacSha256Hex(
+    secret,
+    `${TOKEN_PREFIX}:${installId}:${iatSec}:${expSec}`
+  );
+  if (!timingSafeHexEqual(sigHex, expectedSig)) {
+    return { ok: false, reason: 'invalid Bearer token signature' };
+  }
+  return { ok: true, installId };
+}
+
+interface AuthResult {
+  error: Response | null;
+  principalId: string | null;
+  nonceKey: string | null;
+}
+
 async function authorizeRequest(
   request: Request,
   env: Env,
-  pathname: string,
-  nowMs: number
-): Promise<Response | null> {
-  const secret = env.PROXY_HMAC_SECRET?.trim();
-  if (secret) {
+  pathWithQuery: string,
+  nowMs: number,
+  nonceMap: Map<string, number>
+): Promise<AuthResult> {
+  const nowSec = Math.floor(nowMs / 1000);
+  const tokenSecret = env.PROXY_TOKEN_SECRET?.trim();
+  const hmacSecret = env.PROXY_HMAC_SECRET?.trim();
+  const authHeader = request.headers.get('Authorization')?.trim() ?? '';
+  const hasBearer = authHeader.toLowerCase().startsWith('bearer ');
+
+  if (tokenSecret && hasBearer) {
+    const token = authHeader.slice(7).trim();
+    const revoked = parseRevokedSet(env.REVOKED_TOKENS);
+    const verdict = await verifyInstallBearerToken(token, tokenSecret, revoked, nowSec);
+    if (verdict.ok) {
+      return { error: null, principalId: `install:${verdict.installId}`, nonceKey: null };
+    }
+    return {
+      error: jsonError(403, `Forbidden: ${verdict.reason}`),
+      principalId: null,
+      nonceKey: null,
+    };
+  }
+
+  if (hmacSecret) {
     const tsRaw = request.headers.get('X-App-Timestamp')?.trim() ?? '';
     const sigRaw = request.headers.get('X-App-Signature')?.trim() ?? '';
+    const nonce = request.headers.get('X-App-Nonce')?.trim() ?? '';
     const tsSec = Number(tsRaw);
-    const nowSec = Math.floor(nowMs / 1000);
     if (
+      nonce.length >= 8 &&
+      nonce.length <= 128 &&
       Number.isFinite(tsSec) &&
       Number.isInteger(tsSec) &&
       Math.abs(nowSec - tsSec) <= HMAC_MAX_SKEW_SECS &&
       sigRaw.length === 64
     ) {
-      const expected = await signProxyRequest(secret, tsSec, request.method, pathname);
+      const expected = await signProxyRequest(
+        hmacSecret,
+        tsSec,
+        request.method,
+        pathWithQuery,
+        nonce
+      );
       if (timingSafeHexEqual(sigRaw, expected)) {
-        return null;
+        const nonceKey = `${tsSec}:${nonce}`;
+        if (!recordAndCheckNonce(nonceMap, nonceKey, nowMs, HMAC_MAX_SKEW_SECS * 1000)) {
+          return {
+            error: jsonError(403, 'Forbidden: replayed request nonce'),
+            principalId: null,
+            nonceKey: null,
+          };
+        }
+        return { error: null, principalId: null, nonceKey };
       }
     }
     if (env.ALLOW_LEGACY_CLIENT_HEADER !== 'true') {
-      return jsonError(403, 'Forbidden: invalid or expired X-App-Signature');
+      return {
+        error: jsonError(403, 'Forbidden: invalid, missing, or expired X-App-Signature / Bearer token'),
+        principalId: null,
+        nonceKey: null,
+      };
     }
+  } else if (tokenSecret && env.ALLOW_LEGACY_CLIENT_HEADER !== 'true') {
+    return {
+      error: jsonError(403, 'Forbidden: Authorization Bearer install token is required'),
+      principalId: null,
+      nonceKey: null,
+    };
   }
 
   const expectedClient = env.ALLOWED_CLIENT ?? 'betterjungler';
   if (request.headers.get('X-App-Client') !== expectedClient) {
-    return jsonError(403, 'Forbidden: invalid or missing X-App-Client header');
+    return {
+      error: jsonError(403, 'Forbidden: invalid or missing X-App-Client header'),
+      principalId: null,
+      nonceKey: null,
+    };
   }
-  return null;
+  return { error: null, principalId: null, nonceKey: null };
+}
+
+/**
+ * Global Durable Object coordinating edge-wide Riot API quota across all POPs
+ * plus global replay protection for HMAC request nonces.
+ */
+export class GlobalRiotQuotaLimiter {
+  private readonly secTimestamps: number[] = [];
+  private readonly twoMinTimestamps: number[] = [];
+  private readonly seenNonces = new Map<string, number>();
+
+  constructor(_state: DurableObjectStateLike, private readonly env: Env) {}
+
+  async fetch(request: Request): Promise<Response> {
+    if (request.method !== 'POST') {
+      return jsonError(405, 'Method Not Allowed');
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      nowMs?: number;
+      nonceKey?: string | null;
+      perSecLimit?: number;
+      perTwoMinLimit?: number;
+    };
+    const nowMs = typeof body.nowMs === 'number' && Number.isFinite(body.nowMs) ? body.nowMs : Date.now();
+
+    const perSecLimit = Math.max(
+      1,
+      body.perSecLimit ?? (Number(this.env.RIOT_QUOTA_PER_SEC) || DEFAULT_RIOT_QUOTA_PER_SEC)
+    );
+    const perTwoMinLimit = Math.max(
+      1,
+      body.perTwoMinLimit ?? (Number(this.env.RIOT_QUOTA_PER_2MIN) || DEFAULT_RIOT_QUOTA_PER_2MIN)
+    );
+
+    if (body.nonceKey) {
+      if (!recordAndCheckNonce(this.seenNonces, body.nonceKey, nowMs, HMAC_MAX_SKEW_SECS * 1000)) {
+        return jsonError(403, 'Forbidden: replayed request nonce');
+      }
+    }
+
+    const secCutoff = nowMs - 1_000;
+    while (this.secTimestamps.length > 0 && this.secTimestamps[0]! <= secCutoff) {
+      this.secTimestamps.shift();
+    }
+    const twoMinCutoff = nowMs - 120_000;
+    while (this.twoMinTimestamps.length > 0 && this.twoMinTimestamps[0]! <= twoMinCutoff) {
+      this.twoMinTimestamps.shift();
+    }
+
+    if (this.secTimestamps.length >= perSecLimit) {
+      return jsonError(429, 'Global Riot 1s quota reached', { 'Retry-After': '1' });
+    }
+    if (this.twoMinTimestamps.length >= perTwoMinLimit) {
+      const oldest = this.twoMinTimestamps[0] ?? nowMs;
+      const retryAfter = Math.max(1, Math.ceil((oldest + 120_000 - nowMs) / 1000));
+      return jsonError(429, 'Global Riot 2m quota reached', {
+        'Retry-After': String(retryAfter),
+      });
+    }
+
+    this.secTimestamps.push(nowMs);
+    this.twoMinTimestamps.push(nowMs);
+    return new Response(JSON.stringify({ allowed: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    });
+  }
 }
 
 function isImmutableMatchV5Path(riotPath: string): boolean {
@@ -259,12 +508,6 @@ export async function handleRiotProxyRequest(
   }
 
   const reqUrl = new URL(request.url);
-  const now = (options.nowFn ?? Date.now)();
-  const authErr = await authorizeRequest(request, env, reqUrl.pathname, now);
-  if (authErr) {
-    return authErr;
-  }
-
   if (hasUnsafePathSequence(request.url) || hasUnsafePathSequence(reqUrl.pathname)) {
     return jsonError(403, 'Forbidden: unsafe path sequence');
   }
@@ -297,11 +540,23 @@ export async function handleRiotProxyRequest(
     return jsonError(403, `Forbidden: ${queryCheck.reason}`);
   }
 
+  const now = (options.nowFn ?? Date.now)();
+  const canonicalPathWithQuery = `${reqUrl.pathname}${queryCheck.sanitizedSearch}`;
+  const nonceMap = options.nonceMap ?? sharedNonceMap;
+  const auth = await authorizeRequest(request, env, canonicalPathWithQuery, now, nonceMap);
+  if (auth.error) {
+    return auth.error;
+  }
+
   // Trust ONLY Cloudflare's edge-populated CF-Connecting-IP header (never spoofable X-Forwarded-For)
-  const clientIp = request.headers.get('CF-Connecting-IP')?.trim() || 'unknown';
+  const cfIp = request.headers.get('CF-Connecting-IP')?.trim();
+  if (!cfIp && !options.allowMissingClientIp && env.ALLOW_UNKNOWN_CLIENT_IP !== 'true') {
+    return jsonError(403, 'Forbidden: missing Cloudflare CF-Connecting-IP header');
+  }
+  const rateLimitKey = auth.principalId ?? (cfIp || 'unknown');
 
   if (env.RIOT_RATE_LIMITER) {
-    const verdict = await env.RIOT_RATE_LIMITER.limit({ key: clientIp });
+    const verdict = await env.RIOT_RATE_LIMITER.limit({ key: rateLimitKey });
     if (!verdict.success) {
       return jsonError(429, 'Too Many Requests', { 'Retry-After': '60' });
     }
@@ -311,12 +566,12 @@ export async function handleRiotProxyRequest(
     const maxMapEntries = options.maxRateMapEntries ?? DEFAULT_MAX_MAP_ENTRIES;
     const rateMap = options.rateMap ?? sharedRateMap;
 
-    const existing = rateMap.get(clientIp);
+    const existing = rateMap.get(rateLimitKey);
     if (!existing || existing.resetAt <= now) {
       if (!existing) {
         evictRateMapIfNeeded(rateMap, now, maxMapEntries);
       }
-      rateMap.set(clientIp, { count: 1, resetAt: now + windowMs });
+      rateMap.set(rateLimitKey, { count: 1, resetAt: now + windowMs });
     } else {
       existing.count += 1;
       if (existing.count > maxRequests) {
@@ -346,6 +601,22 @@ export async function handleRiotProxyRequest(
     }
   }
 
+  if (env.GLOBAL_RIOT_QUOTA) {
+    const doId = env.GLOBAL_RIOT_QUOTA.idFromName('global-riot-quota');
+    const stub = env.GLOBAL_RIOT_QUOTA.get(doId);
+    const quotaResp = await stub.fetch('https://global-quota.internal/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        nowMs: now,
+        nonceKey: auth.nonceKey,
+      }),
+    });
+    if (!quotaResp.ok) {
+      return quotaResp;
+    }
+  }
+
   const fetchFn = options.fetchFn ?? fetch;
   const upstreamResp = await fetchFn(upstreamUrl, {
     method: 'GET',
@@ -357,7 +628,10 @@ export async function handleRiotProxyRequest(
 
   const headers = new Headers();
   headers.set('Content-Type', upstreamResp.headers.get('Content-Type') ?? 'application/json');
-  headers.set('Cache-Control', cacheableImmutable && upstreamResp.status === 200 ? 'public, max-age=86400, immutable' : 'no-store');
+  headers.set(
+    'Cache-Control',
+    cacheableImmutable && upstreamResp.status === 200 ? 'public, max-age=86400, immutable' : 'no-store'
+  );
   for (const name of FORWARDED_RATE_HEADERS) {
     const val = upstreamResp.headers.get(name);
     if (val) headers.set(name, val);

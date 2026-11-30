@@ -1,4 +1,4 @@
-# System Architecture — BetterJungler (`v2.2.0`)
+# System Architecture — BetterJungler (`v2.5.0`)
 
 ## 1. High-Level Two-Window Architecture
 
@@ -17,21 +17,21 @@ flowchart LR
     end
 
     subgraph Tauri["Tauri v2 Rust Backend (src-tauri/src/)"]
-        State["Game State Machine (Idle -> ChampSelect -> Loading -> InGame -> PostGame)"]
-        LCUMod["lcu.rs + live_client.rs (Loopback TLS Pinned + Solo/Duo Anonymizer)"]
+        State["poller_state.rs (PollerStateMachine: Idle -> ChampSelect -> Loading -> InGame -> PostGame)"]
+        LCUMod["lcu.rs + live_client.rs (Loopback TLS Pinned + Solo/Duo & Flex Anonymizer)"]
         RiotMod["riot_api.rs + rate_limiter.rs + high_elo_sampler.rs"]
-        PackMod["patch_pack.rs (Strict Ed25519 Verify + Anti-Rollback)"]
-        Store["storage.rs (SQLite v6 + Windows Credential Manager)"]
+        PackMod["patch_pack.rs (Strict Ed25519 Verify + Anti-Rollback + Version Gate)"]
+        Store["storage.rs (SQLite v9 Writer + Read Pool + Windows Credential Manager)"]
         Media["recorder.rs (GPU H.264 MFT) + replay_api.rs (.rofl Seek)"]
-        AiMod["ai_coach.rs (BYOK LLM + Numeric Fact Validator)"]
-        Overlay["overlay.rs + updater.rs (HUD Drag/Lock, Hotkey, Tray, Signed NSIS)"]
+        AiMod["ai_coach.rs (BYOK LLM + Bounded Stream + Numeric Fact Validator)"]
+        Overlay["overlay.rs + updater.rs (Dynamic Hotkeys, Bookmark Clips, Tray, Signed NSIS)"]
     end
 
     subgraph Frontend["React 19 + TypeScript Two-Window Frontend"]
-        MainWin["Main Window (index.html · M3 Expressive · Roboto Flex)"]
-        HudWin["HUD Window (hud.html · Isolated Dark Glass · Inter Only)"]
-        RoleRouter["sessionContext.ts + roles/types.ts (Jungle | ADC | Off-Role)"]
-        Engines["Parallel Engines: Jungle (champSelect/winCon/live/postGame/personalLearning) & ADC (src/domain/adc/*)"]
+        MainWin["Main Window (index.html · M3 Expressive · Command Palette · Roboto Flex)"]
+        HudWin["HUD Window (hud.html · HudWidgetFrame · 8px Grid · Safe-Zone Collision · Inter)"]
+        RoleRouter["sessionContext.ts + livePipeline.ts + roles/types.ts (Jungle | ADC | Off-Role)"]
+        Engines["Parallel Engines: Jungle/ADC + matchAnalyticsEngine, champPoolPlanner, practiceTrials"]
     end
 
     LCU --> LCUMod
@@ -86,22 +86,23 @@ Jungle and ADC engines share pure primitives (`formatClock`, `formatChampionName
 - **ADC Domain (`src/domain/adc/`)**: `src/data/adcKnowledgePack.ts` (22 Patch `16.23.1` ADCs + verified item/perk allowlists), `adcDraftEngine.ts` (Support Synergy & `Likely` 2v2 matchup), `adcGamePlanEngine.ts` (`0:30` Level-2 plan, `2:15–2:55` gank window, `14:00` plates, `5:00` Dragon, Bot → Mid swap), `adcLiveEngine.ts`, `adcBenchmarks.ts`, `adcKpis.ts`, `adcDetectors.ts`, and `adcPostGameEngine.ts`.
 - **AI Coach & Grounding (`ai_coach.rs`, `aiFactValidator.ts`, `aiResponseCache.ts`)**: Optional BYOK Gemini, OpenAI, or loopback Ollama integration with `429`/`402` diagnostics, curated presets, unit-scoped numeric & cross-role claim validation, and persistent cache keys.
 
-## 5. Local SQLite Schema (`PRAGMA user_version = 6`)
+## 5. Local SQLite Schema (`PRAGMA user_version = 9`)
 
-`storage.rs` manages schema migrations cleanly through `v6`:
-- `settings`: JSON configuration (account/proxy, `primaryRole`/`secondaryRole`/`autoDetectRole`, overlay bounds & drag coords `hud_x`/`hud_y`/`hud_locked`, WGC recording prefs, AI Coach config).
+`storage.rs` manages schema migrations cleanly through `v9` with WAL mode and a separate read-only SQLite connection pool (`db_read`) alongside the serialized writer (`db`):
+- `settings`: JSON configuration (account/proxy, `primaryRole`/`secondaryRole`/`autoDetectRole`, overlay bounds, `bookmark_hotkey`, `audio_callouts_enabled`/`audio_callouts_mode`, `stop_loss_streak`/`max_session_minutes`, WGC recording prefs, AI Coach config).
 - `ddragon_cache` & `patch_pack_cache`: Hydrated champion/item catalogs and Ed25519-verified patch packs (`knowledge/<patch>.json` supporting `objective_timings`, `smite_thresholds`, `meta_tier_overrides`, and `role_benchmarks.bottom`).
-- `match_details_cache`, `matches_fact`, `match_metrics`: Normalized Match-V5 details & timelines including normalized `role` (`JUNGLE` / `BOTTOM` / `TOP` / `MIDDLE` / `UTILITY`), `lane_opponent_gold_diff_15`, `damage_share_pct`, `deaths_pre_14`, `turret_plates_taken`, and `level_2_time_sec`.
+- `match_details_cache`, `matches_fact`, `match_metrics`: Normalized Match-V5 details & timelines including normalized `role` (`JUNGLE` / `BOTTOM` / `TOP` / `MIDDLE` / `UTILITY`), `allyPositions`, `jungleMinionsKilled`, `currentGold`, `lane_opponent_gold_diff_15`, `damage_share_pct`, `deaths_pre_14`, `turret_plates_taken`, and `level_2_time_sec`.
 - `mistake_hits` & `baselines`: Deterministic mistake hits (`JUNGLE` and `BOTTOM` queried independently via `load_personal_learning_summary_for_role`).
-- `climb_goals_v2`: Active/completed goals scoped by `role` (`jungle` | `bottom`) with atomic `set_focus_goal` transactions.
-- `recordings` & `recording_sync_points`: Fragmented MP4 paths, byte sizes, pinned status, and monotonic clock offsets.
+- `climb_goals_v2`, `focus_checkins`, `matchup_notes`: Role-scoped Climb goals, 1-tap post-game focus adherence check-ins, and personal per-matchup notes.
+- `recordings`, `recording_clips`, & `recording_sync_points`: Fragmented MP4 paths under `$APPLOCALDATA/recordings` (plus legacy `$APPDATA/recordings`), byte sizes, pinned status, bookmark clips, and monotonic clock offsets.
 - `meta_snapshots`: Cached high-elo jungle Match-V5 meta samples.
 
 ## 6. Security Boundaries
 
-- **Credentials (`keyring` Windows Credential Manager)**: Both `riot_api_key` and `ai_api_key` are stored under service `"betterjungler"`, sanitized on entry, and never persisted in plaintext SQLite or exposed in IPC responses/logs.
-- **Loopback TLS Pinning**: Only `lcu.rs`, `live_client.rs`, and `replay_api.rs` accept Riot's bundled self-signed certificate (`src-tauri/certs/riotgames.pem`), asserting `host == 127.0.0.1` (`loopback_only`). External HTTPS clients enforce standard certificate validation and HTTPS-only proxy origin validation (`ai_coach.rs` also restricts Ollama endpoints to loopback).
-- **Ed25519 Signed Artifacts**: Hot-swapped patch packs (`patch_pack.rs`) verify strict length-prefixed canonical bytes with anti-rollback checks, and Tauri v2 updates (`updater.rs`) verify installer signatures against the pinned public key while gating installs outside active gameplay.
-- **Scoped Asset Protocol**: `tauri.conf.json` restricts media streaming strictly to `$APPDATA/recordings/**`.
+- **Credentials (`keyring` Windows Credential Manager)**: `riot_api_key`, `riot_proxy_token`, and per-provider `ai_api_key_*` secrets are stored strictly under service `"betterjungler"`, redacted in `Debug` output, and never persisted in plaintext SQLite or exposed in IPC responses/logs.
+- **Cloudflare Proxy Zero-Trust (`proxy/src/index.ts`)**: Enforces fail-closed `CF-Connecting-IP` checks, `GlobalRiotQuotaLimiter` Durable Object distributed rate limiting, revocable `Bearer bj1.*` install tokens (`PROXY_TOKEN_SECRET` / `REVOKED_TOKENS`), HMAC v2 canonical query + `X-App-Nonce` replay rejection, and strict path/query allowlists.
+- **Loopback TLS Pinning & Origin Guards**: Only `lcu.rs`, `live_client.rs`, and `replay_api.rs` accept Riot's bundled self-signed certificate (`src-tauri/certs/riotgames.pem`), asserting `host == 127.0.0.1` (`loopback_only`). External Riot proxy URLs enforce HTTPS non-private origins (`validate_proxy_url` rejects localhost/RFC1918/link-local), and `ai_coach.rs` restricts Ollama endpoints to loopback ports `11434..=11440` with bounded streaming caps.
+- **Ed25519 Signed Artifacts**: Hot-swapped patch packs (`patch_pack.rs`) verify strict length-prefixed canonical bytes, `is_app_version_compatible`, and UTC anti-rollback checks; Tauri v2 updates (`updater.rs`) verify installer signatures against the pinned public key while gating installs outside active gameplay.
+- **Scoped Asset Protocol & Least-Privilege Capabilities**: `tauri.conf.json` restricts media streaming strictly to `$APPLOCALDATA/recordings/**` and `$APPDATA/recordings/**`, and `capabilities/default.json` prohibits broad wildcard grants (`global-shortcut:default` removed).
 
 See also: [ADR 0001](adr/0001-tauri-v2-desktop-overlay.md), [ADR 0002](adr/0002-deterministic-engine-and-hybrid-meta.md), [ADR 0003](adr/0003-signed-patch-packs-and-grounded-ai.md), [ADR 0004](adr/0004-two-window-m3-expressive-and-multi-role-core.md).

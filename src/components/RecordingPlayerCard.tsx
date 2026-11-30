@@ -408,12 +408,12 @@ export function RecordingPlayerCard({
     return (
       <M3Card variant="module" className="flex flex-wrap items-center justify-between gap-3 !px-4 !py-3">
         <div className="flex items-center gap-2.5 text-xs">
-          <Film className="h-4 w-4 shrink-0 text-white/[0.45]" />
+          <Film className="h-4 w-4 shrink-0 text-[var(--md-sys-color-on-surface-variant)]" />
           <div>
-            <span className="font-medium text-white/[0.85]">
+            <span className="font-medium text-[var(--md-sys-color-on-surface)]">
               No gameplay recording saved for this match
             </span>
-            <span className="ml-2 text-white/[0.52]">
+            <span className="ml-2 text-[var(--md-sys-color-on-surface-variant)]">
               {bundle?.rofl
                 ? `${bundle.rofl.fileName} detected in LoL Replays.`
                 : 'Gameplay capture is opt-in (off by default).'}
@@ -427,7 +427,7 @@ export function RecordingPlayerCard({
               type="button"
               disabled={busyAction === 'replay'}
               onClick={() => void handleReplaySeek()}
-              className="lg-btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+              className="m3-btn m3-btn--outlined m3-btn--sm m3-state"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               {bundle?.replayApiConnected
@@ -439,14 +439,14 @@ export function RecordingPlayerCard({
             <button
               type="button"
               onClick={onOpenSettings}
-              className="lg-btn-glass px-3 py-1.5 text-xs font-medium text-white/[0.85]"
+              className="m3-btn m3-btn--outlined m3-btn--sm m3-state"
             >
               Recording Settings
             </button>
           )}
         </div>
         {topMoments.length > 0 && (
-          <div className="flex w-full flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2">
+          <div className="flex w-full flex-wrap items-center gap-1.5 border-t border-[var(--md-sys-color-outline-variant)]/40 pt-2">
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--md-sys-color-primary)]">
               <Sparkles className="h-3 w-3" />
               3 Moments to Watch
@@ -456,7 +456,7 @@ export function RecordingPlayerCard({
                 key={`${moment.second}-${idx}`}
                 type="button"
                 onClick={() => onSelectSecond(Math.round(moment.second))}
-                className="rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-[11px] text-white/[0.85] hover:bg-white/[0.08]"
+                className="m3-focus-ring rounded-[8px] border border-[var(--md-sys-color-outline-variant)]/60 bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container)]"
               >
                 {idx + 1}. {moment.title} · {formatClock(moment.second)}
               </button>
@@ -465,10 +465,10 @@ export function RecordingPlayerCard({
         )}
         {notice && (
           <p
-            className={`t-caption w-full rounded-lg px-2.5 py-1.5 ${
+            className={`m3-body-s w-full rounded-lg px-2.5 py-1.5 ${
               notice.tone === 'error'
                 ? 'border border-[var(--md-sys-color-error)]/40 bg-[var(--md-sys-color-error-container)]/40 text-[var(--md-sys-color-on-error-container)]'
-                : 'text-amber-200'
+                : 'bg-[var(--md-sys-color-secondary-container)]/50 text-[var(--md-sys-color-on-secondary-container)]'
             }`}
           >
             {notice.text}
@@ -483,8 +483,8 @@ export function RecordingPlayerCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <Film className="h-4 w-4 text-[var(--bj-ally)]" />
-          <span className="font-semibold text-white/[0.92]">Match Recording</span>
-          <span className="tabular-nums text-white/[0.55]">
+          <span className="font-semibold text-[var(--md-sys-color-on-surface)]">Match Recording</span>
+          <span className="tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
             {recording.height}p{recording.fps} · {formatStorageBytes(recording.sizeBytes)} · Synced{' '}
             {formatClock(activeSecond)}
           </span>
@@ -495,7 +495,7 @@ export function RecordingPlayerCard({
             type="button"
             disabled={busyAction !== null}
             onClick={() => void handleSaveClip()}
-            className="lg-btn-glass inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white disabled:opacity-50"
+            className="m3-btn m3-btn--tonal m3-btn--sm m3-state"
           >
             <BookmarkPlus className="h-3.5 w-3.5" />
             Save -12s/+6s Clip
@@ -504,7 +504,7 @@ export function RecordingPlayerCard({
             type="button"
             aria-pressed={theaterMode}
             onClick={() => setTheaterMode((prev) => !prev)}
-            className="lg-btn-glass inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white/[0.85]"
+            className="m3-btn m3-btn--outlined m3-btn--sm m3-state"
           >
             {theaterMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
             {theaterMode ? 'Standard View' : 'Theater Mode'}
@@ -514,8 +514,10 @@ export function RecordingPlayerCard({
             disabled={busyAction !== null}
             onClick={() => void handleTogglePin()}
             aria-pressed={recording.pinned}
-            className={`lg-btn-glass inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium disabled:opacity-50 ${
-              recording.pinned ? 'border-amber-400/45 text-amber-200' : 'text-white/[0.8]'
+            className={`m3-btn m3-btn--outlined m3-btn--sm m3-state ${
+              recording.pinned
+                ? 'border-[var(--md-ext-warning)] text-[var(--md-ext-warning)]'
+                : ''
             }`}
           >
             <Pin className="h-3.5 w-3.5" />
@@ -526,7 +528,7 @@ export function RecordingPlayerCard({
               type="button"
               disabled={busyAction !== null}
               onClick={() => void handleReplaySeek()}
-              className="lg-btn-glass inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white/[0.85] disabled:opacity-50"
+              className="m3-btn m3-btn--outlined m3-btn--sm m3-state"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               LoL Replay
@@ -537,7 +539,7 @@ export function RecordingPlayerCard({
               type="button"
               disabled={busyAction !== null}
               onClick={() => setConfirmDelete(true)}
-              className="lg-btn-glass inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--bj-enemy)] disabled:opacity-50"
+              className="m3-btn m3-btn--outlined m3-btn--sm m3-state text-[var(--md-sys-color-error)]"
             >
               <Trash2 className="h-3.5 w-3.5" />
               Delete
@@ -548,7 +550,7 @@ export function RecordingPlayerCard({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void handleDeleteRecording()}
-                className="rounded-[7px] border border-[var(--md-sys-color-error)]/45 bg-[var(--md-sys-color-error-container)] px-2.5 py-1 text-xs font-semibold text-[var(--md-sys-color-on-error-container)] disabled:opacity-50"
+                className="rounded-[8px] border border-[var(--md-sys-color-error)]/45 bg-[var(--md-sys-color-error-container)] px-2.5 py-1 text-xs font-semibold text-[var(--md-sys-color-on-error-container)] disabled:opacity-50"
               >
                 Confirm Delete
               </button>
@@ -556,7 +558,7 @@ export function RecordingPlayerCard({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => setConfirmDelete(false)}
-                className="lg-btn-glass px-2.5 py-1 text-xs font-medium text-white/[0.8]"
+                className="m3-btn m3-btn--outlined m3-btn--sm m3-state"
               >
                 Cancel
               </button>
@@ -566,29 +568,109 @@ export function RecordingPlayerCard({
       </div>
 
       {assetUrl && (
-        <div
-          className={`overflow-hidden rounded-[8px] border border-white/[0.08] bg-black ${
-            theaterMode ? 'shadow-[0_18px_48px_rgba(0,0,0,0.65)]' : ''
-          }`}
-        >
-          <video
-            ref={videoRef}
-            src={assetUrl}
-            controls
-            playsInline
-            preload="metadata"
-            onLoadedMetadata={handleLoadedMetadata}
-            onSeeked={() => {
-              pendingSeekTargetRef.current = null;
-            }}
-            onTimeUpdate={handleVideoTimeUpdate}
-            className={`${theaterMode ? 'max-h-[560px]' : 'max-h-[340px]'} w-full transition-[max-height] duration-200`}
-          />
+        <div className="space-y-2">
+          <div
+            className={`overflow-hidden rounded-[8px] border border-[var(--md-sys-color-outline-variant)]/50 bg-black ${
+              theaterMode ? 'shadow-[0_18px_48px_rgba(0,0,0,0.65)]' : ''
+            }`}
+          >
+            <video
+              ref={videoRef}
+              src={assetUrl}
+              controls
+              playsInline
+              preload="metadata"
+              onLoadedMetadata={handleLoadedMetadata}
+              onSeeked={() => {
+                pendingSeekTargetRef.current = null;
+              }}
+              onTimeUpdate={handleVideoTimeUpdate}
+              className={`${theaterMode ? 'max-h-[560px]' : 'max-h-[340px]'} w-full transition-[max-height] duration-200`}
+            />
+          </div>
+
+          {(() => {
+            const totalDuration = Math.max(durationSeconds, recording.durationSec, 1);
+            const vodChapters = [
+              ...(curatedMoments ?? []).map((m, idx) => ({
+                id: `moment-${idx}-${m.second}`,
+                second: Math.max(0, Math.min(totalDuration, m.second)),
+                title: m.title,
+                kind: 'event' as const,
+              })),
+              ...(bundle?.clips ?? []).map((c) => ({
+                id: `clip-${c.id}`,
+                second: Math.max(0, Math.min(totalDuration, c.gameTimeSec)),
+                title: c.label,
+                kind: 'bookmark' as const,
+              })),
+            ].sort((a, b) => a.second - b.second);
+
+            if (vodChapters.length === 0) return null;
+
+            const activePct = Math.max(
+              0,
+              Math.min(100, (Math.max(0, activeSecond) / totalDuration) * 100)
+            );
+
+            return (
+              <div
+                aria-label="Auto-chaptered VOD scrubber"
+                className="rounded-[10px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-low)] px-3 py-2"
+              >
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                  <span>VOD Chapters ({vodChapters.length})</span>
+                  <span className="font-mono num">{formatClock(activeSecond)}</span>
+                </div>
+                <div className="relative h-5 w-full rounded-full bg-[var(--md-sys-color-surface-container-highest)]">
+                  <div
+                    aria-hidden="true"
+                    style={{ left: `${activePct}%` }}
+                    className="pointer-events-none absolute top-0 bottom-0 w-0.5 -translate-x-1/2 bg-[var(--md-sys-color-on-surface)]/80"
+                  />
+                  {vodChapters.map((ch) => {
+                    const leftPct = Math.max(1.5, Math.min(98.5, (ch.second / totalDuration) * 100));
+                    const isBookmark = ch.kind === 'bookmark';
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => onSelectSecond(Math.round(ch.second))}
+                        title={`${formatClock(ch.second)} · ${ch.title}`}
+                        aria-label={`Jump to chapter ${ch.title} at ${formatClock(ch.second)}`}
+                        style={{ left: `${leftPct}%` }}
+                        className={`m3-focus-ring absolute top-1/2 h-3.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border transition hover:scale-125 ${
+                          isBookmark
+                            ? 'border-white bg-[var(--md-ext-success)]'
+                            : 'border-white/75 bg-[var(--md-ext-warning)]'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {vodChapters.slice(0, 6).map((ch) => (
+                    <button
+                      key={`pill-${ch.id}`}
+                      type="button"
+                      onClick={() => onSelectSecond(Math.round(ch.second))}
+                      className="rounded-full border border-[var(--md-sys-color-outline-variant)]/60 bg-[var(--md-sys-color-surface-container)] px-2 py-0.5 text-[10px] font-medium text-[var(--md-sys-color-on-surface)] transition hover:border-[var(--md-sys-color-primary)]"
+                    >
+                      <span className="font-mono num text-[var(--md-sys-color-primary)]">
+                        {formatClock(ch.second)}
+                      </span>{' '}
+                      {ch.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
       {topMoments.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-white/[0.08] bg-white/[0.03] px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-[var(--md-sys-color-outline-variant)]/45 bg-[var(--md-sys-color-surface-container-low)] px-3 py-2">
           <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--md-sys-color-primary)]">
             <Sparkles className="h-3 w-3" />
             3 Moments to Watch:
@@ -599,7 +681,7 @@ export function RecordingPlayerCard({
               type="button"
               onClick={() => onSelectSecond(Math.round(moment.second))}
               title={moment.detail}
-              className="rounded-[7px] border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-xs text-white/[0.88] hover:border-white/[0.22] hover:bg-white/[0.08]"
+              className="m3-focus-ring rounded-[8px] border border-[var(--md-sys-color-outline-variant)]/60 bg-[var(--md-sys-color-surface-container)] px-2.5 py-1 text-xs text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container-highest)]"
             >
               {idx + 1}. {moment.title} · {formatClock(moment.second)}
             </button>
@@ -610,21 +692,21 @@ export function RecordingPlayerCard({
       {bundle && bundle.clips.length > 0 && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="t-caption mr-1 text-white/[0.52]">Clips:</span>
+            <span className="m3-body-s m3-muted mr-1">Clips:</span>
             {bundle.clips.map((clip) => (
               <div
                 key={clip.id}
-                className="inline-flex items-center rounded-[7px] border border-white/[0.1] bg-white/[0.04] text-xs"
+                className="inline-flex items-center rounded-[8px] border border-[var(--md-sys-color-outline-variant)]/60 bg-[var(--md-sys-color-surface-container-low)] text-xs"
               >
                 <button
                   type="button"
                   onClick={() => onSelectSecond(Math.round(clip.startSec))}
-                  className="px-2.5 py-1 text-white/[0.85] hover:text-white"
+                  className="px-2.5 py-1 text-[var(--md-sys-color-on-surface)] hover:underline"
                 >
                   {clip.label} ({formatClock(clip.startSec)})
                 </button>
                 {clip.tags && clip.tags.length > 0 && (
-                  <span className="border-l border-white/[0.08] px-1.5 py-1 text-[10px] text-[var(--md-sys-color-primary)]">
+                  <span className="border-l border-[var(--md-sys-color-outline-variant)]/45 px-1.5 py-1 text-[10px] text-[var(--md-sys-color-primary)]">
                     {clip.tags.join(', ')}
                   </span>
                 )}
@@ -633,12 +715,12 @@ export function RecordingPlayerCard({
                   disabled={busyAction !== null}
                   aria-label={`Edit clip ${clip.label}`}
                   onClick={() => startEditingClip(clip)}
-                  className="border-l border-white/[0.08] px-1.5 py-1 text-white/[0.45] hover:text-white disabled:opacity-40"
+                  className="border-l border-[var(--md-sys-color-outline-variant)]/45 px-1.5 py-1 text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-40"
                 >
                   <Edit3 className="h-3 w-3" />
                 </button>
                 {confirmDeleteClipId === clip.id ? (
-                  <span className="inline-flex items-center gap-1 border-l border-white/[0.08] px-1.5 py-0.5">
+                  <span className="inline-flex items-center gap-1 border-l border-[var(--md-sys-color-outline-variant)]/45 px-1.5 py-0.5">
                     <button
                       type="button"
                       disabled={busyAction !== null}
@@ -650,7 +732,7 @@ export function RecordingPlayerCard({
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteClipId(null)}
-                      className="text-[11px] text-white/[0.6] hover:text-white"
+                      className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
                     >
                       Cancel
                     </button>
@@ -661,7 +743,7 @@ export function RecordingPlayerCard({
                     disabled={busyAction !== null}
                     aria-label={`Remove clip ${clip.label}`}
                     onClick={() => setConfirmDeleteClipId(clip.id)}
-                    className="border-l border-white/[0.08] px-1.5 py-1 text-white/[0.45] hover:text-[var(--bj-enemy)] disabled:opacity-40"
+                    className="border-l border-[var(--md-sys-color-outline-variant)]/45 px-1.5 py-1 text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)] disabled:opacity-40"
                   >
                     ×
                   </button>
@@ -675,40 +757,40 @@ export function RecordingPlayerCard({
               const target = bundle.clips.find((c) => c.id === editingClipId);
               if (!target) return null;
               return (
-                <div className="space-y-2 rounded-[10px] border border-white/[0.12] bg-white/[0.03] p-3 text-xs">
+                <div className="space-y-2 rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/60 bg-[var(--md-sys-color-surface-container-low)] p-3 text-xs">
                   <div className="grid gap-2 sm:grid-cols-2">
                     <label className="block">
-                      <span className="t-caption text-white/[0.6]">Label</span>
+                      <span className="m3-body-s m3-muted">Label</span>
                       <input
                         type="text"
                         value={draftLabel}
                         onChange={(e) => setDraftLabel(e.target.value)}
-                        className="mt-1 w-full rounded-[7px] border border-white/[0.14] bg-black/30 px-2.5 py-1 text-white"
+                        className="mt-1 w-full rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-2.5 py-1 text-[var(--md-sys-color-on-surface)]"
                       />
                     </label>
                     <label className="block">
-                      <span className="t-caption text-white/[0.6]">Tags (comma-separated)</span>
+                      <span className="m3-body-s m3-muted">Tags (comma-separated)</span>
                       <input
                         type="text"
                         value={draftTags}
                         onChange={(e) => setDraftTags(e.target.value)}
                         placeholder="gank, objective, positioning"
-                        className="mt-1 w-full rounded-[7px] border border-white/[0.14] bg-black/30 px-2.5 py-1 text-white"
+                        className="mt-1 w-full rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-2.5 py-1 text-[var(--md-sys-color-on-surface)]"
                       />
                     </label>
                   </div>
                   <label className="block">
-                    <span className="t-caption text-white/[0.6]">Review Notes</span>
+                    <span className="m3-body-s m3-muted">Review Notes</span>
                     <textarea
                       rows={2}
                       value={draftNotes}
                       onChange={(e) => setDraftNotes(e.target.value)}
                       placeholder="What did you learn from this clip?"
-                      className="mt-1 w-full rounded-[7px] border border-white/[0.14] bg-black/30 px-2.5 py-1 text-white"
+                      className="mt-1 w-full rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-2.5 py-1 text-[var(--md-sys-color-on-surface)]"
                     />
                   </label>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-1.5 text-white/[0.8]">
+                    <label className="inline-flex items-center gap-1.5 text-[var(--md-sys-color-on-surface)]">
                       <input
                         type="checkbox"
                         checked={draftPinned}
@@ -721,7 +803,7 @@ export function RecordingPlayerCard({
                         type="button"
                         disabled={busyAction !== null}
                         onClick={() => void handleSaveClipEdit(target)}
-                        className="inline-flex items-center gap-1 rounded-[7px] bg-[var(--md-sys-color-primary)] px-2.5 py-1 font-medium text-[var(--md-sys-color-on-primary)] disabled:opacity-50"
+                        className="m3-btn m3-btn--filled m3-btn--sm m3-state"
                       >
                         <Check className="h-3.5 w-3.5" />
                         Save
@@ -729,7 +811,7 @@ export function RecordingPlayerCard({
                       <button
                         type="button"
                         onClick={() => setEditingClipId(null)}
-                        className="inline-flex items-center gap-1 rounded-[7px] border border-white/[0.14] px-2.5 py-1 text-white/[0.75]"
+                        className="m3-btn m3-btn--outlined m3-btn--sm m3-state"
                       >
                         <X className="h-3.5 w-3.5" />
                         Cancel
@@ -744,7 +826,7 @@ export function RecordingPlayerCard({
 
       {notice && (
         <p
-          className={`t-caption rounded-lg px-2.5 py-1.5 ${
+          className={`m3-body-s rounded-lg px-2.5 py-1.5 ${
             notice.tone === 'error'
               ? 'border border-[var(--md-sys-color-error)]/40 bg-[var(--md-sys-color-error-container)]/40 text-[var(--md-sys-color-on-error-container)]'
               : 'text-[var(--bj-ally)]'

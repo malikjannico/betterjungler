@@ -1,12 +1,15 @@
 import {
   ArrowLeft,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   History,
   RefreshCw,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import pkg from '../../package.json';
@@ -22,6 +25,12 @@ import { getCachedAiResponse, hashAiContext, setCachedAiResponse } from '../doma
 import { formatChampionName } from '../domain/championNames';
 import { evaluateFocusGoalAgainstMatch, formatDivisionTitle, formatGoalTitle } from '../domain/climbLadderEngine';
 import { formatClock } from '../domain/liveCoachEngine';
+import {
+  buildAnonymizedCoachDigest,
+  computeAdcRecallAudit,
+  computeJungleTempoIndex,
+  computeObjectiveSetupScore,
+} from '../domain/matchAnalyticsEngine';
 import { computePersonalLearningSnapshot } from '../domain/personalLearningEngine';
 import {
   analyzePostGameMatch,
@@ -30,10 +39,20 @@ import {
 } from '../domain/postGameReviewEngine';
 import type { EmptyReason } from '../domain/sessionContext';
 import { getChampionIconUrl } from '../services/ddragonService';
-import { generateAiDebrief, submitAiFeedback } from '../services/tauriBridge';
+import {
+  deleteMatchupNote,
+  generateAiDebrief,
+  listFocusCheckins,
+  listMatchupNotes,
+  saveFocusCheckin,
+  submitAiFeedback,
+  upsertMatchupNote,
+} from '../services/tauriBridge';
 import type {
   AiCoachConfig,
   ClimbGoal,
+  FocusCheckinRecord,
+  MatchupNoteRecord,
   PostGameReviewReport,
   ReviewFinding,
   StructuredAiDebrief,
@@ -267,6 +286,11 @@ export function PostGameReviewView({
     rating: 'helpful' | 'inaccurate';
     error?: string;
   } | null>(null);
+  const [focusCheckins, setFocusCheckins] = useState<Record<string, FocusCheckinRecord>>({});
+  const [focusNoteDraft, setFocusNoteDraft] = useState('');
+  const [matchupNotes, setMatchupNotes] = useState<MatchupNoteRecord[]>([]);
+  const [matchupNoteDraft, setMatchupNoteDraft] = useState('');
+  const [digestCopiedMatchId, setDigestCopiedMatchId] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const pendingRevokesRef = useRef<Array<{ timerId: number; url: string }>>([]);
   const cardRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -277,6 +301,21 @@ export function PostGameReviewView({
   useEffect(() => {
     mountedRef.current = true;
     const revokes = pendingRevokesRef;
+    void listFocusCheckins(undefined, 30)
+      .then((rows) => {
+        if (!mountedRef.current) return;
+        const next: Record<string, FocusCheckinRecord> = {};
+        for (const r of rows) {
+          next[r.matchId] = r;
+        }
+        setFocusCheckins(next);
+      })
+      .catch(() => {});
+    void listMatchupNotes()
+      .then((rows) => {
+        if (mountedRef.current) setMatchupNotes(rows);
+      })
+      .catch(() => {});
     return () => {
       mountedRef.current = false;
       for (const entry of revokes.current) {
@@ -454,6 +493,114 @@ export function PostGameReviewView({
     );
     return computePersonalLearningSnapshot(jgMatches, matches, targetDivision);
   }, [matches, selectedKind, selectedMatch?.matchId, targetDivision]);
+
+  const tempoIndex = useMemo(
+    () => (selectedMatch && selectedKind === 'jungle' ? computeJungleTempoIndex(selectedMatch) : null),
+    [selectedMatch, selectedKind]
+  );
+  const setupScore = useMemo(
+    () =>
+      selectedMatch && selectedKind === 'jungle' ? computeObjectiveSetupScore(selectedMatch) : null,
+    [selectedMatch, selectedKind]
+  );
+  const recallAudit = useMemo(
+    () => (selectedMatch && selectedKind === 'adc' ? computeAdcRecallAudit(selectedMatch) : null),
+    [selectedMatch, selectedKind]
+  );
+
+  const selectedRoleKey = selectedKind === 'adc' ? 'bottom' : 'jungle';
+  const selectedOpponentChamp = selectedMatch
+    ? selectedKind === 'adc'
+      ? formatChampionName(selectedMatch.laneOpponentName ?? '', selectedMatch.laneOpponentChampionId ?? 0)
+      : formatChampionName(selectedMatch.enemyJunglerName, selectedMatch.enemyJunglerChampionId)
+    : '';
+  const selectedMyChamp = selectedMatch
+    ? formatChampionName(selectedMatch.championName, selectedMatch.championId)
+    : '';
+  const activeMatchupNote = useMemo(
+    () =>
+      selectedMatch
+        ? matchupNotes.find(
+            (n) =>
+              n.role === selectedRoleKey &&
+              n.myChampion.toLowerCase() === selectedMyChamp.toLowerCase() &&
+              n.enemyChampion.toLowerCase() === selectedOpponentChamp.toLowerCase()
+          ) ?? null
+        : null,
+    [matchupNotes, selectedMatch, selectedRoleKey, selectedMyChamp, selectedOpponentChamp]
+  );
+
+  useEffect(() => {
+    if (!selectedMatch) return;
+    setFocusNoteDraft(focusCheckins[selectedMatch.matchId]?.note ?? '');
+  }, [selectedMatch, focusCheckins]);
+
+  useEffect(() => {
+    if (!selectedMatch) return;
+    setMatchupNoteDraft(activeMatchupNote?.note ?? '');
+  }, [selectedMatch, activeMatchupNote?.note]);
+
+  async function handleSaveFocusCheckin(followed: boolean) {
+    if (!selectedMatch) return;
+    const record: FocusCheckinRecord = {
+      matchId: selectedMatch.matchId,
+      role: selectedRoleKey,
+      focusKey: focusGoal?.id ?? 'general',
+      followed,
+      note: focusNoteDraft.trim(),
+      createdAt: new Date().toISOString(),
+    };
+    setFocusCheckins((prev) => ({ ...prev, [selectedMatch.matchId]: record }));
+    await saveFocusCheckin(record).catch(() => {});
+  }
+
+  async function handleSaveMatchupNote() {
+    if (!selectedMatch || !selectedMyChamp || !selectedOpponentChamp) return;
+    const text = matchupNoteDraft.trim();
+    if (!text) return;
+    const saved = await upsertMatchupNote(
+      selectedRoleKey,
+      selectedMyChamp,
+      selectedOpponentChamp,
+      text
+    ).catch(() => null);
+    if (saved && mountedRef.current) {
+      setMatchupNotes((prev) => [saved, ...prev.filter((n) => n.id !== saved.id)]);
+    }
+  }
+
+  async function handleDeleteMatchupNote() {
+    if (!activeMatchupNote) return;
+    const id = activeMatchupNote.id;
+    setMatchupNotes((prev) => prev.filter((n) => n.id !== id));
+    setMatchupNoteDraft('');
+    await deleteMatchupNote(id).catch(() => {});
+  }
+
+  async function handleCopyCoachDigest() {
+    if (!selectedMatch) return;
+    const digest = buildAnonymizedCoachDigest(
+      selectedMatch,
+      selectedRoleKey,
+      {
+        tempo: tempoIndex ?? undefined,
+        setup: setupScore ?? undefined,
+        recall: recallAudit ?? undefined,
+      },
+      focusGoal
+    );
+    try {
+      await navigator.clipboard?.writeText(digest);
+      setDigestCopiedMatchId(selectedMatch.matchId);
+      window.setTimeout(() => {
+        if (mountedRef.current) {
+          setDigestCopiedMatchId((cur) => (cur === selectedMatch.matchId ? null : cur));
+        }
+      }, 2500);
+    } catch {
+      // ignore clipboard errors in non-browser/restricted tests
+    }
+  }
 
   const selectedSummary = selectedMatch
     ? (summaries.find((s) => s.match.matchId === selectedMatch.matchId) ?? null)
@@ -816,9 +963,25 @@ export function PostGameReviewView({
             <GradeBadge grade={selectedSummary.grade} kind={selectedSummary.kind} />
           </div>
           {selectedKind !== 'off_role' && (
-            <M3Button variant="outlined" size="sm" onClick={handleExportReview}>
-              Export Review JSON
-            </M3Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <M3Button
+                variant="tonal"
+                size="sm"
+                icon={
+                  digestCopiedMatchId === selectedMatch.matchId ? (
+                    <Check aria-hidden className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy aria-hidden className="h-3.5 w-3.5" />
+                  )
+                }
+                onClick={() => void handleCopyCoachDigest()}
+              >
+                {digestCopiedMatchId === selectedMatch.matchId ? 'Copied Digest' : 'Copy Coach Digest'}
+              </M3Button>
+              <M3Button variant="outlined" size="sm" onClick={handleExportReview}>
+                Export Review JSON
+              </M3Button>
+            </div>
           )}
         </div>
 
@@ -894,6 +1057,32 @@ export function PostGameReviewView({
                   { label: 'KP', value: `${report.kpis.killParticipationPct}%` },
                 ]}
               />
+
+              {tempoIndex && setupScore && (
+                <div className="grid gap-3 pt-1 md:grid-cols-2">
+                  <div className="rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="m3-label-m font-semibold">Jungle Tempo Index</span>
+                      <span className="m3-label-m num rounded-full bg-[var(--md-sys-color-secondary-container)] px-2 py-0.5 font-bold text-[var(--md-sys-color-on-secondary-container)]">
+                        {tempoIndex.grade} · {tempoIndex.score}/100
+                      </span>
+                    </div>
+                    <p className="m3-body-s mt-1 font-medium text-[var(--md-sys-color-on-surface)]">
+                      {tempoIndex.headline}
+                    </p>
+                    <p className={cx('m3-body-s mt-0.5', MUTED)}>{tempoIndex.detail}</p>
+                  </div>
+                  <div className="rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="m3-label-m font-semibold">Objective Setup Score</span>
+                      <span className="m3-label-m num rounded-full bg-[var(--md-sys-color-secondary-container)] px-2 py-0.5 font-bold text-[var(--md-sys-color-on-secondary-container)]">
+                        {setupScore.grade} · {setupScore.score}/100
+                      </span>
+                    </div>
+                    <p className={cx('m3-body-s mt-1', MUTED)}>{setupScore.detail}</p>
+                  </div>
+                </div>
+              )}
             </M3Card>
 
             <FindingsCard
@@ -997,6 +1186,18 @@ export function PostGameReviewView({
                   { label: 'KP', value: `${adcReport.kpis.killParticipationPct}%` },
                 ]}
               />
+
+              {recallAudit && (
+                <div className="rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="m3-label-m font-semibold">ADC Recall &amp; Spend Audit</span>
+                    <span className="m3-label-m num rounded-full bg-[var(--md-sys-color-secondary-container)] px-2 py-0.5 font-bold text-[var(--md-sys-color-on-secondary-container)]">
+                      {recallAudit.grade} · {recallAudit.score}/100
+                    </span>
+                  </div>
+                  <p className={cx('m3-body-s mt-1', MUTED)}>{recallAudit.detail}</p>
+                </div>
+              )}
             </M3Card>
 
             <FindingsCard
@@ -1064,6 +1265,92 @@ export function PostGameReviewView({
                 { label: 'Kill participation', value: `${selectedSummary.killParticipationPct}%` },
               ]}
             />
+          </M3Card>
+        )}
+
+        {/* 1-Tap Focus Check-In & Matchup Note Journal (Jungle & ADC) */}
+        {selectedKind !== 'off_role' && (
+          <M3Card variant="hero" as="section" aria-label="Focus check-in and matchup notes" className="grid gap-4 md:grid-cols-2">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="m3-title-s">Focus Goal Self-Check</h3>
+                {focusCheckins[selectedMatch.matchId] && (
+                  <M3Chip
+                    size="sm"
+                    tone={focusCheckins[selectedMatch.matchId]!.followed ? 'success' : 'warning'}
+                  >
+                    {focusCheckins[selectedMatch.matchId]!.followed ? 'Followed' : 'Missed'}
+                  </M3Chip>
+                )}
+              </div>
+              <p className={cx('m3-body-s', MUTED)}>
+                {focusGoal ? `Goal: ${focusGoal.title}` : 'Did you follow your primary macro focus this game?'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <M3Button
+                  variant={focusCheckins[selectedMatch.matchId]?.followed === true ? 'filled' : 'tonal'}
+                  size="sm"
+                  onClick={() => void handleSaveFocusCheckin(true)}
+                >
+                  Followed Goal
+                </M3Button>
+                <M3Button
+                  variant={focusCheckins[selectedMatch.matchId]?.followed === false ? 'filled' : 'outlined'}
+                  size="sm"
+                  onClick={() => void handleSaveFocusCheckin(false)}
+                >
+                  Missed Goal
+                </M3Button>
+              </div>
+              <input
+                type="text"
+                value={focusNoteDraft}
+                onChange={(e) => setFocusNoteDraft(e.target.value)}
+                placeholder="Optional 1-line takeaway..."
+                aria-label="Focus check-in note"
+                className="w-full rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1.5 text-xs text-[var(--md-sys-color-on-surface)] focus:border-[var(--md-sys-color-primary)] focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="m3-title-s">Matchup Note</h3>
+                <span className={cx('m3-label-m', MUTED)}>
+                  {selectedMyChamp} vs {selectedOpponentChamp}
+                </span>
+                {activeMatchupNote && (
+                  <M3Button
+                    variant="text"
+                    size="sm"
+                    icon={<Trash2 aria-hidden className="h-3.5 w-3.5" />}
+                    onClick={() => void handleDeleteMatchupNote()}
+                  >
+                    Clear
+                  </M3Button>
+                )}
+              </div>
+              <textarea
+                rows={2}
+                value={matchupNoteDraft}
+                onChange={(e) => setMatchupNoteDraft(e.target.value)}
+                placeholder={`Save level-1/clear/spacing tip for ${selectedMyChamp} vs ${selectedOpponentChamp}...`}
+                aria-label="Matchup note"
+                className="w-full resize-none rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1.5 text-xs text-[var(--md-sys-color-on-surface)] focus:border-[var(--md-sys-color-primary)] focus:outline-none"
+              />
+              <div className="flex items-center justify-between">
+                <span className={cx('m3-label-m', MUTED)}>
+                  Surfaces automatically in Champ Select &amp; Win Plan.
+                </span>
+                <M3Button
+                  variant="tonal"
+                  size="sm"
+                  disabled={!matchupNoteDraft.trim()}
+                  onClick={() => void handleSaveMatchupNote()}
+                >
+                  Save Matchup Note
+                </M3Button>
+              </div>
+            </div>
           </M3Card>
         )}
 

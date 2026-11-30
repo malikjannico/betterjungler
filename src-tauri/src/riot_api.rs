@@ -140,14 +140,24 @@ pub fn parse_platform(region: &str) -> AppResult<Platform> {
 #[derive(Clone, PartialEq, Eq)]
 pub enum RiotAuth {
     ApiKey(String),
-    ProxyUrl(String),
+    Proxy {
+        base_url: String,
+        bearer_token: Option<String>,
+    },
 }
 
 impl std::fmt::Debug for RiotAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RiotAuth::ApiKey(_) => f.debug_tuple("ApiKey").field(&"[REDACTED]").finish(),
-            RiotAuth::ProxyUrl(url) => f.debug_tuple("ProxyUrl").field(url).finish(),
+            RiotAuth::Proxy {
+                base_url,
+                bearer_token,
+            } => f
+                .debug_struct("Proxy")
+                .field("base_url", base_url)
+                .field("has_bearer_token", &bearer_token.is_some())
+                .finish(),
         }
     }
 }
@@ -179,6 +189,46 @@ fn is_allowed_riot_host_prefix(prefix: &str) -> bool {
     )
 }
 
+fn is_disallowed_proxy_host(raw_host: &str) -> bool {
+    let lower = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return true;
+    }
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                let is_ula = (seg0 & 0xfe00) == 0xfc00;
+                let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || is_ula
+                    || is_link_local
+            }
+        };
+    }
+    false
+}
+
 pub fn validate_proxy_url(raw: &str) -> AppResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
@@ -193,12 +243,16 @@ pub fn validate_proxy_url(raw: &str) -> AppResult<String> {
             "Riot API proxy URL must use HTTPS".to_string(),
         ));
     }
-    if parsed.host_str().map(str::is_empty).unwrap_or(true)
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
+    let host = parsed.host_str().unwrap_or("");
+    if host.is_empty() || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(AppError::SecurityPolicy(
             "Riot API proxy URL must have a valid HTTPS host".to_string(),
+        ));
+    }
+    if is_disallowed_proxy_host(host) {
+        return Err(AppError::SecurityPolicy(
+            "Riot API proxy URL cannot target localhost, loopback, private, or link-local hosts"
+                .to_string(),
         ));
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
@@ -242,12 +296,29 @@ pub fn rewrite_riot_url_for_proxy(url: &str, proxy_base: &str) -> AppResult<Stri
     Ok(format!("{clean_base}/{routing}{suffix}"))
 }
 
-fn resolve_request_target(url: &str, auth: &RiotAuth) -> AppResult<(String, &'static str, String)> {
+fn resolve_request_target(
+    url: &str,
+    auth: &RiotAuth,
+) -> AppResult<(String, Vec<(&'static str, String)>)> {
     match auth {
-        RiotAuth::ApiKey(key) => Ok((url.to_string(), "X-Riot-Token", key.trim().to_string())),
-        RiotAuth::ProxyUrl(proxy_base) => {
-            let rewritten = rewrite_riot_url_for_proxy(url, proxy_base)?;
-            Ok((rewritten, "X-App-Client", "betterjungler".to_string()))
+        RiotAuth::ApiKey(key) => Ok((
+            url.to_string(),
+            vec![("X-Riot-Token", key.trim().to_string())],
+        )),
+        RiotAuth::Proxy {
+            base_url,
+            bearer_token,
+        } => {
+            let rewritten = rewrite_riot_url_for_proxy(url, base_url)?;
+            let mut headers = vec![("X-App-Client", "betterjungler".to_string())];
+            if let Some(tok) = bearer_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            {
+                headers.push(("Authorization", format!("Bearer {tok}")));
+            }
+            Ok((rewritten, headers))
         }
     }
 }
@@ -392,7 +463,7 @@ pub async fn probe_riot_api_key(
         "https://{}.api.riotgames.com/lol/status/v4/platform-data",
         platform.as_host()
     );
-    let (target_url, header_name, header_val) = match resolve_request_target(&raw_url, auth) {
+    let (target_url, auth_headers) = match resolve_request_target(&raw_url, auth) {
         Ok(parts) => parts,
         Err(err) => {
             return ApiKeyHealthStatus {
@@ -404,12 +475,11 @@ pub async fn probe_riot_api_key(
     };
 
     limiter.acquire("status-v4").await;
-    match client
-        .get(&target_url)
-        .header(header_name, &header_val)
-        .send()
-        .await
-    {
+    let mut req = client.get(&target_url);
+    for (k, v) in &auth_headers {
+        req = req.header(*k, v);
+    }
+    match req.send().await {
         Ok(res) => {
             let status_code = res.status().as_u16();
             let headers = res.headers().clone();
@@ -521,14 +591,16 @@ pub async fn riot_get_json<T: for<'de> Deserialize<'de>>(
     auth: &RiotAuth,
 ) -> AppResult<T> {
     const MAX_ATTEMPTS: usize = 3;
-    let (target_url, header_name, header_val) = resolve_request_target(url, auth)?;
+    let (target_url, auth_headers) = resolve_request_target(url, auth)?;
 
     for attempt in 0..MAX_ATTEMPTS {
         limiter.acquire(bucket).await;
 
-        let res = client
-            .get(&target_url)
-            .header(header_name, &header_val)
+        let mut req = client.get(&target_url);
+        for (k, v) in &auth_headers {
+            req = req.header(*k, v);
+        }
+        let res = req
             .send()
             .await
             .map_err(|e| AppError::RiotApi(e.to_string()))?;
@@ -849,6 +921,14 @@ pub fn normalize_match_v5_detail(
         p["teamId"].as_i64() != Some(my_team_id) && p["teamPosition"].as_str() == Some("JUNGLE")
     });
     let enemy_jg_pid: Option<i64> = enemy_jg.and_then(|p| p["participantId"].as_i64());
+    let ally_pids: Vec<i64> = participants
+        .iter()
+        .filter(|p| {
+            p["teamId"].as_i64() == Some(my_team_id)
+                && p["participantId"].as_i64() != Some(player_pid)
+        })
+        .filter_map(|p| p["participantId"].as_i64())
+        .collect();
 
     let lane_opponent = participants.iter().find(|p| {
         if p["teamId"].as_i64() == Some(my_team_id) {
@@ -913,9 +993,25 @@ pub fn normalize_match_v5_detail(
 
             if p_frame.is_object() {
                 let p_gold = p_frame["totalGold"].as_i64().unwrap_or(0);
+                let p_curr_gold = p_frame["currentGold"].as_i64().unwrap_or(0);
                 let p_xp = p_frame["xp"].as_i64().unwrap_or(0);
-                let cs = p_frame["minionsKilled"].as_i64().unwrap_or(0)
-                    + p_frame["jungleMinionsKilled"].as_i64().unwrap_or(0);
+                let p_jg_cs = p_frame["jungleMinionsKilled"].as_i64().unwrap_or(0);
+                let cs = p_frame["minionsKilled"].as_i64().unwrap_or(0) + p_jg_cs;
+
+                let ally_positions: Vec<Value> = ally_pids
+                    .iter()
+                    .filter_map(|aid| {
+                        let af = &pf[&aid.to_string()];
+                        if af["position"].is_object() {
+                            Some(json!({
+                                "x": af["position"]["x"].as_i64().unwrap_or(7435),
+                                "y": af["position"]["y"].as_i64().unwrap_or(7435)
+                            }))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
 
                 let extract_opp = |opt_frame: Option<&Value>| -> (i64, i64, i64, Value) {
                     match opt_frame.filter(|ef| ef.is_object()) {
@@ -949,9 +1045,12 @@ pub fn normalize_match_v5_detail(
                     },
                     "enemyJunglerPosition": enemy_jg_pos,
                     "laneOpponentPosition": lane_opp_pos,
+                    "allyPositions": ally_positions,
                     "totalGold": p_gold,
+                    "currentGold": p_curr_gold,
                     "xp": p_xp,
                     "cs": cs,
+                    "jungleMinionsKilled": p_jg_cs,
                     "enemyJunglerGold": e_gold,
                     "enemyJunglerXp": e_xp,
                     "enemyJunglerCs": e_cs,
@@ -1224,8 +1323,24 @@ mod tests {
         assert!(validate_proxy_url("https://proxy.example.com?token=1").is_err());
         assert!(validate_proxy_url("https://proxy.example.com#frag").is_err());
         assert!(validate_proxy_url("https://proxy.example.com/subpath").is_err());
+        assert!(validate_proxy_url("https://localhost").is_err());
+        assert!(validate_proxy_url("https://127.0.0.1").is_err());
+        assert!(validate_proxy_url("https://[::1]").is_err());
+        assert!(validate_proxy_url("https://10.0.0.1").is_err());
+        assert!(validate_proxy_url("https://192.168.1.5").is_err());
+        assert!(validate_proxy_url("https://169.254.169.254").is_err());
+        assert!(validate_proxy_url("https://router.local").is_err());
         assert!(validate_proxy_url("").is_err());
         assert!(!format!("{:?}", RiotAuth::ApiKey("RGAPI-secret".to_string())).contains("RGAPI"));
+
+        let proxy_dbg = format!(
+            "{:?}",
+            RiotAuth::Proxy {
+                base_url: "https://bj-proxy.example.workers.dev".to_string(),
+                bearer_token: Some("bj1.secret.token".to_string()),
+            }
+        );
+        assert!(!proxy_dbg.contains("bj1.secret.token"));
 
         let rewritten = rewrite_riot_url_for_proxy(
             "https://europe.api.riotgames.com/lol/match/v5/matches/by-puuid/abc/ids?queue=420",
@@ -1245,12 +1360,15 @@ mod tests {
         )
         .is_err());
 
-        let (_, hdr_name, hdr_val) = resolve_request_target(
+        let (_, hdrs) = resolve_request_target(
             "https://euw1.api.riotgames.com/lol/status/v4/platform-data",
-            &RiotAuth::ProxyUrl("https://bj-proxy.example.workers.dev".to_string()),
+            &RiotAuth::Proxy {
+                base_url: "https://bj-proxy.example.workers.dev".to_string(),
+                bearer_token: Some("bj1.demo.1.0.abc".to_string()),
+            },
         )
         .expect("proxy target");
-        assert_eq!(hdr_name, "X-App-Client");
-        assert_eq!(hdr_val, "betterjungler");
+        assert!(hdrs.contains(&("X-App-Client", "betterjungler".to_string())));
+        assert!(hdrs.contains(&("Authorization", "Bearer bj1.demo.1.0.abc".to_string())));
     }
 }

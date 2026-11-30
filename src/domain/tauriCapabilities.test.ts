@@ -53,6 +53,7 @@ describe('Tauri v2 command & capability ACL sync', () => {
       'core:event:default',
       'core:event:allow-emit',
       'core:event:allow-emit-to',
+      'global-shortcut:default',
     ];
     for (const perm of forbiddenWildcards) {
       expect(defaultPerms.has(perm), `default.json must not grant ${perm}`).toBe(false);

@@ -1,5 +1,6 @@
 import {
   BadgeCheck,
+  Check,
   ChevronDown,
   ChevronUp,
   Crosshair,
@@ -12,7 +13,7 @@ import {
   TreePine,
   TriangleAlert,
 } from 'lucide-react';
-import { useMemo, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { useEffect, useMemo, useState, type ReactNode, type SyntheticEvent } from 'react';
 import {
   ADC_CHAMPIONS,
   ADC_ITEM_CATALOG,
@@ -55,13 +56,14 @@ import type { CoachedRole } from '../domain/roles/types';
 import type { RoleResolutionSource } from '../domain/sessionContext';
 import { resolveChampionSkillSpec } from '../domain/skillOrderEngine';
 import { getChampionIconUrl, getItemIconUrl } from '../services/ddragonService';
-import { applyRunesAndSpells } from '../services/tauriBridge';
+import { applyRunesAndSpells, listMatchupNotes } from '../services/tauriBridge';
 import type {
   AdcKpiKey,
   ChampSelectRecommendation,
   ChampionTierOverride,
   ClimbGoal,
   HighEloMetaSnapshot,
+  MatchupNoteRecord,
   RunePageSpec,
 } from '../types/coaching';
 import type {
@@ -509,9 +511,13 @@ function ApplyFooter({
         {label}
       </M3Button>
       {status && (
-        <p role="status" className="m3-body-s text-center font-medium text-[var(--md-ext-success)]">
-          {status}
-        </p>
+        <div
+          role="status"
+          className="mt-1 flex items-center justify-center gap-1.5 rounded-full bg-[var(--md-ext-success-container)] px-3 py-1.5 text-xs font-semibold text-[var(--md-ext-on-success-container)] ring-1 ring-[var(--md-ext-success)]/45 transition-all duration-200"
+        >
+          <Check size={14} aria-hidden className="animate-bounce" />
+          <span>{status}</span>
+        </div>
       )}
       {error && (
         <p role="alert" className="m3-body-s text-center font-medium text-[var(--md-sys-color-error)]">
@@ -544,11 +550,34 @@ export function ChampSelectView({
     role: CoachedRole;
   } | null>(null);
   const [showScoreBreakdown, setShowScoreBreakdown] = useState(false);
+  const [draftFocusMode, setDraftFocusMode] = useState(false);
+  const [matchupNotes, setMatchupNotes] = useState<MatchupNoteRecord[]>([]);
   const [applyState, setApplyState] = useState<{
     key: string;
     status: string | null;
     error: string | null;
   } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void listMatchupNotes(role)
+      .then((rows) => {
+        if (active) setMatchupNotes(rows);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [role]);
+
+  function matchedNotesFor(myChampName: string, opponentNames: string[] = []): MatchupNoteRecord[] {
+    const myKey = myChampName.trim().toLowerCase();
+    const oppSet = new Set(opponentNames.map((n) => n.trim().toLowerCase()).filter(Boolean));
+    return matchupNotes.filter((n) => {
+      if (n.role !== role || n.myChampion.toLowerCase() !== myKey) return false;
+      return oppSet.size === 0 || oppSet.has(n.enemyChampion.toLowerCase());
+    });
+  }
 
   const sanitized = useMemo(
     () => (session ? sanitizeChampSelectSession(session) : null),
@@ -843,6 +872,23 @@ export function ChampSelectView({
 
         {activePlannerChamp && (
           <M3Card variant="module" as="section" aria-label="Optimal setup planner" className="!rounded-[28px] !p-5 space-y-4">
+            {matchedNotesFor(activePlannerChamp.name).length > 0 && (
+              <div className="rounded-[12px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-surface)]/65 px-3 py-2">
+                <div className="m3-label-m font-bold text-[var(--md-sys-color-primary)]">
+                  Saved Matchup Notes ({activePlannerChamp.name})
+                </div>
+                <ul className="m3-body-s mt-1 space-y-0.5">
+                  {matchedNotesFor(activePlannerChamp.name)
+                    .slice(0, 3)
+                    .map((n) => (
+                      <li key={n.id}>
+                        <strong className="capitalize">vs {n.enemyChampion}:</strong> {n.note}
+                      </li>
+                    ))}
+                </ul>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <ChampIcon
@@ -1220,6 +1266,14 @@ export function ChampSelectView({
             {ROLE_SOURCE_LABEL[roleSource]}
           </M3Chip>
         )}
+        <M3Button
+          size="sm"
+          variant={draftFocusMode ? 'filled' : 'outlined'}
+          aria-pressed={draftFocusMode}
+          onClick={() => setDraftFocusMode((prev) => !prev)}
+        >
+          {draftFocusMode ? 'Focus Mode On' : 'Draft Focus Mode'}
+        </M3Button>
       </div>
 
       {isOffRole && localSlot && (
@@ -1264,17 +1318,19 @@ export function ChampSelectView({
           bannedCount={bannedIds.filter((id) => id > 0).length}
         />
 
-        <ChampionPickerStrip
-          role="jungle"
-          champions={JUNGLE_CHAMPIONS}
-          selectedId={selectedChampionId ?? activePick?.champion.championId ?? null}
-          patchVersion={patchVersion}
-          hasClientOverride={selectedChampionId !== null}
-          onSelect={selectPick}
-          onResetToClient={resetPick}
-        />
+        {!draftFocusMode && (
+          <ChampionPickerStrip
+            role="jungle"
+            champions={JUNGLE_CHAMPIONS}
+            selectedId={selectedChampionId ?? activePick?.champion.championId ?? null}
+            patchVersion={patchVersion}
+            hasClientOverride={selectedChampionId !== null}
+            onSelect={selectPick}
+            onResetToClient={resetPick}
+          />
+        )}
 
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
+        <div className={cx('grid gap-4', !draftFocusMode && 'lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]')}>
           {activePick && (
             <M3Card variant="tonal" as="article" aria-live="polite" aria-label="Selected pick" className="!p-5">
               <div className="flex items-center gap-4">
@@ -1343,9 +1399,23 @@ export function ChampSelectView({
                   </li>
                 ))}
               </ul>
+              {(() => {
+                const enemyNames = enemyIds.map((id) => getChampionMeta(id).name);
+                const notes = matchedNotesFor(activePick.champion.name, enemyNames);
+                if (notes.length === 0) return null;
+                return (
+                  <div className="mt-3 rounded-[12px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-surface)]/65 px-3 py-2">
+                    <div className="m3-label-m font-bold text-[var(--md-sys-color-primary)]">
+                      Saved Matchup Note ({notes[0]!.myChampion} vs {notes[0]!.enemyChampion})
+                    </div>
+                    <p className="m3-body-s mt-0.5">{notes[0]!.note}</p>
+                  </div>
+                );
+              })()}
             </M3Card>
           )}
 
+          {!draftFocusMode && (
           <M3Card variant="hero" as="section" aria-label="Top 5 jungle picks" className="!p-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -1415,6 +1485,7 @@ export function ChampSelectView({
               })}
             </div>
           </M3Card>
+          )}
         </div>
 
         {activePick && (() => {
@@ -1517,17 +1588,19 @@ export function ChampSelectView({
         bannedCount={bannedIds.filter((id) => id > 0).length}
       />
 
-      <ChampionPickerStrip
-        role="bottom"
-        champions={ADC_CHAMPIONS}
-        selectedId={selectedChampionId ?? activeAdc?.champion.championId ?? null}
-        patchVersion={patchVersion}
-        hasClientOverride={selectedChampionId !== null}
-        onSelect={selectPick}
-        onResetToClient={resetPick}
-      />
+      {!draftFocusMode && (
+        <ChampionPickerStrip
+          role="bottom"
+          champions={ADC_CHAMPIONS}
+          selectedId={selectedChampionId ?? activeAdc?.champion.championId ?? null}
+          patchVersion={patchVersion}
+          hasClientOverride={selectedChampionId !== null}
+          onSelect={selectPick}
+          onResetToClient={resetPick}
+        />
+      )}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
+      <div className={cx('grid gap-4', !draftFocusMode && 'lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]')}>
         {activeAdc && (
           <M3Card variant="tonal" as="article" aria-live="polite" aria-label="Selected ADC pick" className="!p-5">
             <div className="flex items-center gap-4">
@@ -1623,9 +1696,23 @@ export function ChampSelectView({
                 </li>
               ))}
             </ul>
+            {(() => {
+              const enemyNames = enemyIds.map((id) => getChampionMeta(id).name);
+              const notes = matchedNotesFor(activeAdc.champion.name, enemyNames);
+              if (notes.length === 0) return null;
+              return (
+                <div className="mt-3 rounded-[12px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-surface)]/65 px-3 py-2">
+                  <div className="m3-label-m font-bold text-[var(--md-sys-color-primary)]">
+                    Saved Matchup Note ({notes[0]!.myChampion} vs {notes[0]!.enemyChampion})
+                  </div>
+                  <p className="m3-body-s mt-0.5">{notes[0]!.note}</p>
+                </div>
+              );
+            })()}
           </M3Card>
         )}
 
+        {!draftFocusMode && (
         <M3Card variant="hero" as="section" aria-label="Top 5 ADC picks" className="!p-4">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -1692,6 +1779,7 @@ export function ChampSelectView({
             )}
           </div>
         </M3Card>
+        )}
       </div>
 
       {activeAdc && (() => {

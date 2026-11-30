@@ -14,6 +14,7 @@ import {
   checkRiotApiKeyHealth,
   fetchSummonerProfile,
   saveRiotApiKey,
+  saveRiotProxyToken,
   saveSettings,
   syncDdragonPatch,
 } from '../../services/tauriBridge';
@@ -358,6 +359,7 @@ export function AccountSettingsSection({
 }: AccountSettingsSectionProps) {
   const ids = useId();
   const [apiKeyInput, setApiKeyInput] = useState('');
+  const [proxyTokenInput, setProxyTokenInput] = useState('');
   const [profile, setProfile] = useState<SummonerProfileSummary | null>(null);
   const [syncingProfile, setSyncingProfile] = useState(false);
   const [syncingPatch, setSyncingPatch] = useState(false);
@@ -457,12 +459,37 @@ export function AccountSettingsSection({
     }
   }
 
+  async function handleSaveProxyToken(clear = false) {
+    notify.clear();
+    const token = clear ? '' : proxyTokenInput.trim();
+    if (!clear && !token) {
+      notify.error('Enter a Proxy Bearer Token first.');
+      return;
+    }
+    try {
+      const hasToken = await saveRiotProxyToken(token);
+      const updated = { ...settings, hasProxyToken: hasToken };
+      setDraft((prev) => ({ ...prev, hasProxyToken: hasToken }));
+      await saveSettings(updated);
+      onSettingsChanged(updated);
+      setProxyTokenInput('');
+      notify.status(
+        hasToken
+          ? 'Proxy Bearer Token stored securely in Windows Credential Manager.'
+          : 'Proxy Bearer Token cleared.'
+      );
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : 'Failed to update proxy bearer token.');
+    }
+  }
+
   const riotIdId = `${ids}-riot-id`;
   const regionId = `${ids}-region`;
   const divisionId = `${ids}-division`;
   const installId = `${ids}-install`;
   const apiKeyId = `${ids}-api-key`;
   const proxyId = `${ids}-proxy`;
+  const proxyTokenId = `${ids}-proxy-token`;
   const proxyHelpId = `${ids}-proxy-help`;
 
   return (
@@ -679,6 +706,45 @@ export function AccountSettingsSection({
               instead of a personal key.
             </span>
           )}
+        </SettingsRow>
+
+        <SettingsRow
+          label="Proxy Bearer Token (Optional)"
+          htmlFor={proxyTokenId}
+          description={
+            draft.hasProxyToken
+              ? 'Stored in Windows Credential Manager for revocable Worker authentication.'
+              : 'Install token (bj1.*) if your Cloudflare Worker enforces PROXY_TOKEN_SECRET.'
+          }
+          stacked
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id={proxyTokenId}
+              type="password"
+              value={proxyTokenInput}
+              onChange={(e) => setProxyTokenInput(e.target.value)}
+              placeholder={draft.hasProxyToken ? '•••••••••••••••• (token saved)' : 'bj1.<payload>.<sig>'}
+              spellCheck={false}
+              className={cx(SETTINGS_FIELD_CLASS, 'min-w-[220px] flex-1 font-mono text-[12px]')}
+            />
+            <M3Button
+              variant="tonal"
+              size="sm"
+              onClick={() => void handleSaveProxyToken(false)}
+            >
+              Save Token
+            </M3Button>
+            {draft.hasProxyToken && (
+              <M3Button
+                variant="outlined"
+                size="sm"
+                onClick={() => void handleSaveProxyToken(true)}
+              >
+                Clear
+              </M3Button>
+            )}
+          </div>
         </SettingsRow>
 
         <SettingsRow

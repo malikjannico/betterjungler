@@ -16,9 +16,14 @@ import {
   resolveItemMetadata,
 } from '../data/jungleKnowledgePack';
 import { findAdcChampionById, resolveAdcItem } from '../data/adcKnowledgePack';
-import { getItemIconUrl } from '../services/ddragonService';
-import { inspectReplayConfig, isTauriEnvironment } from '../services/tauriBridge';
-import type { GameCfgReplayStatus } from '../types/coaching';
+import { getChampionIconUrl, getItemIconUrl } from '../services/ddragonService';
+import {
+  inspectReplayConfig,
+  isTauriEnvironment,
+  listFocusCheckins,
+} from '../services/tauriBridge';
+import type { FocusCheckinRecord, GameCfgReplayStatus } from '../types/coaching';
+import { buildChampionPoolPlan } from '../domain/champPoolPlanner';
 import {
   ADC_KPI_KEYS,
   ADC_KPI_META,
@@ -100,6 +105,12 @@ interface ClimbLadderViewProps {
   adcOffRoleExcludedCount?: number;
   adcSqlPersonalLearning?: SqlPersonalLearningSummary | null;
   roleBenchmarks?: AdcBenchmarkOverrides;
+  stopLossStreak?: number;
+  maxSessionMinutes?: number;
+  onUpdateSessionGuardrails?: (patch: {
+    stopLossStreak: number;
+    maxSessionMinutes: number;
+  }) => void;
 }
 
 const KPI_OPTIONS: JungleKpiKey[] = [
@@ -243,6 +254,9 @@ export function ClimbLadderView({
   adcOffRoleExcludedCount = 0,
   adcSqlPersonalLearning = null,
   roleBenchmarks,
+  stopLossStreak = 2,
+  maxSessionMinutes = 180,
+  onUpdateSessionGuardrails,
 }: ClimbLadderViewProps) {
   const [localRole, setLocalRole] = useState<CoachedRole>(activeRole ?? 'jungle');
   const role: CoachedRole = onSelectRole ? (activeRole ?? 'jungle') : localRole;
@@ -259,7 +273,19 @@ export function ClimbLadderView({
   const [syncingMatches, setSyncingMatches] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [replayConfig, setReplayConfig] = useState<GameCfgReplayStatus | null>(null);
+  const [recentCheckins, setRecentCheckins] = useState<FocusCheckinRecord[]>([]);
   const isTauri = isTauriEnvironment();
+  useEffect(() => {
+    let active = true;
+    void listFocusCheckins(role, 20)
+      .then((rows) => {
+        if (active) setRecentCheckins(rows);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [role]);
   useEffect(() => {
     if (!isTauri) return;
     let active = true;
@@ -381,9 +407,33 @@ export function ClimbLadderView({
   const adcProvisional = isAdc && (adcEvaluation.isProvisional || adcSmallSample);
 
   const sessionTilting = useMemo(
-    () => isSessionTilting(roleMatches.filter((m) => m.durationSeconds >= 300)),
-    [roleMatches]
+    () => {
+      const valid = roleMatches.filter((m) => m.durationSeconds >= 300);
+      if (isSessionTilting(valid)) return true;
+      let streak = 0;
+      for (const m of valid) {
+        if (!m.win) streak += 1;
+        else break;
+      }
+      return streak >= stopLossStreak;
+    },
+    [roleMatches, stopLossStreak]
   );
+
+  const champPoolPlan = useMemo(
+    () => buildChampionPoolPlan(roleMatches, role),
+    [roleMatches, role]
+  );
+
+  const checkinSummary = useMemo(() => {
+    const total = recentCheckins.length;
+    const followed = recentCheckins.filter((c) => c.followed).length;
+    return {
+      total,
+      followed,
+      pct: total > 0 ? Math.round((followed / total) * 100) : null,
+    };
+  }, [recentCheckins]);
 
   const matrixRows: MatrixRow[] = useMemo(() => {
     if (isAdc) {
@@ -1044,17 +1094,66 @@ export function ClimbLadderView({
                     );
                   })}
                 </div>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--md-sys-color-outline-variant)]/40 pt-2.5 text-xs">
+                  <label className="flex items-center gap-1.5 text-[var(--md-sys-color-on-surface-variant)]">
+                    <span>Stop-Loss:</span>
+                    <select
+                      aria-label="Stop-loss streak limit"
+                      value={stopLossStreak}
+                      onChange={(e) =>
+                        onUpdateSessionGuardrails?.({
+                          stopLossStreak: Number(e.target.value),
+                          maxSessionMinutes,
+                        })
+                      }
+                      className="rounded border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] px-2 py-0.5 text-xs font-semibold text-[var(--md-sys-color-on-surface)]"
+                    >
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n} {n === 1 ? 'loss' : 'losses'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-[var(--md-sys-color-on-surface-variant)]">
+                    <span>Max Session:</span>
+                    <select
+                      aria-label="Maximum session duration"
+                      value={maxSessionMinutes}
+                      onChange={(e) =>
+                        onUpdateSessionGuardrails?.({
+                          stopLossStreak,
+                          maxSessionMinutes: Number(e.target.value),
+                        })
+                      }
+                      className="rounded border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] px-2 py-0.5 text-xs font-semibold text-[var(--md-sys-color-on-surface)]"
+                    >
+                      {[60, 120, 180, 240, 300, 360].map((mins) => (
+                        <option key={mins} value={mins}>
+                          {mins} min
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
               </>
             );
           })()}
         </M3Card>
 
         <M3Card variant="hero" as="section" aria-label="5-Game Habit Trend" className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">5-Game Habit Trend</h3>
-            <M3Chip size="sm" tone="primary">
-              Last {habitTrend5?.count ?? 0} {roleNoun} games
-            </M3Chip>
+            <div className="flex items-center gap-1.5">
+              {checkinSummary.total > 0 && (
+                <M3Chip size="sm" tone="success" className="num">
+                  Focus {checkinSummary.followed}/{checkinSummary.total} ({checkinSummary.pct}%)
+                </M3Chip>
+              )}
+              <M3Chip size="sm" tone="primary">
+                Last {habitTrend5?.count ?? 0} {roleNoun} games
+              </M3Chip>
+            </div>
           </div>
           {habitTrend5 ? (
             <div className="grid grid-cols-3 gap-2">
@@ -1228,6 +1327,63 @@ export function ClimbLadderView({
         activeRole={role}
         adcSnapshot={adcPersonalLearning}
       />
+
+      {/* Focused 3-Slot Champion Pool Planner */}
+      <M3Card variant="hero" as="section" aria-label="Champion Pool Planner" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">
+              3-Slot Champion Pool Planner
+            </h3>
+            <p className="m3-body-s text-[var(--md-sys-color-on-surface-variant)]">
+              {champPoolPlan.summary}
+            </p>
+          </div>
+          <M3Chip size="sm" tone="primary">
+            {isAdc ? 'Bot / ADC Pool' : 'Jungle Pool'}
+          </M3Chip>
+        </div>
+        <div className="grid gap-2.5 md:grid-cols-3">
+          {champPoolPlan.slots.map((slot) => (
+            <div
+              key={slot.slot}
+              className="rounded-[14px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-low)] p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="m3-label-m font-bold uppercase tracking-wide text-[var(--md-sys-color-primary)]">
+                  {slot.slot}
+                </span>
+                <M3Chip size="sm" tone="plain">
+                  {slot.tier} · {slot.damageProfile.toUpperCase()}
+                </M3Chip>
+              </div>
+              <div className="mt-2 flex items-center gap-2.5">
+                <img
+                  src={getChampionIconUrl(slot.championName, patchVersion)}
+                  alt=""
+                  className="h-8 w-8 rounded-[8px]"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                />
+                <div className="min-w-0">
+                  <div className="m3-title-s truncate text-[var(--md-sys-color-on-surface)]">
+                    {slot.championName}
+                  </div>
+                  <div className="m3-label-m num text-[var(--md-sys-color-on-surface-variant)]">
+                    {slot.winRatePct !== null
+                      ? `${slot.winRatePct}% WR (${slot.games}g)`
+                      : 'Meta recommendation'}
+                  </div>
+                </div>
+              </div>
+              <p className="m3-body-s mt-2 text-[var(--md-sys-color-on-surface-variant)]">
+                {slot.rationale}
+              </p>
+            </div>
+          ))}
+        </div>
+      </M3Card>
 
       {/* Goals & High-Elo Sampler */}
       <div className="grid gap-3 lg:grid-cols-2">

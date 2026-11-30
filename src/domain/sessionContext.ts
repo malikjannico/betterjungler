@@ -4,19 +4,15 @@ import {
 } from '../data/adcKnowledgePack';
 import { generateAdcGamePlan } from './adc/adcGamePlanEngine';
 import { isAdcMatch } from './adc/adcKpis';
-import { computeAdcAdaptiveBuild, computeAdcMacroGuidance } from './adc/adcLiveEngine';
-import type { AdcPersonalLearningSnapshot } from './adc/adcReviewTypes';
+import { deriveLiveCoachingPipeline, type LiveCoachingPipelineOutput } from './livePipeline';
+import type { AdcBenchmarkOverrides, AdcPersonalLearningSnapshot } from './adc/adcReviewTypes';
 import type { AdcWinConditionPlan } from './adc/types';
 import { formatChampionName } from './championNames';
 import {
   findChampionIdByName,
   findJungleChampionById,
-  findJungleChampionByName,
 } from '../data/jungleKnowledgePack';
 import {
-  computeAdaptiveBuild,
-  computeMacroGuidance,
-  computeObjectiveWindows,
   isSelfJungleInLiveGame,
   resolveSelfPlayer,
 } from './liveCoachEngine';
@@ -99,6 +95,7 @@ export interface LiveCoachPayload {
   winPlan: WinConditionPlan | null;
   adcWinPlan?: AdcWinConditionPlan | null;
   mapSide: MapSide;
+  pipeline?: LiveCoachingPipelineOutput;
 }
 
 export interface PostGamePayload {
@@ -142,13 +139,19 @@ export interface DeriveSessionContextInput {
   liveState: AppRuntimeState | null;
   manualRole?: CoachedRole | null;
   settings: Pick<UserSettings, 'hasApiKey' | 'riotApiProxyUrl' | 'riotId' | 'targetDivision'> &
-    Partial<Pick<UserSettings, 'primaryRole' | 'secondaryRole' | 'autoDetectRole'>>;
+    Partial<
+      Pick<
+        UserSettings,
+        'primaryRole' | 'secondaryRole' | 'autoDetectRole' | 'overlayHotkey' | 'showAdaptiveBuilds'
+      >
+    >;
   summonerProfile: SummonerProfileSummary | null;
   matches: MatchV5Detail[];
   lpHistory: LpHistoryPoint[];
   highEloMeta: HighEloMetaSnapshot | null;
   interpolatedGameTime?: number;
   objectiveTimings?: ObjectiveTimingsConfig;
+  roleBenchmarks?: AdcBenchmarkOverrides | null;
   personalLearning?: PersonalLearningSnapshot | null;
   adcPersonalLearning?: AdcPersonalLearningSnapshot | null;
 }
@@ -486,65 +489,45 @@ export function deriveSessionContext(input: DeriveSessionContextInput): SessionC
     };
   }
 
-  // 3. Live Coach Gate
+  // 3. Live Coach Gate (delegated to shared livePipeline.ts)
   let liveCoachGate: Gate<LiveCoachPayload>;
   const livePlayedRole: LivePlayedRole = detectedLiveRole ?? activeRole;
   if (runtimeState.phase === 'in_game' && liveGame && resolvedMapSide) {
-    const isJungleRole = livePlayedRole === 'jungle';
-    const isAdcRole = livePlayedRole === 'bottom';
-    const objectives = computeObjectiveWindows(
-      liveGame.gameData.gameTime,
-      liveGame.events.Events,
-      liveGame.allPlayers,
-      input.objectiveTimings
-    );
     const activeWinPlan =
-      isJungleRole && winPlanGate.status === 'ready' ? winPlanGate.data.plan : null;
+      livePlayedRole === 'jungle' && winPlanGate.status === 'ready' ? winPlanGate.data.plan : null;
     const activeAdcWinPlan =
-      isAdcRole && winPlanGate.status === 'ready' ? (winPlanGate.data.adcPlan ?? null) : null;
-    const champProfile =
-      isJungleRole && playerChampionName
-        ? findJungleChampionByName(playerChampionName)
-        : undefined;
-    const adcProfile =
-      isAdcRole && playerChampionName
-        ? findAdcChampionByName(playerChampionName)
-        : undefined;
-    const buildPlan = isJungleRole
-      ? computeAdaptiveBuild(liveGame, champProfile)
-      : isAdcRole
-        ? computeAdcAdaptiveBuild(liveGame, adcProfile)
+      livePlayedRole === 'bottom' && winPlanGate.status === 'ready'
+        ? (winPlanGate.data.adcPlan ?? null)
         : null;
-    const macroCues = isJungleRole
-      ? computeMacroGuidance(
-          liveGame,
-          activeWinPlan,
-          objectives,
-          input.personalLearning,
-          buildPlan
-        )
-      : isAdcRole
-        ? computeAdcMacroGuidance(
-            liveGame,
-            activeAdcWinPlan,
-            objectives,
-            input.adcPersonalLearning,
-            buildPlan
-          )
-        : [];
+    const pipeline = deriveLiveCoachingPipeline({
+      phase: 'in_game',
+      liveGame,
+      playedRole: livePlayedRole,
+      mapSide: resolvedMapSide,
+      existingWinPlan: activeWinPlan,
+      existingAdcPlan: activeAdcWinPlan,
+      personalLearning: input.personalLearning,
+      adcPersonalLearning: input.adcPersonalLearning,
+      objectiveTimings: input.objectiveTimings,
+      roleBenchmarks: input.roleBenchmarks,
+      targetDivision: input.settings.targetDivision,
+      hotkey: input.settings.overlayHotkey ?? 'Alt+J',
+      showAdaptiveBuilds: input.settings.showAdaptiveBuilds !== false,
+    });
     liveCoachGate = {
       status: 'ready',
       source,
       data: {
         liveData: liveGame,
         playedRole: livePlayedRole,
-        isJungleRole,
-        objectives,
-        buildPlan,
-        macroCues,
-        winPlan: activeWinPlan,
-        adcWinPlan: activeAdcWinPlan,
+        isJungleRole: pipeline.isJungleRole,
+        objectives: pipeline.objectives,
+        buildPlan: pipeline.buildPlan,
+        macroCues: pipeline.macroCues,
+        winPlan: pipeline.winPlan,
+        adcWinPlan: pipeline.adcWinPlan,
         mapSide: resolvedMapSide,
+        pipeline,
       },
     };
   } else if (runtimeState.phase === 'loading') {

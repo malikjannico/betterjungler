@@ -419,7 +419,19 @@ pub fn load_active_patch_pack_with_key_and_hwm(
                             let hwm_check = hwm_issued_at
                                 .map(|hwm| ensure_not_older(&env.issued_at, hwm))
                                 .unwrap_or(Ok(()));
-                            if let Err(rollback_err) =
+                            if !is_app_version_compatible(
+                                env!("CARGO_PKG_VERSION"),
+                                payload.min_app_version.as_deref(),
+                            ) {
+                                tracing::warn!(
+                                    min_app_version = payload.min_app_version.as_deref().unwrap_or(""),
+                                    "Installed patch pack requires newer BetterJungler; falling back to embedded verified pack"
+                                );
+                                fallback_reason = Some(format!(
+                                    "Installed patch pack requires BetterJungler v{} or newer",
+                                    payload.min_app_version.as_deref().unwrap_or("")
+                                ));
+                            } else if let Err(rollback_err) =
                                 ensure_not_older(&env.issued_at, &emb_env.issued_at).and(hwm_check)
                             {
                                 tracing::warn!(error = %rollback_err, "Rollback hot-swapped pack rejected; falling back to embedded verified pack");

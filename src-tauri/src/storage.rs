@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use keyring::Entry;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -10,6 +10,7 @@ use crate::error::{AppError, AppResult};
 
 const KEYRING_SERVICE: &str = "betterjungler";
 const KEYRING_USER: &str = "riot_api_key";
+const KEYRING_PROXY_TOKEN_USER: &str = "riot_proxy_bearer_token";
 const KEYRING_AI_USER: &str = "ai_api_key";
 const KEYRING_AI_GEMINI_USER: &str = "ai_api_key_gemini";
 const KEYRING_AI_OPENAI_USER: &str = "ai_api_key_openai";
@@ -210,6 +211,29 @@ fn default_hud_layout_preset() -> String {
     "minimap_cluster".to_string()
 }
 
+fn default_bookmark_hotkey() -> String {
+    "Alt+K".to_string()
+}
+
+fn default_audio_callouts_mode() -> String {
+    "chime".to_string()
+}
+
+fn default_stop_loss_streak() -> u8 {
+    2
+}
+
+fn default_max_session_minutes() -> u16 {
+    120
+}
+
+pub fn normalize_audio_callouts_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "speech" => "speech".to_string(),
+        _ => "chime".to_string(),
+    }
+}
+
 pub fn default_hud_widgets() -> HashMap<String, HudWidgetLayout> {
     let mut map = HashMap::new();
     map.insert(
@@ -334,6 +358,18 @@ pub struct UserSettings {
     pub has_api_key: bool,
     pub update_mode: String,
     pub riot_api_proxy_url: String,
+    #[serde(default)]
+    pub has_proxy_token: bool,
+    #[serde(default = "default_bookmark_hotkey")]
+    pub bookmark_hotkey: String,
+    #[serde(default)]
+    pub audio_callouts_enabled: bool,
+    #[serde(default = "default_audio_callouts_mode")]
+    pub audio_callouts_mode: String,
+    #[serde(default = "default_stop_loss_streak")]
+    pub stop_loss_streak: u8,
+    #[serde(default = "default_max_session_minutes")]
+    pub max_session_minutes: u16,
     pub ai_coach: AiCoachConfig,
     pub recording: RecordingSettings,
 }
@@ -370,10 +406,41 @@ impl Default for UserSettings {
             has_api_key: false,
             update_mode: "manual".to_string(),
             riot_api_proxy_url: String::new(),
+            has_proxy_token: false,
+            bookmark_hotkey: default_bookmark_hotkey(),
+            audio_callouts_enabled: false,
+            audio_callouts_mode: default_audio_callouts_mode(),
+            stop_loss_streak: default_stop_loss_streak(),
+            max_session_minutes: default_max_session_minutes(),
             ai_coach: AiCoachConfig::default(),
             recording: RecordingSettings::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusCheckinRecord {
+    pub match_id: String,
+    pub role: String,
+    pub focus_key: String,
+    pub followed: bool,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchupNoteRecord {
+    pub id: String,
+    pub role: String,
+    pub my_champion: String,
+    pub enemy_champion: String,
+    pub note: String,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -425,6 +492,20 @@ pub fn init_database(db_path: &Path) -> AppResult<Connection> {
     )
     .map_err(|e| AppError::Storage(e.to_string()))?;
     run_migrations(&conn)?;
+    Ok(conn)
+}
+
+pub fn init_read_connection(db_path: &Path) -> AppResult<Connection> {
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    conn.execute_batch(
+        "PRAGMA busy_timeout = 3000;
+         PRAGMA query_only = ON;",
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
     Ok(conn)
 }
 
@@ -797,6 +878,37 @@ fn run_migrations_inner(conn: &Connection) -> AppResult<()> {
             .map_err(|e| AppError::Storage(e.to_string()))?;
     }
 
+    if version < 9 {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS focus_checkins (
+                match_id TEXT PRIMARY KEY,
+                role TEXT NOT NULL,
+                focus_key TEXT NOT NULL,
+                followed INTEGER NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_focus_checkins_created
+                ON focus_checkins(created_at DESC);
+            CREATE TABLE IF NOT EXISTS matchup_notes (
+                id TEXT PRIMARY KEY,
+                role TEXT NOT NULL,
+                my_champion TEXT NOT NULL,
+                enemy_champion TEXT NOT NULL,
+                note TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(role, my_champion, enemy_champion)
+            );
+            CREATE INDEX IF NOT EXISTS idx_matchup_notes_lookup
+                ON matchup_notes(role, my_champion);
+            "#,
+        )
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "user_version", 9_i64)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+    }
+
     Ok(())
 }
 
@@ -871,11 +983,18 @@ pub fn load_settings(conn: &Connection) -> AppResult<UserSettings> {
     };
 
     settings.hud_opacity = settings.hud_opacity.clamp(70, 100);
+    settings.hud_scale = settings.hud_scale.clamp(90, 200);
     settings.recording.preset = normalize_recording_preset(&settings.recording.preset);
     settings.recording.max_storage_gb = settings.recording.max_storage_gb.clamp(1, 50);
     settings.recording.keep_last_n_games = settings.recording.keep_last_n_games.clamp(1, 100);
     settings.primary_role = normalize_coached_role(&settings.primary_role, "jungle");
     settings.secondary_role = normalize_coached_role(&settings.secondary_role, "bottom");
+    settings.audio_callouts_mode = normalize_audio_callouts_mode(&settings.audio_callouts_mode);
+    settings.stop_loss_streak = settings.stop_loss_streak.clamp(1, 5);
+    settings.max_session_minutes = settings.max_session_minutes.clamp(30, 480);
+    if settings.bookmark_hotkey.trim().is_empty() {
+        settings.bookmark_hotkey = default_bookmark_hotkey();
+    }
     settings.hud_widgets = sanitize_hud_widgets(settings.hud_widgets);
     if settings.lol_install_path.trim().is_empty()
         || !PathBuf::from(&settings.lol_install_path).exists()
@@ -883,6 +1002,7 @@ pub fn load_settings(conn: &Connection) -> AppResult<UserSettings> {
         settings.lol_install_path = detect_lol_install_path();
     }
     settings.has_api_key = has_riot_api_key();
+    settings.has_proxy_token = has_riot_proxy_token();
     settings.ai_coach.has_gemini_key = has_ai_api_key_for_provider("gemini");
     settings.ai_coach.has_openai_key = has_ai_api_key_for_provider("openai");
     settings.ai_coach.has_api_key = match settings.ai_coach.provider.as_str() {
@@ -927,6 +1047,7 @@ where
     }
 }
 
+#[cfg(test)]
 fn upsert_match_facts(
     conn: &Connection,
     match_id: &str,
@@ -934,8 +1055,19 @@ fn upsert_match_facts(
     played_at: &str,
     detail: &Value,
 ) -> AppResult<()> {
+    upsert_match_facts_with_timings(conn, match_id, puuid, played_at, detail, None)
+}
+
+pub fn upsert_match_facts_with_timings(
+    conn: &Connection,
+    match_id: &str,
+    puuid: &str,
+    played_at: &str,
+    detail: &Value,
+    timings: Option<&crate::patch_pack::ObjectiveTimingsConfig>,
+) -> AppResult<()> {
     with_savepoint(conn, "sp_upsert_match_facts", || {
-        upsert_match_facts_inner(conn, match_id, puuid, played_at, detail, true)
+        upsert_match_facts_inner(conn, match_id, puuid, played_at, detail, true, timings)
     })
 }
 
@@ -946,6 +1078,7 @@ fn upsert_match_facts_inner(
     played_at: &str,
     detail: &Value,
     recompute_baselines: bool,
+    timings: Option<&crate::patch_pack::ObjectiveTimingsConfig>,
 ) -> AppResult<()> {
     let champion_id = detail["championId"].as_i64().unwrap_or(0);
     let champion_name = detail["championName"].as_str().unwrap_or("Unknown");
@@ -1111,7 +1244,21 @@ fn upsert_match_facts_inner(
     player_death_ts.sort_unstable();
     let early_deaths = player_death_ts.iter().filter(|&&ts| ts < 600).count() as i64;
     let deaths_pre_14 = player_death_ts.iter().filter(|&&ts| ts < 840).count() as i64;
-    let spawn_windows = [175_i64, 300, 480, 900, 1200];
+    let mut spawn_windows = match timings {
+        Some(cfg) => vec![
+            cfg.scuttle_initial_sec,
+            cfg.dragon_first_spawn_sec,
+            cfg.voidgrubs_spawn_sec,
+            cfg.herald_spawn_sec,
+            cfg.baron_spawn_sec,
+        ],
+        None => vec![175_i64, 300, 480, 900, 1200],
+    };
+    if let Some(atakhan) = timings.and_then(|cfg| cfg.atakhan_spawn_sec) {
+        if atakhan > 0 {
+            spawn_windows.push(atakhan);
+        }
+    }
     let pre_obj_ts: Vec<i64> = player_death_ts
         .iter()
         .copied()
@@ -1727,7 +1874,9 @@ pub fn backfill_match_facts(conn: &Connection) -> AppResult<()> {
 
         for (match_id, puuid, played_at, detail_json) in cached {
             if let Ok(detail) = serde_json::from_str::<Value>(&detail_json) {
-                upsert_match_facts_inner(conn, &match_id, &puuid, &played_at, &detail, false)?;
+                upsert_match_facts_inner(
+                    conn, &match_id, &puuid, &played_at, &detail, false, None,
+                )?;
             }
         }
         recompute_jungle_baselines(conn)?;
@@ -1735,6 +1884,7 @@ pub fn backfill_match_facts(conn: &Connection) -> AppResult<()> {
     })
 }
 
+#[cfg(test)]
 pub fn cache_match_record(
     conn: &Connection,
     match_id: &str,
@@ -1742,6 +1892,18 @@ pub fn cache_match_record(
     played_at: &str,
     summary: &Value,
     detail: &Value,
+) -> AppResult<()> {
+    cache_match_record_with_timings(conn, match_id, puuid, played_at, summary, detail, None)
+}
+
+pub fn cache_match_record_with_timings(
+    conn: &Connection,
+    match_id: &str,
+    puuid: &str,
+    played_at: &str,
+    summary: &Value,
+    detail: &Value,
+    timings: Option<&crate::patch_pack::ObjectiveTimingsConfig>,
 ) -> AppResult<()> {
     let summary_json =
         serde_json::to_string(summary).map_err(|e| AppError::Storage(e.to_string()))?;
@@ -1754,7 +1916,7 @@ pub fn cache_match_record(
         params![match_id, puuid, played_at, summary_json, detail_json],
     )
     .map_err(|e| AppError::Storage(e.to_string()))?;
-    upsert_match_facts(conn, match_id, puuid, played_at, detail)?;
+    upsert_match_facts_with_timings(conn, match_id, puuid, played_at, detail, timings)?;
     Ok(())
 }
 
@@ -2247,6 +2409,37 @@ pub fn has_riot_api_key() -> bool {
         .and_then(|e| e.get_password())
         .map(|k| sanitize_riot_api_key(&k).is_ok())
         .unwrap_or(false)
+}
+
+pub fn save_riot_proxy_token(token: &str) -> AppResult<bool> {
+    let cleaned = token.trim();
+    let entry = Entry::new(KEYRING_SERVICE, KEYRING_PROXY_TOKEN_USER)
+        .map_err(|e| AppError::Credential(e.to_string()))?;
+    if cleaned.is_empty() {
+        let _ = entry.delete_credential();
+        return Ok(false);
+    }
+    if cleaned.len() > 512 || cleaned.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(AppError::Credential(
+            "Proxy Bearer token must be 1-512 non-whitespace ASCII characters".to_string(),
+        ));
+    }
+    entry
+        .set_password(cleaned)
+        .map_err(|e| AppError::Credential(e.to_string()))?;
+    Ok(true)
+}
+
+pub fn load_riot_proxy_token() -> Option<String> {
+    Entry::new(KEYRING_SERVICE, KEYRING_PROXY_TOKEN_USER)
+        .and_then(|e| e.get_password())
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= 512)
+}
+
+pub fn has_riot_proxy_token() -> bool {
+    load_riot_proxy_token().is_some()
 }
 
 fn keyring_ai_account_for_provider(provider: &str) -> Option<&'static str> {
@@ -2911,9 +3104,14 @@ pub fn save_patch_pack_hwm(conn: &Connection, issued_at: &str) -> AppResult<()> 
     if trimmed.is_empty() {
         return Ok(());
     }
+    let candidate_dt = chrono::DateTime::parse_from_rfc3339(trimmed).map_err(|_| {
+        AppError::SecurityPolicy("Patch pack HWM issuedAt is not valid RFC3339".to_string())
+    })?;
     if let Ok(Some(prev)) = load_patch_pack_hwm(conn) {
-        if prev.as_str() >= trimmed {
-            return Ok(());
+        if let Ok(prev_dt) = chrono::DateTime::parse_from_rfc3339(prev.trim()) {
+            if prev_dt.with_timezone(&chrono::Utc) >= candidate_dt.with_timezone(&chrono::Utc) {
+                return Ok(());
+            }
         }
     }
     conn.execute(
@@ -2954,6 +3152,203 @@ pub fn insert_ai_feedback(
             note.trim(),
             created_at
         ],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(())
+}
+
+pub fn save_focus_checkin(conn: &Connection, checkin: &FocusCheckinRecord) -> AppResult<()> {
+    let match_id = checkin.match_id.trim();
+    if match_id.is_empty() || checkin.focus_key.trim().is_empty() {
+        return Err(AppError::Storage(
+            "Focus check-in requires non-empty matchId and focusKey".to_string(),
+        ));
+    }
+    let role = normalize_coached_role(&checkin.role, "jungle");
+    let created_at = if checkin.created_at.trim().is_empty() {
+        chrono::Utc::now().to_rfc3339()
+    } else {
+        checkin.created_at.trim().to_string()
+    };
+    let clean_note: String = checkin.note.trim().chars().take(400).collect();
+    conn.execute(
+        "INSERT INTO focus_checkins (match_id, role, focus_key, followed, note, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(match_id) DO UPDATE SET
+            role = excluded.role,
+            focus_key = excluded.focus_key,
+            followed = excluded.followed,
+            note = excluded.note,
+            created_at = excluded.created_at",
+        params![
+            match_id,
+            role,
+            checkin.focus_key.trim(),
+            i64::from(checkin.followed),
+            clean_note,
+            created_at
+        ],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(())
+}
+
+pub fn list_focus_checkins(
+    conn: &Connection,
+    role: Option<&str>,
+    limit: usize,
+) -> AppResult<Vec<FocusCheckinRecord>> {
+    let lim = limit.clamp(1, 100) as i64;
+    let role_filter = role
+        .map(|r| normalize_coached_role(r, "jungle"))
+        .filter(|r| !r.is_empty());
+
+    let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<FocusCheckinRecord> {
+        Ok(FocusCheckinRecord {
+            match_id: row.get(0)?,
+            role: row.get(1)?,
+            focus_key: row.get(2)?,
+            followed: row.get::<_, i64>(3)? != 0,
+            note: row.get(4)?,
+            created_at: row.get(5)?,
+        })
+    };
+
+    if let Some(rf) = role_filter {
+        let mut stmt = conn
+            .prepare(
+                "SELECT match_id, role, focus_key, followed, note, created_at
+                 FROM focus_checkins
+                 WHERE role = ?1
+                 ORDER BY created_at DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![rf, lim], map_row)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| AppError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT match_id, role, focus_key, followed, note, created_at
+                 FROM focus_checkins
+                 ORDER BY created_at DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![lim], map_row)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| AppError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+}
+
+pub fn upsert_matchup_note(
+    conn: &Connection,
+    role: &str,
+    my_champion: &str,
+    enemy_champion: &str,
+    note: &str,
+) -> AppResult<MatchupNoteRecord> {
+    let clean_role = normalize_coached_role(role, "jungle");
+    let clean_my = my_champion.trim().to_ascii_lowercase();
+    let clean_enemy = enemy_champion.trim().to_ascii_lowercase();
+    let clean_note: String = note.trim().chars().take(600).collect();
+    if clean_my.is_empty() || clean_enemy.is_empty() || clean_note.is_empty() {
+        return Err(AppError::Storage(
+            "Matchup note requires myChampion, enemyChampion, and note".to_string(),
+        ));
+    }
+    let id = format!("{clean_role}:{clean_my}:{clean_enemy}");
+    let updated_at = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO matchup_notes (id, role, my_champion, enemy_champion, note, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(role, my_champion, enemy_champion) DO UPDATE SET
+            note = excluded.note,
+            updated_at = excluded.updated_at",
+        params![
+            id,
+            clean_role,
+            clean_my,
+            clean_enemy,
+            clean_note,
+            updated_at
+        ],
+    )
+    .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(MatchupNoteRecord {
+        id,
+        role: clean_role,
+        my_champion: clean_my,
+        enemy_champion: clean_enemy,
+        note: clean_note,
+        updated_at,
+    })
+}
+
+pub fn list_matchup_notes(
+    conn: &Connection,
+    role: Option<&str>,
+    my_champion: Option<&str>,
+) -> AppResult<Vec<MatchupNoteRecord>> {
+    let role_filter = role.map(|r| normalize_coached_role(r, "jungle"));
+    let my_filter = my_champion
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty());
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, role, my_champion, enemy_champion, note, updated_at
+             FROM matchup_notes
+             ORDER BY updated_at DESC
+             LIMIT 200",
+        )
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(MatchupNoteRecord {
+                id: row.get(0)?,
+                role: row.get(1)?,
+                my_champion: row.get(2)?,
+                enemy_champion: row.get(3)?,
+                note: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
+        })
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+
+    let mut out = Vec::new();
+    for r in rows {
+        let item = r.map_err(|e| AppError::Storage(e.to_string()))?;
+        if let Some(ref rf) = role_filter {
+            if item.role != *rf {
+                continue;
+            }
+        }
+        if let Some(ref mf) = my_filter {
+            if item.my_champion != *mf {
+                continue;
+            }
+        }
+        out.push(item);
+    }
+    Ok(out)
+}
+
+pub fn delete_matchup_note(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute(
+        "DELETE FROM matchup_notes WHERE id = ?1",
+        params![id.trim()],
     )
     .map_err(|e| AppError::Storage(e.to_string()))?;
     Ok(())
@@ -3185,7 +3580,7 @@ mod tests {
         let user_ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(user_ver, 8);
+        assert_eq!(user_ver, 9);
 
         let sample_detail = serde_json::json!({
             "matchId": "EUW1_9001",
@@ -3700,11 +4095,11 @@ mod tests {
         )
         .expect("seed stale baseline");
 
-        run_migrations(&conn).expect("upgrade v3 to v8");
+        run_migrations(&conn).expect("upgrade v3 to v9");
         let new_ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read new user_version");
-        assert_eq!(new_ver, 8);
+        assert_eq!(new_ver, 9);
         assert!(table_has_column(&conn, "matches_fact", "role").expect("check role col"));
         assert!(table_has_column(&conn, "match_metrics", "damage_share").expect("check dmg col"));
         let v4_role: String = conn
@@ -3993,6 +4388,58 @@ mod tests {
             )
             .expect("count ai feedback");
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn persists_v9_focus_checkins_matchup_notes_and_read_conn() {
+        let dir = std::env::temp_dir().join(format!(
+            "bj_v9_test_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        let db_path = dir.join("test.db");
+        let writer = init_database(&db_path).expect("init wal writer");
+        let reader = init_read_connection(&db_path).expect("open read connection");
+
+        save_focus_checkin(
+            &writer,
+            &FocusCheckinRecord {
+                match_id: "EUW1_V9".to_string(),
+                role: "jungle".to_string(),
+                focus_key: "cs_at_5".to_string(),
+                followed: true,
+                note: "Full clear + double scuttle".to_string(),
+                created_at: String::new(),
+            },
+        )
+        .expect("save checkin");
+
+        let checkins = list_focus_checkins(&reader, Some("jungle"), 10).expect("read checkins");
+        assert_eq!(checkins.len(), 1);
+        assert!(checkins[0].followed);
+
+        let saved_note = upsert_matchup_note(
+            &writer,
+            "jungle",
+            "LeeSin",
+            "Nidalee",
+            "Tracker ward raptors at 1:15",
+        )
+        .expect("upsert matchup note");
+        assert_eq!(saved_note.id, "jungle:leesin:nidalee");
+
+        let notes =
+            list_matchup_notes(&reader, Some("jungle"), Some("LeeSin")).expect("list notes");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].enemy_champion, "nidalee");
+
+        delete_matchup_note(&writer, &saved_note.id).expect("delete matchup note");
+        assert!(list_matchup_notes(&reader, Some("jungle"), None)
+            .expect("list empty")
+            .is_empty());
+
+        drop(reader);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

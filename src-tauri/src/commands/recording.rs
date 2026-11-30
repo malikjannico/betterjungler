@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use serde::Serialize;
-use tauri::State;
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::commands::run_blocking;
 use crate::error::{AppError, AppResult};
@@ -26,7 +27,7 @@ pub struct MatchRecordingBundle {
 
 pub(crate) fn enforce_recording_quota(
     conn: &Connection,
-    recordings_dir: &std::path::Path,
+    allowed_dirs: &[&std::path::Path],
     settings: &RecordingSettings,
     active_recording_id: Option<&str>,
 ) {
@@ -47,7 +48,7 @@ pub(crate) fn enforce_recording_quota(
         if let Ok(Some(rec)) = storage::get_recording_by_id(conn, &id) {
             let candidate = PathBuf::from(&rec.file_path);
             if candidate.exists() {
-                if !recorder::is_safe_recording_path(recordings_dir, &candidate) {
+                if !recorder::is_safe_recording_path_in_any(allowed_dirs, &candidate) {
                     continue;
                 }
                 if let Err(err) = std::fs::remove_file(&candidate) {
@@ -78,7 +79,15 @@ pub(crate) fn stop_and_finalize_active_recording(shared: &SharedState) {
             stopped.size_bytes,
             &stopped.status,
         );
-        enforce_recording_quota(&conn, &shared.recordings_dir, &rec_settings, None);
+        enforce_recording_quota(
+            &conn,
+            &[
+                shared.recordings_dir.as_path(),
+                shared.legacy_recordings_dir.as_path(),
+            ],
+            &rec_settings,
+            None,
+        );
     }
 }
 
@@ -146,7 +155,10 @@ pub async fn list_recordings(
 ) -> AppResult<Vec<RecordingRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
         storage::list_recordings(&conn, 50)
     })
     .await
@@ -160,7 +172,10 @@ pub async fn get_match_recording(
     let shared = state.inner().clone();
     let mid_clone = match_id.clone();
     let (recording, clips) = run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
         let mut rec = storage::get_recording_for_match(&conn, &mid_clone)?;
         if rec.is_none() {
             if let Ok(played_at) = conn.query_row(
@@ -168,7 +183,15 @@ pub async fn get_match_recording(
                 rusqlite::params![&mid_clone],
                 |row| row.get::<_, String>(0),
             ) {
-                rec = storage::bind_unlinked_recording_to_match(&conn, &mid_clone, &played_at)?;
+                drop(conn);
+                let write_conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+                rec =
+                    storage::bind_unlinked_recording_to_match(&write_conn, &mid_clone, &played_at)?;
+                let clips = match &rec {
+                    Some(r) => storage::list_recording_clips(&write_conn, &r.id)?,
+                    None => Vec::new(),
+                };
+                return Ok((rec, clips));
             }
         }
         let clips = match &rec {
@@ -232,7 +255,14 @@ pub async fn delete_recording(
         let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
         if let Some(existing) = storage::get_recording_by_id(&conn, &recording_id)? {
             let candidate = PathBuf::from(&existing.file_path);
-            if candidate.exists() && recorder::is_safe_recording_path(&s.recordings_dir, &candidate)
+            if candidate.exists()
+                && recorder::is_safe_recording_path_in_any(
+                    &[
+                        s.recordings_dir.as_path(),
+                        s.legacy_recordings_dir.as_path(),
+                    ],
+                    &candidate,
+                )
             {
                 std::fs::remove_file(&candidate).map_err(|e| {
                     AppError::Storage(format!(
@@ -329,6 +359,96 @@ pub async fn delete_recording_clip(
     run_blocking(&shared, move |s| {
         let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
         storage::delete_recording_clip(&conn, &clip_id)
+    })
+    .await
+}
+
+pub(crate) fn record_live_bookmark_sync(
+    shared: &SharedState,
+    label: Option<String>,
+    game_time_sec: Option<f64>,
+) -> Value {
+    let live_sec = game_time_sec
+        .filter(|t| t.is_finite() && *t >= 0.0)
+        .or_else(|| {
+            shared.runtime.lock().ok().and_then(|rt| {
+                rt.live_game
+                    .as_ref()
+                    .and_then(|g| g.pointer("/gameData/gameTime").and_then(|v| v.as_f64()))
+            })
+        })
+        .unwrap_or(0.0);
+    let mins = (live_sec.floor() as i64) / 60;
+    let secs = (live_sec.floor() as i64) % 60;
+    let formatted_clock = format!("{mins}:{secs:02}");
+    let clean_label = label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(100).collect::<String>())
+        .unwrap_or_else(|| format!("Bookmark @ {formatted_clock}"));
+
+    if let Some((rec_id, _elapsed)) = shared.recorder.current_elapsed_sec() {
+        if let Ok(conn) = shared.db.lock() {
+            let now = chrono::Utc::now();
+            let seq = shared.clip_seq.fetch_add(1, Ordering::Relaxed);
+            let clip = RecordingClipRecord {
+                id: format!("clip-{}-{seq}", now.timestamp_millis()),
+                recording_id: rec_id,
+                match_id: None,
+                label: clean_label.clone(),
+                kind: "bookmark".to_string(),
+                game_time_sec: live_sec,
+                start_sec: (live_sec - 12.0).max(0.0),
+                end_sec: live_sec + 6.0,
+                pinned: true,
+                created_at: now.to_rfc3339(),
+                notes: "Live bookmark hotkey".to_string(),
+                tags: vec!["live-bookmark".to_string()],
+            };
+            if storage::upsert_recording_clip(&conn, &clip).is_ok() {
+                return serde_json::json!({
+                    "label": clip.label,
+                    "gameTimeSec": clip.game_time_sec,
+                    "savedToClip": true,
+                    "clipId": clip.id,
+                    "createdAt": clip.created_at,
+                });
+            }
+        }
+    }
+
+    serde_json::json!({
+        "label": clean_label,
+        "gameTimeSec": live_sec,
+        "savedToClip": false,
+        "clipId": null,
+        "createdAt": chrono::Utc::now().to_rfc3339(),
+    })
+}
+
+pub(crate) fn trigger_live_bookmark(
+    app: &AppHandle,
+    shared: &SharedState,
+    label: Option<String>,
+    game_time_sec: Option<f64>,
+) -> Value {
+    let payload = record_live_bookmark_sync(shared, label, game_time_sec);
+    let _ = app.emit_to("hud", "hud-bookmark-saved", payload.clone());
+    let _ = app.emit_to("main", "hud-bookmark-saved", payload.clone());
+    payload
+}
+
+#[tauri::command]
+pub async fn save_live_bookmark(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+    label: Option<String>,
+    game_time_sec: Option<f64>,
+) -> AppResult<Value> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        Ok(trigger_live_bookmark(&app, s, label, game_time_sec))
     })
     .await
 }

@@ -6,11 +6,12 @@ import {
   Crosshair,
   Eye,
   Flame,
+  Monitor,
   Shield,
   Swords,
   Timer,
 } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { buildRoutesForSide, buildWardSpotsForSide } from '../data/jungleKnowledgePack';
 import {
   ADC_FORBIDDEN_ITEM_IDS,
@@ -28,10 +29,13 @@ import {
   formatClock,
   resolveSelfPlayer,
 } from '../domain/liveCoachEngine';
+import { evaluatePracticeTrial } from '../domain/practiceTrials';
 import type { LivePlayedRole } from '../domain/sessionContext';
+import { evaluateObjectiveAudioCallouts } from '../services/audioCalloutService';
 import { getItemIconUrl } from '../services/ddragonService';
 import type {
   AdaptiveBuildPlan,
+  AudioCalloutsMode,
   ItemRecommendation,
   MacroCue,
   ObjectiveWindow,
@@ -64,6 +68,8 @@ interface LiveCoachViewProps {
   adcPersonalLearning?: Parameters<typeof resolveAdcCsTarget>[0];
   /** Controls visibility of adaptive item build & trinket advice. */
   showAdaptiveBuilds?: boolean;
+  audioCalloutsEnabled?: boolean;
+  audioCalloutsMode?: AudioCalloutsMode;
 }
 
 const OFF_ROLE_SUPPRESSION_NOTE =
@@ -99,9 +105,28 @@ export function LiveCoachView({
   adcWinPlan = null,
   adcPersonalLearning = null,
   showAdaptiveBuilds = true,
+  audioCalloutsEnabled = false,
+  audioCalloutsMode = 'chime',
 }: LiveCoachViewProps) {
   const effectiveRole: LivePlayedRole = playedRole ?? (isJungleRole ? 'jungle' : 'off_role');
   const effectiveSide: MapSide = mapSide ?? adcWinPlan?.mapSide ?? 'blue';
+  const [secondMonitorBoard, setSecondMonitorBoard] = useState(false);
+  const [showPracticeTrial, setShowPracticeTrial] = useState(false);
+  const announcedCalloutsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (phase !== 'in_game' || !liveData) return;
+    evaluateObjectiveAudioCallouts(
+      objectives,
+      { enabled: audioCalloutsEnabled, mode: audioCalloutsMode },
+      announcedCalloutsRef.current
+    );
+  }, [phase, liveData, objectives, audioCalloutsEnabled, audioCalloutsMode]);
+
+  const practiceTrial = useMemo(
+    () => evaluatePracticeTrial(liveData, effectiveRole),
+    [liveData, effectiveRole]
+  );
 
   const routes = useMemo(
     () => winPlan?.routes ?? buildRoutesForSide(effectiveSide, 'bot', 'full_clear'),
@@ -142,9 +167,80 @@ export function LiveCoachView({
 
   return (
     <div className="m3-view-enter space-y-4 pt-2">
-      <RoleBanner role={effectiveRole} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <RoleBanner role={effectiveRole} />
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            aria-pressed={secondMonitorBoard}
+            onClick={() => setSecondMonitorBoard((prev) => !prev)}
+            className={cx(
+              'm3-label-m m3-focus-ring flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-semibold transition',
+              secondMonitorBoard
+                ? 'border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                : 'border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-on-surface)]'
+            )}
+          >
+            <Monitor className="h-3.5 w-3.5" aria-hidden />
+            {secondMonitorBoard ? 'Standard View' : 'Second-Monitor Board'}
+          </button>
+          <button
+            type="button"
+            aria-pressed={showPracticeTrial || practiceTrial.isPracticeTool}
+            onClick={() => setShowPracticeTrial((prev) => !prev)}
+            className={cx(
+              'm3-label-m m3-focus-ring flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-semibold transition',
+              showPracticeTrial || practiceTrial.isPracticeTool
+                ? 'border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+                : 'border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-on-surface)]'
+            )}
+          >
+            Practice Trials
+          </button>
+        </div>
+      </div>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(240px,300px)_1fr]">
+      {(practiceTrial.isPracticeTool || showPracticeTrial) && (
+        <M3Card variant="hero" as="section" aria-label="Practice Tool Trials" className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="m3-title-m">{practiceTrial.drillTitle}</h3>
+              <p className={cx('m3-body-s', MUTED)}>{practiceTrial.summary}</p>
+            </div>
+            <M3Chip
+              size="sm"
+              tone={
+                practiceTrial.tier === 'S'
+                  ? 'success'
+                  : practiceTrial.tier === 'A'
+                    ? 'primary'
+                    : 'plain'
+              }
+            >
+              Tier: {practiceTrial.tier} · {practiceTrial.currentCs} CS ({practiceTrial.csPerMin.toFixed(1)}/m)
+            </M3Chip>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {practiceTrial.checkpoints.map((cp) => (
+              <M3Chip key={cp.label} size="sm" tone={cp.passed ? 'success' : 'plain'} className={ON_SURFACE}>
+                {cp.passed ? '✓ ' : ''}
+                {cp.label}
+              </M3Chip>
+            ))}
+          </div>
+        </M3Card>
+      )}
+
+      <div
+        className={cx(
+          'grid gap-4',
+          secondMonitorBoard
+            ? 'lg:grid-cols-2 xl:grid-cols-[minmax(240px,280px)_minmax(0,1fr)_minmax(260px,340px)]'
+            : 'lg:grid-cols-[minmax(240px,300px)_1fr]'
+        )}
+      >
         <TelemetryHero
           role={effectiveRole}
           gameTime={gameTime}
@@ -156,6 +252,7 @@ export function LiveCoachView({
           teamItemGoldDelta={buildPlan?.teamItemGoldDelta}
         />
         <ObjectiveBoard objectives={objectives} gameTime={gameTime} />
+        {secondMonitorBoard && <MacroCuesCard title="Live Macro Cues" cues={macroCues} />}
       </div>
 
       {effectiveRole === 'off_role' && (

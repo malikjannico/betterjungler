@@ -19,13 +19,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm audit --omit=dev --audit-level=high
       - run: node scripts/check-version.mjs
+      - run: node scripts/check-contrast.mjs
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run test
       - run: npm run build
+      - name: Typecheck Cloudflare Proxy Worker
+        run: npx --no-install tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck proxy/src/index.ts
 
   rust-tauri:
     name: Rust & Tauri Backend (Fmt, Clippy, Test)
@@ -36,7 +39,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:

@@ -17,6 +17,7 @@
     "allow-get-active-patch-pack",
     "allow-get-cached-matches",
     "allow-get-personal-learning-snapshot",
-    "allow-get-climb-goals"
+    "allow-get-climb-goals",
+    "allow-save-live-bookmark"
   ]
 }

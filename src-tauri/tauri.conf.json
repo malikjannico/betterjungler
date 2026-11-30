@@ -20,10 +20,7 @@
         "minHeight": 680,
         "resizable": true,
         "decorations": false,
-        "transparent": true,
-        "windowEffects": {
-          "effects": ["mica", "acrylic"]
-        },
+        "transparent": false,
         "alwaysOnTop": false,
         "skipTaskbar": false,
         "center": true
@@ -47,7 +44,7 @@
     "security": {
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/recordings/**"]
+        "scope": ["$APPLOCALDATA/recordings/**", "$APPDATA/recordings/**"]
       },
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://ddragon.leagueoflegends.com data:; media-src 'self' asset: http://asset.localhost https://asset.localhost blob:; connect-src 'self' https://ddragon.leagueoflegends.com ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
     }

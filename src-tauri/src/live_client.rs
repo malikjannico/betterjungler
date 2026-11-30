@@ -318,8 +318,8 @@ mod tests {
     ) -> Value {
         json!({
             "activePlayer": {
-                "summonerName": "malikjannico#malik",
-                "riotId": "malikjannico#malik",
+                "summonerName": "PlayerOne#EUW",
+                "riotId": "PlayerOne#EUW",
                 "level": 13,
                 "currentGold": 500.0,
                 "championStats": {
@@ -334,8 +334,8 @@ mod tests {
             },
             "allPlayers": [
                 {
-                    "summonerName": "malikjannico#malik",
-                    "riotId": "malikjannico#malik",
+                    "summonerName": "PlayerOne#EUW",
+                    "riotId": "PlayerOne#EUW",
                     "championName": champ,
                     "position": pos,
                     "team": "ORDER",

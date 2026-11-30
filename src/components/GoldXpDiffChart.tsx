@@ -16,7 +16,7 @@ export function GoldXpDiffChart({
   activeSecond,
   onSelectSecond,
 }: GoldXpDiffChartProps) {
-  const gradId = useId();
+  const clipId = useId();
   const [metric, setMetric] = useState<'goldDiff' | 'xpDiff'>('goldDiff');
   const series = useMemo(() => buildGoldXpSeries(match), [match]);
   const [internalIdx, setInternalIdx] = useState<number>(
@@ -66,8 +66,8 @@ export function GoldXpDiffChart({
   const lastCoord = coords[coords.length - 1]!;
   const areaPolygon = `${firstCoord.x},${zeroY} ${polyline} ${lastCoord.x},${zeroY}`;
   const activeCoord = coords[Math.min(controlledIdx, coords.length - 1)] ?? firstCoord;
-  const clipPosId = `${gradId}-pos`;
-  const clipNegId = `${gradId}-neg`;
+  const clipPosId = `${clipId}-pos`;
+  const clipNegId = `${clipId}-neg`;
   const isLaneRole = Boolean(match.role && match.role !== 'JUNGLE');
   const opponentLabel = isLaneRole
     ? match.laneOpponentName || match.laneOpponentChampionId
@@ -86,7 +86,7 @@ export function GoldXpDiffChart({
     .map((ev, idx) => {
       const minuteFrac = Math.max(0, Math.min(maxMinute, ev.timestampSec / 60));
       const x = padX + (minuteFrac / maxMinute) * (width - padX * 2);
-      let color = 'var(--bj-warn)';
+      let color = 'var(--bj-warning)';
       let label = `Objective @ ${formatClock(ev.timestampSec)}`;
       if (ev.type === 'CHAMPION_KILL') {
         if (ev.victimId === match.playerParticipantId) {
@@ -111,16 +111,18 @@ export function GoldXpDiffChart({
   return (
     <M3Card variant="module" className="!p-5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold text-white">
+        <h3 className="m3-title-s text-[var(--md-sys-color-on-surface)]">
           {metric === 'goldDiff' ? 'Gold' : 'XP'} Diff vs {opponentLabel}
         </h3>
 
         <div className="flex items-center gap-3 text-[11px]">
-          <span className="text-slate-400">
+          <span className="m3-muted">
             Peak Lead:{' '}
             <strong
               className={`tabular-nums ${
-                peakMetricLead > 0 ? 'text-[var(--bj-ally)]' : 'text-slate-300'
+                peakMetricLead > 0
+                  ? 'text-[var(--bj-ally)]'
+                  : 'text-[var(--md-sys-color-on-surface)]'
               }`}
             >
               {peakMetricLead > 0
@@ -131,15 +133,15 @@ export function GoldXpDiffChart({
             </strong>
           </span>
 
-          <div className="lg-segmented flex gap-0.5">
+          <div className="inline-flex items-center rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] p-0.5">
             <button
               type="button"
               aria-pressed={metric === 'goldDiff'}
               onClick={() => setMetric('goldDiff')}
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+              className={`m3-focus-ring rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
                 metric === 'goldDiff'
-                  ? 'lg-segment-active font-semibold'
-                  : 'border border-transparent text-slate-400 hover:text-slate-200'
+                  ? 'bg-[var(--md-sys-color-secondary-container)] font-semibold text-[var(--md-sys-color-on-secondary-container)]'
+                  : 'text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]'
               }`}
             >
               Gold Diff
@@ -148,10 +150,10 @@ export function GoldXpDiffChart({
               type="button"
               aria-pressed={metric === 'xpDiff'}
               onClick={() => setMetric('xpDiff')}
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+              className={`m3-focus-ring rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
                 metric === 'xpDiff'
-                  ? 'lg-segment-active font-semibold'
-                  : 'border border-transparent text-slate-400 hover:text-slate-200'
+                  ? 'bg-[var(--md-sys-color-secondary-container)] font-semibold text-[var(--md-sys-color-on-secondary-container)]'
+                  : 'text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]'
               }`}
             >
               XP Diff
@@ -194,11 +196,12 @@ export function GoldXpDiffChart({
             selectIndex(coords.length - 1);
           }
         }}
-        className="lg-inset p-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+        className="m3-focus-ring rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-lowest)] p-2"
       >
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          aria-hidden="true"
+          role="img"
+          aria-label={`${metric === 'goldDiff' ? 'Gold' : 'XP'} difference timeline chart against ${opponentLabel}`}
           className="w-full rounded-[10px]"
         >
           <defs>
@@ -215,11 +218,11 @@ export function GoldXpDiffChart({
             y1={zeroY}
             x2={width - padX}
             y2={zeroY}
-            stroke="rgba(255,255,255,0.16)"
+            stroke="var(--md-sys-color-outline-variant)"
             strokeDasharray="4 4"
             strokeWidth="1"
           />
-          <text x={8} y={zeroY + 3} fill="#64748b" fontSize="10">
+          <text x={8} y={zeroY + 3} fill="var(--md-sys-color-on-surface-variant)" fontSize="10">
             0
           </text>
           <text x={6} y={14} fill="var(--bj-ally)" fontSize="10">
@@ -235,7 +238,7 @@ export function GoldXpDiffChart({
           <polyline
             points={polyline}
             fill="none"
-            stroke="#e2e8f0"
+            stroke="var(--md-sys-color-on-surface)"
             strokeWidth="2.2"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -246,7 +249,7 @@ export function GoldXpDiffChart({
             y1={padY / 2}
             x2={activeCoord.x}
             y2={height - padY / 2}
-            stroke="rgba(255,255,255,0.28)"
+            stroke="var(--md-sys-color-outline)"
             strokeDasharray="3 3"
             strokeWidth="1"
           />
@@ -262,8 +265,8 @@ export function GoldXpDiffChart({
               <polygon
                 points={`${pin.x},${height - 14} ${pin.x + 3.5},${height - 10} ${pin.x},${height - 6} ${pin.x - 3.5},${height - 10}`}
                 fill={pin.color}
-                stroke="rgba(10,14,19,0.8)"
-                strokeWidth="0.8"
+                stroke="var(--md-sys-color-surface-container-lowest)"
+                strokeWidth="0.9"
               />
             </g>
           ))}
@@ -286,7 +289,7 @@ export function GoldXpDiffChart({
                   cy={c.y}
                   r={isSelected ? 5 : 3.5}
                   fill={val >= 0 ? 'var(--bj-ally)' : 'var(--bj-enemy)'}
-                  stroke={isSelected ? '#ffffff' : 'none'}
+                  stroke={isSelected ? 'var(--md-sys-color-on-surface)' : 'none'}
                   strokeWidth="1.5"
                 />
               </g>
@@ -295,10 +298,32 @@ export function GoldXpDiffChart({
         </svg>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center justify-between text-[11px] text-slate-400">
+      <table className="sr-only">
+        <caption>{metric === 'goldDiff' ? 'Gold' : 'XP'} and CS difference by minute</caption>
+        <thead>
+          <tr>
+            <th>Minute</th>
+            <th>Gold Diff</th>
+            <th>XP Diff</th>
+            <th>CS Diff</th>
+          </tr>
+        </thead>
+        <tbody>
+          {series.points.map((pt) => (
+            <tr key={pt.minute}>
+              <td>{pt.minute}m</td>
+              <td>{pt.goldDiff}</td>
+              <td>{pt.xpDiff}</td>
+              <td>{pt.csDiff}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <div className="mt-2 flex flex-wrap items-center justify-between text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
         <span>
           Cursor{' '}
-          <strong className="tabular-nums text-white">
+          <strong className="tabular-nums text-[var(--md-sys-color-on-surface)]">
             {formatClock(activeSecond ?? activeCoord.pt.minute * 60)}
           </strong>{' '}
           · Gold{' '}
@@ -320,13 +345,15 @@ export function GoldXpDiffChart({
             {activeCoord.pt.xpDiff}
           </strong>
           {' · '}CS{' '}
-          <strong className="tabular-nums text-slate-200">
+          <strong className="tabular-nums text-[var(--md-sys-color-on-surface)]">
             {activeCoord.pt.csDiff >= 0 ? '+' : ''}
             {activeCoord.pt.csDiff}
           </strong>
         </span>
         {series.swingMinute !== null && (
-          <span className="text-[var(--bj-warn)]">Momentum swing @ {series.swingMinute}:00</span>
+          <span className="font-medium text-[var(--bj-warning)]">
+            Momentum swing @ {series.swingMinute}:00
+          </span>
         )}
       </div>
     </M3Card>

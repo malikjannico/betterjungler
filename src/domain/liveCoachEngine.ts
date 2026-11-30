@@ -1230,8 +1230,8 @@ export function computeMacroGuidance(
         score: 73,
         tag: 'THREAT',
         source: 'standard',
-        title: `Respect fed ${topFed.player.championName} (${topFed.player.scores.kills}K · ${topFed.completedItems} items)`,
-        detail: 'Track their lane pressure on minimap and shadow carries instead of over-chasing.',
+        title: `High threat: ${topFed.player.championName} (${topFed.player.scores.kills}K · ${topFed.completedItems} items)`,
+        detail: 'Minimap lane pressure & carry peel take priority over deep chases.',
       });
     }
   }
@@ -1245,10 +1245,10 @@ export function computeMacroGuidance(
       score: 66,
       source: 'standard',
       title: winPlan
-        ? `Play around ${winPlan.strongSide.toUpperCase()} lane & tower plates`
-        : 'Convert ganks into wave shove & tower plates',
+        ? `${winPlan.strongSide.toUpperCase()} strong-side wave & plate window`
+        : 'Post-gank wave shove & tower plate window',
       detail:
-        'After a successful gank or enemy recall, help shove the wave into tower for plates & tempo before resetting.',
+        'Wave crash after enemy recall or pick opens tower plates and clean reset timing.',
     });
   } else if (gameTime >= 900) {
     cues.push({
@@ -1257,9 +1257,9 @@ export function computeMacroGuidance(
       priority: 'normal',
       score: 58,
       source: 'standard',
-      title: 'Cross-map trade & deep vision',
+      title: 'Opposite quadrant open · cross-map window',
       detail:
-        'Whenever enemy jungler shows on the opposite side of the map, immediately take their quadrant camps or push opposite lane/objective.',
+        'When enemy jungler shows opposite map, opposite quadrant camps and lane towers are uncontested.',
     });
   }
 
@@ -1273,9 +1273,9 @@ export function computeMacroGuidance(
     priority: lowVision ? 'high' : 'normal',
     score: lowVision ? 64 : 38,
     source: 'standard',
-    title: `Vision Control (${wardScorePerMin} ward score/min)`,
+    title: `Vision Pace (${wardScorePerMin} ward score/min)`,
     detail:
-      'Place Control Wards in river/pit entrances 45s prior to Dragon/Baron; use Oracle Lens when entering enemy jungle.',
+      'River & pit Control Ward window opens 45s prior to Dragon/Baron alongside Oracle Lens sweep.',
   });
 
   // 8. Push lanes reminder late
@@ -1286,8 +1286,8 @@ export function computeMacroGuidance(
       priority: 'normal',
       score: 54,
       source: 'standard',
-      title: 'Push side & mid waves before grouping',
-      detail: 'Push mid/side waves past river first so enemies lose CS & cannot contest Baron/Dragon unseen.',
+      title: 'Side & mid wave priority before objective spawn',
+      detail: 'Advancing waves past river anchors minimap vision before Dragon/Baron contests.',
     });
   }
 

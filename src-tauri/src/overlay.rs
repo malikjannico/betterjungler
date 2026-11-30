@@ -23,6 +23,7 @@ const MARGIN: f64 = 16.0;
 pub struct HudPreferencesPayload {
     pub hud_corner: String,
     pub overlay_hotkey: String,
+    pub bookmark_hotkey: String,
     pub hud_opacity: u8,
     pub hud_scale: u16,
     pub hud_monitor: String,
@@ -39,6 +40,7 @@ pub struct OverlayController {
     unlocked_since: Arc<Mutex<Option<std::time::Instant>>>,
     prefs: Arc<Mutex<HudPreferencesPayload>>,
     current_hotkey: Arc<Mutex<Option<String>>>,
+    current_bookmark_hotkey: Arc<Mutex<Option<String>>>,
 }
 
 impl Default for OverlayController {
@@ -49,6 +51,7 @@ impl Default for OverlayController {
             prefs: Arc::new(Mutex::new(HudPreferencesPayload {
                 hud_corner: "beside-minimap".to_string(),
                 overlay_hotkey: "Alt+J".to_string(),
+                bookmark_hotkey: "Alt+K".to_string(),
                 hud_opacity: 80,
                 hud_scale: 100,
                 hud_monitor: "primary".to_string(),
@@ -59,25 +62,100 @@ impl Default for OverlayController {
                 hud_widgets: default_hud_widgets(),
             })),
             current_hotkey: Arc::new(Mutex::new(None)),
+            current_bookmark_hotkey: Arc::new(Mutex::new(None)),
         }
     }
 }
 
-pub fn parse_shortcut_preset(spec: &str) -> Shortcut {
-    match spec.trim() {
-        "Alt+B" => Shortcut::new(Some(Modifiers::ALT), Code::KeyB),
-        "Ctrl+Shift+J" => Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyJ),
-        "F8" => Shortcut::new(None, Code::F8),
-        _ => Shortcut::new(Some(Modifiers::ALT), Code::KeyJ),
+fn parse_key_code(token: &str) -> Option<Code> {
+    let upper = token.trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "A" => Some(Code::KeyA),
+        "B" => Some(Code::KeyB),
+        "C" => Some(Code::KeyC),
+        "D" => Some(Code::KeyD),
+        "E" => Some(Code::KeyE),
+        "F" => Some(Code::KeyF),
+        "G" => Some(Code::KeyG),
+        "H" => Some(Code::KeyH),
+        "I" => Some(Code::KeyI),
+        "J" => Some(Code::KeyJ),
+        "K" => Some(Code::KeyK),
+        "L" => Some(Code::KeyL),
+        "M" => Some(Code::KeyM),
+        "N" => Some(Code::KeyN),
+        "O" => Some(Code::KeyO),
+        "P" => Some(Code::KeyP),
+        "Q" => Some(Code::KeyQ),
+        "R" => Some(Code::KeyR),
+        "S" => Some(Code::KeyS),
+        "T" => Some(Code::KeyT),
+        "U" => Some(Code::KeyU),
+        "V" => Some(Code::KeyV),
+        "W" => Some(Code::KeyW),
+        "X" => Some(Code::KeyX),
+        "Y" => Some(Code::KeyY),
+        "Z" => Some(Code::KeyZ),
+        "0" => Some(Code::Digit0),
+        "1" => Some(Code::Digit1),
+        "2" => Some(Code::Digit2),
+        "3" => Some(Code::Digit3),
+        "4" => Some(Code::Digit4),
+        "5" => Some(Code::Digit5),
+        "6" => Some(Code::Digit6),
+        "7" => Some(Code::Digit7),
+        "8" => Some(Code::Digit8),
+        "9" => Some(Code::Digit9),
+        "F6" => Some(Code::F6),
+        "F7" => Some(Code::F7),
+        "F8" => Some(Code::F8),
+        "F9" => Some(Code::F9),
+        "F10" => Some(Code::F10),
+        "F11" => Some(Code::F11),
+        "F12" => Some(Code::F12),
+        _ => None,
     }
 }
 
-pub fn normalize_hud_scale(raw: u16) -> u16 {
-    match raw {
-        125 => 125,
-        150 => 150,
-        _ => 100,
+pub fn try_parse_shortcut(spec: &str) -> Option<Shortcut> {
+    let parts: Vec<&str> = spec
+        .trim()
+        .split('+')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    match parts.as_slice() {
+        [single] => {
+            let upper = single.to_ascii_uppercase();
+            if matches!(
+                upper.as_str(),
+                "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12"
+            ) {
+                parse_key_code(&upper).map(|c| Shortcut::new(None, c))
+            } else {
+                None
+            }
+        }
+        [m1, key] if m1.eq_ignore_ascii_case("Alt") => {
+            parse_key_code(key).map(|c| Shortcut::new(Some(Modifiers::ALT), c))
+        }
+        [m1, m2, key]
+            if (m1.eq_ignore_ascii_case("Ctrl") || m1.eq_ignore_ascii_case("Control"))
+                && m2.eq_ignore_ascii_case("Shift") =>
+        {
+            parse_key_code(key)
+                .map(|c| Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), c))
+        }
+        _ => None,
     }
+}
+
+pub fn parse_shortcut_preset(spec: &str) -> Shortcut {
+    try_parse_shortcut(spec).unwrap_or_else(|| Shortcut::new(Some(Modifiers::ALT), Code::KeyJ))
+}
+
+pub fn normalize_hud_scale(raw: u16) -> u16 {
+    raw.clamp(90, 200)
 }
 
 #[cfg(test)]
@@ -215,21 +293,32 @@ impl OverlayController {
         app: Option<&AppHandle>,
         corner: &str,
         hotkey: &str,
+        bookmark_hotkey: Option<&str>,
         opacity: u8,
         scale: u16,
         monitor: &str,
         minimap_side: &str,
     ) {
-        let prev = self
-            .prefs
-            .lock()
-            .ok()
-            .map(|g| (g.hud_x, g.hud_y, g.hud_locked, g.hud_widgets.clone()));
-        let (hud_x, hud_y, hud_locked, hud_widgets) =
-            prev.unwrap_or_else(|| (None, None, true, default_hud_widgets()));
+        let prev = self.prefs.lock().ok().map(|g| {
+            (
+                g.hud_x,
+                g.hud_y,
+                g.hud_locked,
+                g.hud_widgets.clone(),
+                g.bookmark_hotkey.clone(),
+            )
+        });
+        let (hud_x, hud_y, hud_locked, hud_widgets, prev_bookmark) =
+            prev.unwrap_or_else(|| (None, None, true, default_hud_widgets(), "Alt+K".to_string()));
+        let resolved_bookmark = bookmark_hotkey
+            .map(str::trim)
+            .filter(|s| try_parse_shortcut(s).is_some())
+            .map(ToString::to_string)
+            .unwrap_or(prev_bookmark);
         let next = HudPreferencesPayload {
             hud_corner: corner.to_string(),
             overlay_hotkey: hotkey.to_string(),
+            bookmark_hotkey: resolved_bookmark,
             hud_opacity: opacity.clamp(70, 100),
             hud_scale: normalize_hud_scale(scale),
             hud_monitor: if monitor == "active" {
@@ -371,6 +460,7 @@ impl OverlayController {
                 .unwrap_or_else(|_| HudPreferencesPayload {
                     hud_corner: "beside-minimap".to_string(),
                     overlay_hotkey: "Alt+J".to_string(),
+                    bookmark_hotkey: "Alt+K".to_string(),
                     hud_opacity: 80,
                     hud_scale: 100,
                     hud_monitor: "primary".to_string(),
@@ -458,7 +548,19 @@ impl OverlayController {
     /// binding, leaving the previous shortcut intact if registration fails.
     pub fn rebind_hotkey(&self, app: &AppHandle, hotkey: &str) -> AppResult<()> {
         let trimmed = hotkey.trim();
-        let new_shortcut = parse_shortcut_preset(trimmed);
+        let new_shortcut = try_parse_shortcut(trimmed).ok_or_else(|| {
+            AppError::Overlay(format!(
+                "Unsupported overlay hotkey '{trimmed}'. Use Alt+<Key>, Ctrl+Shift+<Key>, or F6-F12."
+            ))
+        })?;
+        let bookmark_spec = self.active_bookmark_hotkey();
+        if let Some(bm) = bookmark_spec.as_deref() {
+            if try_parse_shortcut(bm) == Some(new_shortcut) {
+                return Err(AppError::Overlay(
+                    "Overlay toggle hotkey cannot match the live bookmark hotkey.".to_string(),
+                ));
+            }
+        }
         let prev_spec = self.current_hotkey.lock().ok().and_then(|g| g.clone());
         if prev_spec.as_deref() == Some(trimmed) {
             return Ok(());
@@ -502,19 +604,86 @@ impl OverlayController {
             .ok()
             .and_then(|guard| guard.clone())
     }
+
+    pub fn active_bookmark_hotkey(&self) -> Option<String> {
+        self.current_bookmark_hotkey
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    pub fn rebind_bookmark_hotkey(
+        &self,
+        app: &AppHandle,
+        hotkey: &str,
+        on_trigger: Arc<dyn Fn(&AppHandle) + Send + Sync>,
+    ) -> AppResult<()> {
+        let trimmed = hotkey.trim();
+        let new_shortcut = try_parse_shortcut(trimmed).ok_or_else(|| {
+            AppError::Overlay(format!(
+                "Unsupported bookmark hotkey '{trimmed}'. Use Alt+<Key>, Ctrl+Shift+<Key>, or F6-F12."
+            ))
+        })?;
+        if let Some(toggle_spec) = self.active_hotkey() {
+            if try_parse_shortcut(&toggle_spec) == Some(new_shortcut) {
+                return Err(AppError::Overlay(
+                    "Bookmark hotkey cannot match the HUD toggle hotkey.".to_string(),
+                ));
+            }
+        }
+        let prev_spec = self
+            .current_bookmark_hotkey
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        if prev_spec.as_deref() == Some(trimmed) {
+            return Ok(());
+        }
+
+        app.global_shortcut()
+            .on_shortcut(new_shortcut, move |handle, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    on_trigger(handle);
+                }
+            })
+            .map_err(|e| AppError::Overlay(format!("Could not bind {trimmed}: {e}")))?;
+
+        if let Some(old_spec) = prev_spec {
+            if let Some(old_shortcut) = try_parse_shortcut(&old_spec) {
+                if old_shortcut != new_shortcut {
+                    let _ = app.global_shortcut().unregister(old_shortcut);
+                }
+            }
+        }
+        if let Ok(mut guard) = self.current_bookmark_hotkey.lock() {
+            *guard = Some(trimmed.to_string());
+        }
+        if let Ok(mut guard) = self.prefs.lock() {
+            guard.bookmark_hotkey = trimmed.to_string();
+        }
+        Ok(())
+    }
 }
 
 pub fn setup_overlay_controls(
     app: &AppHandle,
     controller: OverlayController,
     initial_hotkey: &str,
+    initial_bookmark_hotkey: &str,
     on_toggle_lock: Arc<dyn Fn(&AppHandle) + Send + Sync>,
+    on_bookmark: Arc<dyn Fn(&AppHandle) + Send + Sync>,
     on_quit: Arc<dyn Fn(&AppHandle) + Send + Sync>,
 ) -> AppResult<()> {
     if let Err(err) = controller.rebind_hotkey(app, initial_hotkey) {
         tracing::warn!(
             error = %err,
             "Failed to bind initial overlay hotkey; continuing with tray controls"
+        );
+    }
+    if let Err(err) = controller.rebind_bookmark_hotkey(app, initial_bookmark_hotkey, on_bookmark) {
+        tracing::warn!(
+            error = %err,
+            "Failed to bind initial bookmark hotkey; continuing with tray controls"
         );
     }
 
@@ -583,13 +752,22 @@ mod tests {
     fn parses_supported_shortcut_presets() {
         let expected_alt_j = Shortcut::new(Some(Modifiers::ALT), Code::KeyJ);
         let expected_alt_b = Shortcut::new(Some(Modifiers::ALT), Code::KeyB);
+        let expected_alt_k = Shortcut::new(Some(Modifiers::ALT), Code::KeyK);
         let expected_ctrl_shift_j =
             Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyJ);
         let expected_f8 = Shortcut::new(None, Code::F8);
+        let expected_f9 = Shortcut::new(None, Code::F9);
         assert_eq!(parse_shortcut_preset("Alt+J"), expected_alt_j);
         assert_eq!(parse_shortcut_preset("Alt+B"), expected_alt_b);
+        assert_eq!(parse_shortcut_preset("Alt+K"), expected_alt_k);
         assert_eq!(parse_shortcut_preset("Ctrl+Shift+J"), expected_ctrl_shift_j);
         assert_eq!(parse_shortcut_preset("F8"), expected_f8);
+        assert_eq!(try_parse_shortcut("F9"), Some(expected_f9));
+        assert!(try_parse_shortcut("Ctrl+Alt+Delete").is_none());
+        assert_eq!(normalize_hud_scale(90), 90);
+        assert_eq!(normalize_hud_scale(200), 200);
+        assert_eq!(normalize_hud_scale(50), 90);
+        assert_eq!(normalize_hud_scale(300), 200);
     }
 
     #[test]

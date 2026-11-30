@@ -5,26 +5,30 @@ interface HudCardProps {
   className?: string;
   urgent?: boolean;
   pill?: boolean;
+  dimmed?: boolean;
   testId?: string;
 }
 
 /**
- * Sharp broadcast-inspired translucent HUD plate with single-layer alpha via --hud-alpha
- * and accessible colorblind-safe outer ring on urgent telemetry.
+ * Broadcast-inspired translucent HUD plate backed by shared tokens.css custom properties,
+ * Okabe-Ito urgent edge ring, idle dimming, and 150ms cross-fade state transitions.
  */
 export function HudCard({
   children,
   className = '',
   urgent = false,
   pill = false,
+  dimmed = false,
   testId,
 }: HudCardProps) {
   return (
     <div
       data-testid={testId}
-      className={`hud-card text-xs text-white/[0.95] ${
-        pill ? 'rounded-[4px]' : ''
-      } ${urgent ? 'ring-1 ring-[var(--bj-warning,#f59e0b)]/85' : ''} ${className}`}
+      className={`hud-plate text-xs text-[var(--hud-text-1,#eef4f2)] transition-opacity duration-150 ${
+        pill ? 'rounded-[8px]' : ''
+      } ${urgent ? 'ring-1 ring-[var(--hud-state-caution,#fbbf24)]/85' : ''} ${
+        dimmed ? 'opacity-80' : 'opacity-100'
+      } ${className}`}
     >
       {children}
     </div>

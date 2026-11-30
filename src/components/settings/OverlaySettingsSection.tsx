@@ -1,8 +1,17 @@
-import { useId } from 'react';
-import { CircleCheck, Lock, LockOpen, RotateCcw, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
+import {
+  CircleCheck,
+  Keyboard,
+  Lock,
+  LockOpen,
+  RotateCcw,
+  ShieldCheck,
+  TriangleAlert,
+} from 'lucide-react';
 import { HUD_LAYOUT_PRESETS } from '../../domain/hudModel';
 import { DEFAULT_HUD_WIDGETS, sanitizeHudWidgetsClient } from '../../services/tauriBridge';
 import type {
+  AudioCalloutsMode,
   HudLayoutPreset,
   HudMonitorTarget,
   HudScalePercent,
@@ -22,10 +31,84 @@ import {
 } from './AccountSettingsSection';
 
 export type OverlayPatch = Partial<
-  Pick<UserSettings, 'hudCorner' | 'overlayHotkey' | 'hudOpacity' | 'hudScale' | 'hudMonitor' | 'minimapSide'>
+  Pick<
+    UserSettings,
+    | 'hudCorner'
+    | 'overlayHotkey'
+    | 'bookmarkHotkey'
+    | 'hudOpacity'
+    | 'hudScale'
+    | 'hudMonitor'
+    | 'minimapSide'
+    | 'audioCalloutsEnabled'
+    | 'audioCalloutsMode'
+  >
 >;
 
 const HOTKEY_PRESETS: OverlayHotkeyPreset[] = ['Alt+J', 'Alt+B', 'Ctrl+Shift+J', 'F8'];
+
+function formatRecordedShortcut(e: KeyboardEvent): string | null {
+  const key = e.key;
+  if (/^F([6-9]|1[0-2])$/i.test(key) && !e.altKey && !e.ctrlKey && !e.shiftKey) {
+    return key.toUpperCase();
+  }
+  const upper = key.length === 1 ? key.toUpperCase() : '';
+  if (!/^[A-Z0-9]$/.test(upper)) return null;
+  if (e.altKey && !e.ctrlKey && !e.shiftKey) {
+    return `Alt+${upper}`;
+  }
+  if (e.ctrlKey && e.shiftKey && !e.altKey) {
+    return `Ctrl+Shift+${upper}`;
+  }
+  return null;
+}
+
+function HotkeyRecorder({
+  value,
+  label,
+  onChange,
+}: {
+  value: string;
+  label: string;
+  onChange: (shortcut: string) => void;
+}) {
+  const [recording, setRecording] = useState(false);
+
+  useEffect(() => {
+    if (!recording) return;
+    function onKeyDown(e: KeyboardEvent) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setRecording(false);
+        return;
+      }
+      const formatted = formatRecordedShortcut(e);
+      if (formatted) {
+        onChange(formatted);
+        setRecording(false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onChange, recording]);
+
+  return (
+    <div className="flex items-center gap-2">
+      <M3Button
+        type="button"
+        variant={recording ? 'filled' : 'outlined'}
+        size="sm"
+        aria-pressed={recording}
+        aria-label={`Record ${label}`}
+        icon={<Keyboard aria-hidden className="h-3.5 w-3.5" />}
+        onClick={() => setRecording((prev) => !prev)}
+      >
+        {recording ? 'Press Alt+Key / Ctrl+Shift+Key / F6-F12…' : `Record (${value})`}
+      </M3Button>
+    </div>
+  );
+}
 
 const HUD_SCALE_OPTIONS: ReadonlyArray<{ value: `${HudScalePercent}`; label: string; title: string }> = [
   { value: '100', label: '100%', title: 'Standard (1080p)' },
@@ -193,33 +276,109 @@ export function OverlaySettingsSection({
         <SettingsRow
           label="Global Hotkey"
           htmlFor={hotkeyId}
-          description="Manually show or hide the Compact HUD while in game."
+          description="Manually show or hide the Compact HUD while in game (presets or custom shortcut)."
         >
-          <select
-            id={hotkeyId}
-            value={draft.overlayHotkey}
-            onChange={(e) => onOverlayPatch({ overlayHotkey: e.target.value })}
-            className={cx(SETTINGS_FIELD_CLASS, 'sm:w-48')}
-          >
-            {HOTKEY_PRESETS.map((k) => (
-              <option key={k} value={k} className="bg-zinc-900">
-                {k}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              id={hotkeyId}
+              value={HOTKEY_PRESETS.includes(draft.overlayHotkey as OverlayHotkeyPreset) ? draft.overlayHotkey : '__custom__'}
+              onChange={(e) => {
+                if (e.target.value !== '__custom__') {
+                  onOverlayPatch({ overlayHotkey: e.target.value });
+                }
+              }}
+              className={cx(SETTINGS_FIELD_CLASS, 'sm:w-44')}
+            >
+              {!HOTKEY_PRESETS.includes(draft.overlayHotkey as OverlayHotkeyPreset) && (
+                <option value="__custom__" className="bg-zinc-900">
+                  Custom: {draft.overlayHotkey}
+                </option>
+              )}
+              {HOTKEY_PRESETS.map((k) => (
+                <option key={k} value={k} className="bg-zinc-900">
+                  {k}
+                </option>
+              ))}
+            </select>
+            <HotkeyRecorder
+              label="Global Hotkey"
+              value={draft.overlayHotkey}
+              onChange={(shortcut) => onOverlayPatch({ overlayHotkey: shortcut })}
+            />
+          </div>
+        </SettingsRow>
+
+        <SettingsRow
+          label="Live Bookmark Hotkey"
+          description="Saves a timestamped coaching bookmark (and auto-attaches to your active recording clip)."
+        >
+          <HotkeyRecorder
+            label="Live Bookmark Hotkey"
+            value={draft.bookmarkHotkey ?? 'Alt+M'}
+            onChange={(shortcut) => onOverlayPatch({ bookmarkHotkey: shortcut })}
+          />
         </SettingsRow>
       </SettingsGroup>
 
       <SettingsGroup title="Appearance">
-        <SettingsRow label="HUD Scale" description="Exact 100%, 125% (1440p), and 150% (4K) scaling.">
-          <M3SegmentedButton
-            ariaLabel="HUD Scale"
-            size="sm"
-            className={SEG_CONTRAST_CLASS}
-            options={HUD_SCALE_OPTIONS}
-            value={`${draft.hudScale ?? 100}` as `${HudScalePercent}`}
-            onChange={(value) => onOverlayPatch({ hudScale: Number(value) as HudScalePercent })}
-          />
+        <SettingsRow
+          label="HUD Scale"
+          description="Quick 100% / 125% / 150% presets or fine-tune between 90% and 200%."
+          stacked
+        >
+          <div className="flex flex-wrap items-center gap-4">
+            <M3SegmentedButton
+              ariaLabel="HUD Scale"
+              size="sm"
+              className={SEG_CONTRAST_CLASS}
+              options={HUD_SCALE_OPTIONS}
+              value={`${draft.hudScale ?? 100}` as `${HudScalePercent}`}
+              onChange={(value) => onOverlayPatch({ hudScale: Number(value) as HudScalePercent })}
+            />
+            <div className="flex min-w-[200px] items-center gap-2.5">
+              <input
+                type="range"
+                aria-label="HUD Scale Fine-Tune"
+                min={90}
+                max={200}
+                step={5}
+                value={draft.hudScale ?? 100}
+                onChange={(e) => onOverlayPatch({ hudScale: Number(e.target.value) })}
+                className="w-full accent-[var(--md-sys-color-primary)]"
+              />
+              <span className="m3-label-m num w-11 text-right font-semibold">
+                {draft.hudScale ?? 100}%
+              </span>
+            </div>
+          </div>
+        </SettingsRow>
+
+        <SettingsRow
+          label="Audio Objective Callouts"
+          description="Plays a subtle Web Audio chime or spoken countdown at 60s and 30s before major objectives."
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <SettingsSwitch
+              ariaLabel="Audio Objective Callouts"
+              checked={Boolean(draft.audioCalloutsEnabled)}
+              onChange={(checked) => onOverlayPatch({ audioCalloutsEnabled: checked })}
+            />
+            <select
+              aria-label="Audio callout mode"
+              value={draft.audioCalloutsMode ?? 'chime'}
+              onChange={(e) =>
+                onOverlayPatch({ audioCalloutsMode: e.target.value as AudioCalloutsMode })
+              }
+              className={cx(SETTINGS_FIELD_CLASS, 'sm:w-36')}
+            >
+              <option value="chime" className="bg-zinc-900">
+                Subtle Chime
+              </option>
+              <option value="speech" className="bg-zinc-900">
+                Spoken Cue
+              </option>
+            </select>
+          </div>
         </SettingsRow>
 
         <SettingsRow

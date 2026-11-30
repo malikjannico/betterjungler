@@ -1,0 +1,176 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, Command, Search, X } from 'lucide-react';
+
+export interface CommandPaletteItem {
+  id: string;
+  label: string;
+  category: 'Navigate' | 'Action';
+  shortcut?: string;
+  keywords?: string[];
+  run: () => void;
+}
+
+interface CommandPaletteProps {
+  open: boolean;
+  items: CommandPaletteItem[];
+  onClose: () => void;
+}
+
+function fuzzyScore(query: string, item: CommandPaletteItem): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return 1;
+  const haystack = [item.label, item.category, ...(item.keywords ?? [])].join(' ').toLowerCase();
+  if (haystack.includes(q)) {
+    return item.label.toLowerCase().startsWith(q) ? 100 : 80;
+  }
+  let qi = 0;
+  for (let i = 0; i < haystack.length && qi < q.length; i += 1) {
+    if (haystack[i] === q[qi]) {
+      qi += 1;
+    }
+  }
+  return qi === q.length ? 40 : 0;
+}
+
+/**
+ * Keyboard-first quick switcher & action palette (`Ctrl+K` or `?` outside inputs).
+ */
+export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
+  const [query, setQuery] = useState('');
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const filtered = useMemo(() => {
+    const scored = items
+      .map((item) => ({ item, score: fuzzyScore(query, item) }))
+      .filter((entry) => entry.score > 0);
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map((entry) => entry.item);
+  }, [items, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery('');
+    setSelectedIdx(0);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  useEffect(() => {
+    if (selectedIdx >= filtered.length) {
+      setSelectedIdx(Math.max(0, filtered.length - 1));
+    }
+  }, [filtered.length, selectedIdx]);
+
+  if (!open) return null;
+
+  function executeItem(item: CommandPaletteItem) {
+    onClose();
+    item.run();
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (filtered.length > 0) {
+        setSelectedIdx((prev) => (prev + 1) % filtered.length);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (filtered.length > 0) {
+        setSelectedIdx((prev) => (prev - 1 + filtered.length) % filtered.length);
+      }
+    } else if (e.key === 'Enter' && filtered[selectedIdx]) {
+      e.preventDefault();
+      executeItem(filtered[selectedIdx]);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-20 px-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
+        onKeyDown={handleKeyDown}
+        className="w-full max-w-lg overflow-hidden rounded-[20px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface)] shadow-2xl"
+      >
+        <div className="flex items-center gap-2.5 border-b border-[var(--md-sys-color-outline-variant)] px-4 py-3">
+          <Search aria-hidden className="h-4 w-4 shrink-0 text-[var(--md-sys-color-primary)]" />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIdx(0);
+            }}
+            placeholder="Jump to view or run action (Ctrl+K)..."
+            aria-label="Search commands and tabs"
+            className="m3-body-l w-full bg-transparent text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)] focus:outline-none"
+          />
+          <button
+            type="button"
+            aria-label="Close command palette"
+            onClick={onClose}
+            className="m3-icon-btn m3-state h-8 w-8 text-[var(--md-sys-color-on-surface-variant)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <ul role="listbox" aria-label="Matching commands" className="max-h-80 overflow-y-auto p-2">
+          {filtered.length === 0 ? (
+            <li className="m3-body-m px-3 py-6 text-center text-[var(--md-sys-color-on-surface-variant)]">
+              No matching commands found.
+            </li>
+          ) : (
+            filtered.map((item, idx) => {
+              const active = idx === selectedIdx;
+              return (
+                <li key={item.id} role="option" aria-selected={active}>
+                  <button
+                    type="button"
+                    onMouseEnter={() => setSelectedIdx(idx)}
+                    onClick={() => executeItem(item)}
+                    className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition ${
+                      active
+                        ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+                        : 'hover:bg-[var(--md-sys-color-surface-container-highest)]'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Command aria-hidden className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                      <div className="min-w-0">
+                        <div className="m3-label-l truncate font-semibold">{item.label}</div>
+                        <div className="m3-label-m text-[var(--md-sys-color-on-surface-variant)]">
+                          {item.category}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {item.shortcut && (
+                        <kbd className="rounded border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface)] px-1.5 py-0.5 font-mono text-[10px] font-semibold">
+                          {item.shortcut}
+                        </kbd>
+                      )}
+                      <ArrowRight aria-hidden className="h-3.5 w-3.5 opacity-60" />
+                    </div>
+                  </button>
+                </li>
+              );
+            })
+          )}
+        </ul>
+      </div>
+    </div>
+  );
+}

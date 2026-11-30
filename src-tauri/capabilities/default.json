@@ -15,7 +15,6 @@
     "core:window:allow-is-maximized",
     "core:window:allow-close",
     "core:window:allow-start-dragging",
-    "global-shortcut:default",
     "allow-get-app-state",
     "allow-set-overlay-mode",
     "allow-get-settings",
@@ -69,6 +68,13 @@
     "allow-set-replay-api-enabled",
     "allow-seek-riot-replay",
     "allow-get-ddragon-catalog",
-    "allow-save-ddragon-catalog"
+    "allow-save-ddragon-catalog",
+    "allow-save-focus-checkin",
+    "allow-list-focus-checkins",
+    "allow-list-matchup-notes",
+    "allow-upsert-matchup-note",
+    "allow-delete-matchup-note",
+    "allow-save-live-bookmark",
+    "allow-save-riot-proxy-token"
   ]
 }

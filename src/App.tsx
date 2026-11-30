@@ -14,6 +14,7 @@ import pkg from '../package.json';
 import { BrandMark } from './components/BrandMark';
 import { ChampSelectView } from './components/ChampSelectView';
 import { ClimbLadderView } from './components/ClimbLadderView';
+import { CommandPalette, type CommandPaletteItem } from './components/CommandPalette';
 import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
 import { LiveCoachView } from './components/LiveCoachView';
 import { PostGameReviewView } from './components/PostGameReviewView';
@@ -58,10 +59,13 @@ import {
   loadLpHistory,
   loadSettings,
   refreshHighEloMeta,
+  saveLiveBookmark,
+  saveSettings,
   setFocusGoal,
   setOverlayMode,
   stageAppUpdate,
   subscribeGameState,
+  subscribeHudBookmarkSaved,
   subscribeHudPreferences,
   subscribePatchPackUpdated,
   syncDdragonPatch,
@@ -75,6 +79,7 @@ import type {
   AppMetaInfo,
   ClimbGoal,
   HighEloMetaSnapshot,
+  LiveBookmarkEvent,
   LpHistoryPoint,
   OverlayMode,
   SqlPersonalLearningSummary,
@@ -112,12 +117,30 @@ function mergeMatchesById(
 }
 
 function matchesHotkey(e: KeyboardEvent, hotkey: string): boolean {
-  const key = e.key.toLowerCase();
-  if (hotkey === 'Alt+J') return e.altKey && key === 'j';
-  if (hotkey === 'Alt+B') return e.altKey && key === 'b';
-  if (hotkey === 'Ctrl+Shift+J') return e.ctrlKey && e.shiftKey && key === 'j';
-  if (hotkey === 'F8') return e.key === 'F8';
-  return e.altKey && key === 'j';
+  const parts = hotkey
+    .split('+')
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.length === 0) return e.altKey && e.key.toLowerCase() === 'j';
+  const needAlt = parts.includes('alt');
+  const needCtrl = parts.includes('ctrl') || parts.includes('control');
+  const needShift = parts.includes('shift');
+  const keyToken = parts.find((p) => !['alt', 'ctrl', 'control', 'shift', 'meta', 'super'].includes(p));
+  if (!keyToken) return false;
+  return (
+    e.altKey === needAlt &&
+    e.ctrlKey === needCtrl &&
+    e.shiftKey === needShift &&
+    e.key.toLowerCase() === keyToken
+  );
+}
+
+function phaseTargetTab(phase: GamePhase): { tab: ActiveTab; label: string } | null {
+  if (phase === 'champ_select') return { tab: 'champ_select', label: 'Champ Select' };
+  if (phase === 'loading') return { tab: 'win_plan', label: 'Win Plan & Map' };
+  if (phase === 'in_game') return { tab: 'live_coach', label: 'Live Coach' };
+  if (phase === 'post_game') return { tab: 'post_game', label: 'Post-Game Review' };
+  return null;
 }
 
 type NavItemDef = Omit<M3NavRailItem<ActiveTab>, 'live'>;
@@ -242,6 +265,19 @@ export function App() {
   const [whatsNewVersion, setWhatsNewVersion] = useState<string | null>(null);
   const [whatsNewChangelog, setWhatsNewChangelog] = useState<string | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [bookmarkToast, setBookmarkToast] = useState<LiveBookmarkEvent | null>(null);
+  const [deferredPhaseNotice, setDeferredPhaseNotice] = useState<{
+    tab: ActiveTab;
+    label: string;
+  } | null>(null);
+  const activeTabRef = useRef<ActiveTab>('climb_goals');
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    if (activeTab !== 'settings') {
+      setDeferredPhaseNotice(null);
+    }
+  }, [activeTab]);
   const autoSwitchTabsRef = useRef(true);
   useEffect(() => {
     autoSwitchTabsRef.current = settings.autoSwitchTabs !== false;
@@ -426,16 +462,22 @@ export function App() {
           endOfGameAtMsRef.current = Date.now();
           setAutoPostGameToken((t) => t + 1);
           if (autoSwitchTabsRef.current) {
-            setActiveTab('post_game');
+            if (activeTabRef.current === 'settings') {
+              setDeferredPhaseNotice({ tab: 'post_game', label: 'Post-Game Review' });
+            } else {
+              setActiveTab('post_game');
+            }
           }
         }
         if (state.phase !== lastPhaseRef.current) {
           lastPhaseRef.current = state.phase;
-          if (autoSwitchTabsRef.current) {
-            if (state.phase === 'champ_select') setActiveTab('champ_select');
-            else if (state.phase === 'loading') setActiveTab('win_plan');
-            else if (state.phase === 'in_game') setActiveTab('live_coach');
-            else if (state.phase === 'post_game') setActiveTab('post_game');
+          const target = phaseTargetTab(state.phase);
+          if (autoSwitchTabsRef.current && target) {
+            if (activeTabRef.current === 'settings') {
+              setDeferredPhaseNotice(target);
+            } else {
+              setActiveTab(target.tab);
+            }
           }
         }
       },
@@ -453,6 +495,7 @@ export function App() {
         ...prev,
         hudCorner: prefs.hudCorner,
         overlayHotkey: prefs.overlayHotkey,
+        bookmarkHotkey: prefs.bookmarkHotkey ?? prev.bookmarkHotkey,
         hudOpacity: prefs.hudOpacity,
         hudScale: prefs.hudScale,
         hudMonitor: prefs.hudMonitor,
@@ -569,6 +612,40 @@ export function App() {
   }, [navCollapsed]);
 
   useEffect(() => {
+    let wasNarrow = typeof window !== 'undefined' && window.innerWidth < 960;
+    if (wasNarrow) {
+      setNavCollapsed(true);
+    }
+    function handleResize() {
+      const narrow = window.innerWidth < 960;
+      if (narrow && !wasNarrow) {
+        setNavCollapsed(true);
+      }
+      wasNarrow = narrow;
+    }
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  useEffect(() => {
+    if (!bookmarkToast) return;
+    const timer = window.setTimeout(() => setBookmarkToast(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [bookmarkToast]);
+
+  useEffect(() => {
+    if (typeof subscribeHudBookmarkSaved !== 'function') return;
+    let active = true;
+    const unsubPromise = subscribeHudBookmarkSaved((event) => {
+      if (active) setBookmarkToast(event);
+    });
+    return () => {
+      active = false;
+      void unsubPromise.then((unsub) => unsub());
+    };
+  }, []);
+
+  useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       const targetEl = e.target as HTMLElement | null;
       const isEditable =
@@ -576,6 +653,16 @@ export function App() {
         targetEl?.tagName === 'TEXTAREA' ||
         targetEl?.tagName === 'SELECT' ||
         Boolean(targetEl?.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (!isEditable && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === '?') {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
+        return;
+      }
       if (!isEditable && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         setNavCollapsed((prev) => !prev);
@@ -586,11 +673,24 @@ export function App() {
         const next: OverlayMode = overlayMode === 'expanded' ? 'compact' : 'expanded';
         setMode(next);
         void setOverlayMode(next);
+        return;
+      }
+      if (!isTauri && matchesHotkey(e, settings.bookmarkHotkey ?? 'Alt+M')) {
+        e.preventDefault();
+        void saveLiveBookmark(undefined, liveState?.liveGame?.gameData.gameTime ?? 0).then(
+          setBookmarkToast
+        );
       }
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isTauri, overlayMode, settings.overlayHotkey]);
+  }, [
+    isTauri,
+    overlayMode,
+    settings.overlayHotkey,
+    settings.bookmarkHotkey,
+    liveState?.liveGame?.gameData.gameTime,
+  ]);
 
   const rawLiveClock = liveState?.liveGame?.gameData.gameTime ?? 0;
   const liveMatchActive =
@@ -633,6 +733,7 @@ export function App() {
         highEloMeta,
         interpolatedGameTime: liveMatchActive ? interpolatedLiveTime : undefined,
         objectiveTimings: patchPackStatus?.payload.objectiveTimings,
+        roleBenchmarks: adcRoleBenchmarks,
         personalLearning: livePersonalLearning,
         adcPersonalLearning,
       }),
@@ -647,6 +748,7 @@ export function App() {
       liveMatchActive,
       interpolatedLiveTime,
       patchPackStatus,
+      adcRoleBenchmarks,
       livePersonalLearning,
       adcPersonalLearning,
     ]
@@ -1076,6 +1178,89 @@ export function App() {
     )
   );
 
+  function handleSaveBookmark() {
+    const timeSec = liveCoachPayload?.liveData.gameData.gameTime ?? 0;
+    void saveLiveBookmark(undefined, timeSec)
+      .then((event) => setBookmarkToast(event))
+      .catch(() => {});
+  }
+
+  const commandPaletteItems: CommandPaletteItem[] = [
+    {
+      id: 'nav-climb',
+      label: 'Climb & Goals',
+      category: 'Navigate',
+      keywords: ['ladder', 'lp', 'goals', 'benchmarks', 'pool'],
+      run: () => setActiveTab('climb_goals'),
+    },
+    {
+      id: 'nav-draft',
+      label: 'Champ Select',
+      category: 'Navigate',
+      keywords: ['draft', 'runes', 'matchup', 'focus'],
+      run: () => setActiveTab('champ_select'),
+    },
+    {
+      id: 'nav-win',
+      label: 'Win Plan & Map',
+      category: 'Navigate',
+      keywords: ['jungle path', 'clear', 'routes', 'win condition'],
+      run: () => setActiveTab('win_plan'),
+    },
+    {
+      id: 'nav-live',
+      label: 'Live Coach',
+      category: 'Navigate',
+      keywords: ['timers', 'objectives', 'practice', 'board'],
+      run: () => setActiveTab('live_coach'),
+    },
+    {
+      id: 'nav-post',
+      label: 'Post-Game Review',
+      category: 'Navigate',
+      keywords: ['vod', 'replay', 'analytics', 'review', 'notes'],
+      run: () => setActiveTab('post_game'),
+    },
+    {
+      id: 'nav-settings',
+      label: 'Settings',
+      category: 'Navigate',
+      keywords: ['hotkey', 'overlay', 'riot id', 'api', 'audio'],
+      run: () => openSettingsSection('account'),
+    },
+    {
+      id: 'act-hud',
+      label: overlayMode === 'compact' ? 'Hide Compact HUD' : 'Show Compact HUD',
+      category: 'Action',
+      shortcut: settings.overlayHotkey,
+      keywords: ['overlay', 'hud', 'compact'],
+      run: () => void toggleOverlayMode(overlayMode === 'compact' ? 'expanded' : 'compact'),
+    },
+    {
+      id: 'act-sync',
+      label: 'Sync Recent Matches',
+      category: 'Action',
+      keywords: ['match-v5', 'refresh', 'riot'],
+      run: () => void handleSyncMatches().catch(() => {}),
+    },
+    {
+      id: 'act-bookmark',
+      label: 'Save Live Bookmark',
+      category: 'Action',
+      shortcut: settings.bookmarkHotkey ?? 'Alt+M',
+      keywords: ['clip', 'vod', 'timestamp', 'bookmark'],
+      run: () => handleSaveBookmark(),
+    },
+    {
+      id: 'act-rail',
+      label: navCollapsed ? 'Expand Navigation Rail' : 'Collapse Navigation Rail',
+      category: 'Action',
+      shortcut: 'Ctrl+B',
+      keywords: ['sidebar', 'menu'],
+      run: () => setNavCollapsed((v) => !v),
+    },
+  ];
+
   // Non-Tauri browser Simulator keeps an interactive full-viewport HUD preview for easy testing
   if (overlayMode === 'compact' && !isTauri) {
     return (
@@ -1101,10 +1286,17 @@ export function App() {
           hudWidgets={settings.hudWidgets}
           activeRole={liveCoachPayload?.playedRole}
           isOffRole={liveCoachPayload ? liveCoachPayload.playedRole === 'off_role' : false}
+          creepScore={liveCoachPayload?.pipeline?.creepScore}
+          currentGold={liveCoachPayload?.pipeline?.currentGold}
+          targetCsPerMin={liveCoachPayload?.pipeline?.targetCsPerMin}
+          targetDivisionLabel={liveCoachPayload?.pipeline?.targetDivisionLabel}
+          skillOrder={liveCoachPayload?.pipeline?.skillOrder ?? null}
+          smiteStatus={liveCoachPayload?.pipeline?.smiteStatus ?? null}
           focusGoalTitle={focusGoal?.title ?? null}
           showAdaptiveBuilds={settings.showAdaptiveBuilds !== false}
           winPlan={liveCoachPayload?.winPlan ?? null}
           adcWinPlan={liveCoachPayload?.adcWinPlan ?? null}
+          bookmarkToast={bookmarkToast}
           onExpand={() => void toggleOverlayMode('expanded')}
         />
         <button
@@ -1269,6 +1461,18 @@ export function App() {
               }
               hudVisible={overlayMode === 'compact'}
               hudHotkey={settings.overlayHotkey}
+              actions={
+                <button
+                  type="button"
+                  onClick={() => setCommandPaletteOpen(true)}
+                  title="Open Command Palette (Ctrl+K or ?)"
+                  aria-label="Open command palette"
+                  className="m3-label-m m3-focus-ring flex h-8 items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container)] px-3 text-[var(--md-sys-color-on-surface-variant)] transition hover:bg-[var(--md-sys-color-surface-container-high)]"
+                >
+                  <span>Quick Jump</span>
+                  <kbd className="font-mono text-[10px] opacity-80">Ctrl+K</kbd>
+                </button>
+              }
               profile={profilePill}
               showWindowControls={isTauri}
               isMaximized={isMaximized}
@@ -1280,8 +1484,60 @@ export function App() {
             </div>
 
             {/* Scrollable Tab Workspace */}
-            <main className="hud-scroll min-h-0 flex-1 overflow-y-auto px-6 pt-0 pb-5">
+            <main className="hud-scroll @container min-h-0 flex-1 overflow-y-auto px-6 pt-0 pb-5">
               <div className="mx-auto max-w-[1180px] space-y-6">
+                {/* Deferred non-blocking phase transition snackbar while editing Settings */}
+                {deferredPhaseNotice && activeTab === 'settings' && (
+                  <div
+                    role="status"
+                    className="t-caption mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-secondary-container)] px-4 py-2 text-[var(--md-sys-color-on-secondary-container)]"
+                  >
+                    <span>
+                      League entered <strong>{deferredPhaseNotice.label}</strong>. Finish your
+                      settings edit or jump when ready.
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(deferredPhaseNotice.tab);
+                          setDeferredPhaseNotice(null);
+                        }}
+                        className="m3-btn m3-btn--filled px-3 py-1 text-xs font-semibold"
+                      >
+                        Switch to {deferredPhaseNotice.label}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeferredPhaseNotice(null)}
+                        className="m3-btn m3-btn--text px-2 py-1 text-xs"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {bookmarkToast && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="t-caption mt-2 flex items-center justify-between gap-2 rounded-[14px] border border-[var(--md-ext-success)]/40 bg-[var(--md-ext-success-container)] px-4 py-2 text-[var(--md-ext-on-success-container)]"
+                  >
+                    <span>
+                      Saved bookmark: <strong>{bookmarkToast.label}</strong>
+                      {bookmarkToast.savedToClip ? ' (linked to VOD clip)' : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setBookmarkToast(null)}
+                      aria-label="Dismiss bookmark notice"
+                      className="m3-icon-btn m3-state h-6 w-6"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
                 {/* Single Priority Notification Slot */}
                 {showApiBanner && apiKeyHealth && (
                   <div
@@ -1326,7 +1582,7 @@ export function App() {
                   </div>
                 )}
 
-              <div key={activeTab}>
+              <div>
                 {activeTab === 'climb_goals' && (
                   <ClimbLadderView
                     summonerProfile={sessionCtx.climb.profile}
@@ -1354,6 +1610,17 @@ export function App() {
                     hasVerifiedKey={apiKeyHealth?.status === 'valid'}
                     hasTestedHud={hasTestedHud}
                     overlayHotkey={settings.overlayHotkey}
+                    stopLossStreak={settings.stopLossStreak ?? 2}
+                    maxSessionMinutes={settings.maxSessionMinutes ?? 180}
+                    onUpdateSessionGuardrails={(patch) => {
+                      const next: UserSettings = {
+                        ...settings,
+                        stopLossStreak: patch.stopLossStreak,
+                        maxSessionMinutes: patch.maxSessionMinutes,
+                      };
+                      setSettings(next);
+                      void saveSettings(next).catch(() => {});
+                    }}
                     onUpsertGoal={handleUpsertGoal}
                     onDeleteGoal={handleDeleteGoal}
                     onSetFocusGoal={handleSetFocusGoal}
@@ -1422,6 +1689,8 @@ export function App() {
                     adcWinPlan={liveCoachPayload?.adcWinPlan ?? null}
                     adcPersonalLearning={adcPersonalLearning}
                     showAdaptiveBuilds={settings.showAdaptiveBuilds !== false}
+                    audioCalloutsEnabled={Boolean(settings.audioCalloutsEnabled)}
+                    audioCalloutsMode={settings.audioCalloutsMode ?? 'chime'}
                   />
                 )}
                 {activeTab === 'post_game' && (
@@ -1498,9 +1767,9 @@ export function App() {
           />
           <footer
             role="contentinfo"
-            className="flex min-w-0 flex-1 items-center px-6 py-2 text-[11px] leading-relaxed text-[var(--md-sys-color-on-surface-variant)]"
+            className="flex min-w-0 flex-1 items-center px-4 py-1.5 text-[10px] leading-tight text-[var(--md-sys-color-on-surface-variant)]"
           >
-            <p>
+            <p className="truncate" title="BetterJungler isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.">
               BetterJungler isn&apos;t endorsed by Riot Games and doesn&apos;t reflect the views or
               opinions of Riot Games or anyone officially involved in producing or managing Riot
               Games properties. Riot Games, and all associated properties are trademarks or
@@ -1508,6 +1777,11 @@ export function App() {
             </p>
           </footer>
         </div>
+        <CommandPalette
+          open={commandPaletteOpen}
+          items={commandPaletteItems}
+          onClose={() => setCommandPaletteOpen(false)}
+        />
       </div>
     </div>
   );

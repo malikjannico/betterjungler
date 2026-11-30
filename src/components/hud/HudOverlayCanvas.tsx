@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
 } from 'react';
-import { GripVertical, Lock, RotateCcw } from 'lucide-react';
+import { Bookmark, GripVertical, Lock, RotateCcw } from 'lucide-react';
 import {
   HUD_LAYOUT_PRESETS,
   deriveHudCards,
@@ -21,6 +21,7 @@ import type {
   HudWidgetId,
   HudWidgetMap,
   JungleRoute,
+  LiveBookmarkEvent,
   MacroCue,
   ObjectiveWindow,
   SmiteTierStatus,
@@ -28,6 +29,11 @@ import type {
 } from '../../types/coaching';
 import type { GamePhase } from '../../types/riot';
 import { HudCard } from './HudCard';
+import {
+  detectSafeZoneCollision,
+  HudWidgetFrame,
+  snapPctTo8PxGrid,
+} from './HudWidgetFrame';
 
 export const HUD_WIDGET_META: ReadonlyArray<{ id: HudWidgetId; label: string; previewHint: string }> = [
   { id: 'objectives', label: 'Objectives', previewHint: 'DRG 1:42 · GRB 2:10' },
@@ -64,13 +70,26 @@ interface HudOverlayCanvasProps {
   smiteStatus?: SmiteTierStatus | null;
   focusGoalTitle?: string | null;
   showAdaptiveBuilds?: boolean;
+  bookmarkToast?: LiveBookmarkEvent | null;
   onSaveWidgets?: (widgets: HudWidgetMap) => void;
   onResetWidgets?: () => void;
   onLockHud?: () => void;
   onExpand: () => void;
 }
 
-function ObjectiveBroadcastBadge({ kind }: { kind: ObjectiveBadgeKind }) {
+const CONDENSED_NUMERAL_STYLE: CSSProperties = {
+  fontVariationSettings: "'wdth' 88, 'GRAD' 30",
+};
+
+function ObjectiveBroadcastBadge({
+  kind,
+  urgencyPct = 0,
+  isLive = false,
+}: {
+  kind: ObjectiveBadgeKind;
+  urgencyPct?: number;
+  isLive?: boolean;
+}) {
   const tone =
     kind === 'scuttle'
       ? 'border-cyan-400/55 bg-cyan-500/20 text-cyan-300'
@@ -84,29 +103,65 @@ function ObjectiveBroadcastBadge({ kind }: { kind: ObjectiveBadgeKind }) {
               ? 'border-slate-400/55 bg-slate-500/20 text-slate-200'
               : 'border-emerald-400/55 bg-emerald-500/20 text-emerald-300';
 
+  const clampedUrgency = Math.max(0, Math.min(100, urgencyPct));
+  const radius = 12;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - clampedUrgency / 100);
+  const ringStroke = isLive
+    ? 'var(--hud-state-ready, #34d399)'
+    : clampedUrgency >= 70
+      ? 'var(--hud-state-caution, #fbbf24)'
+      : 'var(--hud-accent, #5eead4)';
+
   return (
     <span
       aria-hidden="true"
-      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border ${tone}`}
+      className="relative flex h-7 w-7 shrink-0 items-center justify-center"
     >
-      {kind === 'scuttle' ? (
-        <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 fill-current">
-          <ellipse cx="8" cy="8.5" rx="4.5" ry="3.2" />
-          <path
-            d="M2.5 5.5L5 7.5M13.5 5.5L11 7.5M3 11L5.5 9.5M13 11L10.5 9.5"
-            stroke="currentColor"
-            strokeWidth="1.4"
-          />
-        </svg>
-      ) : kind === 'baron' ? (
-        <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 fill-current">
-          <path d="M8 2L13 6L11 14H5L3 6L8 2Z" />
-        </svg>
-      ) : (
-        <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 fill-current">
-          <path d="M8 2L13.5 8L8 14L2.5 8L8 2Z" />
-        </svg>
-      )}
+      <svg
+        viewBox="0 0 28 28"
+        className="pointer-events-none absolute inset-0 h-7 w-7 -rotate-90"
+      >
+        <circle
+          cx="14"
+          cy="14"
+          r={radius}
+          fill="none"
+          stroke="rgba(255,255,255,0.12)"
+          strokeWidth="2"
+        />
+        <circle
+          cx="14"
+          cy="14"
+          r={radius}
+          fill="none"
+          stroke={ringStroke}
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+        />
+      </svg>
+      <span className={`flex h-5 w-5 items-center justify-center rounded-[2px] border ${tone}`}>
+        {kind === 'scuttle' ? (
+          <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 fill-current">
+            <ellipse cx="8" cy="8.5" rx="4.5" ry="3.2" />
+            <path
+              d="M2.5 5.5L5 7.5M13.5 5.5L11 7.5M3 11L5.5 9.5M13 11L10.5 9.5"
+              stroke="currentColor"
+              strokeWidth="1.4"
+            />
+          </svg>
+        ) : kind === 'baron' ? (
+          <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 fill-current">
+            <path d="M8 2L13 6L11 14H5L3 6L8 2Z" />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 fill-current">
+            <path d="M8 2L13.5 8L8 14L2.5 8L8 2Z" />
+          </svg>
+        )}
+      </span>
     </span>
   );
 }
@@ -156,6 +211,7 @@ export function HudOverlayCanvas({
   smiteStatus,
   focusGoalTitle = null,
   showAdaptiveBuilds = true,
+  bookmarkToast = null,
   onSaveWidgets,
   onResetWidgets,
   onLockHud,
@@ -201,24 +257,50 @@ export function HudOverlayCanvas({
   const widgetsRef = useRef(hudWidgets);
   widgetsRef.current = hudWidgets;
   const widgetNodeRefs = useRef<Partial<Record<HudWidgetId, HTMLDivElement | null>>>({});
+  const widgetRectsRef = useRef<Partial<Record<HudWidgetId, { width: number; height: number }>>>({});
 
-  function clampPctForWidget(id: HudWidgetId, rawX: number, rawY: number): { xPct: number; yPct: number } {
-    const vw = Math.max(640, window.innerWidth || 1920);
-    const vh = Math.max(360, window.innerHeight || 1080);
-    const rect = widgetNodeRefs.current[id]?.getBoundingClientRect();
-    const maxXPct =
-      rect && rect.width > 0
-        ? Math.min(92, Math.max(0, ((vw - rect.width) / vw) * 100))
-        : 92;
-    const maxYPct =
-      rect && rect.height > 0
-        ? Math.min(92, Math.max(0, ((vh - rect.height) / vh) * 100))
-        : 92;
-    return {
-      xPct: Math.max(0, Math.min(maxXPct, Math.round(rawX * 100) / 100)),
-      yPct: Math.max(0, Math.min(maxYPct, Math.round(rawY * 100) / 100)),
-    };
-  }
+  const registerWidgetNode = useCallback((id: HudWidgetId, el: HTMLDivElement | null) => {
+    widgetNodeRefs.current[id] = el;
+  }, []);
+
+  const handleWidgetMeasure = useCallback(
+    (id: HudWidgetId, rect: { width: number; height: number }) => {
+      widgetRectsRef.current[id] = rect;
+    },
+    []
+  );
+
+  const getMeasuredWidgetSize = useCallback(
+    (id: HudWidgetId): { width: number; height: number } => {
+      const observed = widgetRectsRef.current[id];
+      if (observed && observed.width > 0 && observed.height > 0) {
+        return observed;
+      }
+      const domRect = widgetNodeRefs.current[id]?.getBoundingClientRect();
+      if (domRect && domRect.width > 0 && domRect.height > 0) {
+        return { width: domRect.width, height: domRect.height };
+      }
+      return { width: 240 * scaleFactor, height: 80 * scaleFactor };
+    },
+    [scaleFactor]
+  );
+
+  const clampPctForWidget = useCallback(
+    (id: HudWidgetId, rawX: number, rawY: number): { xPct: number; yPct: number } => {
+      const vw = Math.max(640, window.innerWidth || 1920);
+      const vh = Math.max(360, window.innerHeight || 1080);
+      const rect = getMeasuredWidgetSize(id);
+      const maxXPct =
+        rect.width > 0 ? Math.min(92, Math.max(0, ((vw - rect.width) / vw) * 100)) : 92;
+      const maxYPct =
+        rect.height > 0 ? Math.min(92, Math.max(0, ((vh - rect.height) / vh) * 100)) : 92;
+      return {
+        xPct: Math.max(0, Math.min(maxXPct, Math.round(rawX * 100) / 100)),
+        yPct: Math.max(0, Math.min(maxYPct, Math.round(rawY * 100) / 100)),
+      };
+    },
+    [getMeasuredWidgetSize]
+  );
 
   // Re-clamp persisted widget coords on viewport resize / scale changes
   useEffect(() => {
@@ -239,7 +321,7 @@ export function HudOverlayCanvas({
     }
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [onSaveWidgets, scalePercent]);
+  }, [onSaveWidgets, clampPctForWidget]);
 
   function computeDraggedPct(
     active: NonNullable<typeof dragState>,
@@ -294,13 +376,20 @@ export function HudOverlayCanvas({
     const active = dragRef.current;
     if (!active || active.id !== id) return;
     e.currentTarget.releasePointerCapture?.(e.pointerId);
-    const { curXPct, curYPct } = computeDraggedPct(active, e.clientX, e.clientY);
+    const raw = computeDraggedPct(active, e.clientX, e.clientY);
+    const vw = Math.max(640, window.innerWidth || 1920);
+    const vh = Math.max(360, window.innerHeight || 1080);
+    const snapped = clampPctForWidget(
+      id,
+      snapPctTo8PxGrid(raw.curXPct, vw),
+      snapPctTo8PxGrid(raw.curYPct, vh)
+    );
     const next: HudWidgetMap = {
       ...widgetsRef.current,
       [id]: {
         ...widgetsRef.current[id],
-        xPct: curXPct,
-        yPct: curYPct,
+        xPct: snapped.xPct,
+        yPct: snapped.yPct,
       },
     };
     dragRef.current = null;
@@ -361,17 +450,42 @@ export function HudOverlayCanvas({
     onSaveWidgets?.(HUD_LAYOUT_PRESETS[preset]);
   }
 
-  function widgetPos(id: HudWidgetId): { left: string; top: string } {
+  function widgetPosCoords(id: HudWidgetId): { xPct: number; yPct: number } {
     if (dragState?.id === id) {
-      return { left: `${dragState.curXPct}%`, top: `${dragState.curYPct}%` };
+      return { xPct: dragState.curXPct, yPct: dragState.curYPct };
     }
-    const clamped = clampPctForWidget(id, hudWidgets[id].xPct, hudWidgets[id].yPct);
-    return { left: `${clamped.xPct}%`, top: `${clamped.yPct}%` };
+    return clampPctForWidget(id, hudWidgets[id].xPct, hudWidgets[id].yPct);
   }
 
-  const wrapInteractive = isEditMode
-    ? 'pointer-events-auto cursor-grab active:cursor-grabbing ring-1 ring-amber-400/75 shadow-[0_0_24px_rgba(251,191,36,0.22)] focus:outline-none focus:ring-2 focus:ring-amber-300'
-    : 'pointer-events-none';
+  function widgetCollidesSafeZone(id: HudWidgetId, pos: { xPct: number; yPct: number }): boolean {
+    if (!isEditMode) return false;
+    const vw = typeof window !== 'undefined' ? Math.max(640, window.innerWidth || 1920) : 1920;
+    const vh = typeof window !== 'undefined' ? Math.max(360, window.innerHeight || 1080) : 1080;
+    const size = getMeasuredWidgetSize(id);
+    return detectSafeZoneCollision(pos.xPct, pos.yPct, size.width, size.height, vw, vh);
+  }
+
+  function framePropsFor(id: HudWidgetId, label: string, testId: string, className: string) {
+    const pos = widgetPosCoords(id);
+    return {
+      id,
+      label,
+      testId,
+      xPct: pos.xPct,
+      yPct: pos.yPct,
+      scaleFactor,
+      isEditMode,
+      collidesSafeZone: widgetCollidesSafeZone(id, pos),
+      className,
+      registerNode: registerWidgetNode,
+      onMeasure: handleWidgetMeasure,
+      onPointerDown: beginWidgetDrag,
+      onPointerMove: moveWidgetDrag,
+      onPointerUp: endWidgetDrag,
+      onPointerCancel: endWidgetDrag,
+      onKeyDown: handleWidgetKeyDown,
+    };
+  }
 
   // Single-layer opacity applied strictly via --hud-alpha on .hud-card backgrounds
   const hudRootAlphaStyle = {
@@ -448,7 +562,7 @@ export function HudOverlayCanvas({
                 key={preset.id}
                 type="button"
                 onClick={() => applyPreset(preset.id)}
-                className="rounded-md border border-teal-400/35 bg-teal-500/15 px-2 py-0.5 text-[11px] font-semibold text-teal-200 hover:bg-teal-500/25"
+                className="min-h-6 rounded-md border border-teal-400/35 bg-teal-500/15 px-2 py-0.5 text-[11px] font-semibold text-teal-200 hover:bg-teal-500/25"
               >
                 {preset.label}
               </button>
@@ -463,7 +577,7 @@ export function HudOverlayCanvas({
                   type="button"
                   aria-pressed={active}
                   onClick={() => toggleWidgetEnabled(meta.id)}
-                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition ${
+                  className={`min-h-6 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition ${
                     active
                       ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
                       : 'border-white/15 bg-white/[0.05] text-slate-400'
@@ -478,7 +592,7 @@ export function HudOverlayCanvas({
             <button
               type="button"
               onClick={onResetWidgets}
-              className="flex items-center gap-1 rounded-md border border-white/15 bg-white/[0.08] px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-white/[0.15]"
+              className="flex min-h-6 items-center gap-1 rounded-md border border-white/15 bg-white/[0.08] px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-white/[0.15]"
             >
               <RotateCcw className="h-3 w-3" /> Reset Layout
             </button>
@@ -487,11 +601,33 @@ export function HudOverlayCanvas({
             <button
               type="button"
               onClick={handleLockClick}
-              className="flex items-center gap-1 rounded-md bg-emerald-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-emerald-300"
+              className="flex min-h-6 items-center gap-1 rounded-md bg-emerald-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-emerald-300"
             >
               <Lock className="h-3 w-3" /> Lock &amp; Save
             </button>
           )}
+        </div>
+      )}
+
+      {/* Non-intrusive Bookmark Saved HUD Toast */}
+      {bookmarkToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="hud-bookmark-toast"
+          className="pointer-events-none fixed top-14 left-1/2 z-40 -translate-x-1/2"
+        >
+          <HudCard pill className="flex items-center gap-2 border border-teal-400/50 px-3 py-1.5 shadow-lg">
+            <Bookmark className="h-3.5 w-3.5 text-teal-300" />
+            <span className="text-[11px] font-semibold text-white">
+              Bookmark saved: {bookmarkToast.label}
+            </span>
+            {bookmarkToast.savedToClip && (
+              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
+                VOD clip
+              </span>
+            )}
+          </HudCard>
         </div>
       )}
 
@@ -519,23 +655,13 @@ export function HudOverlayCanvas({
 
       {/* Widget 1: Objective Timers & Off-Role Fundamentals */}
       {showObjectives && (
-        <div
-          ref={(el) => {
-            widgetNodeRefs.current.objectives = el;
-          }}
-          tabIndex={isEditMode ? 0 : undefined}
-          onKeyDown={(e) => handleWidgetKeyDown('objectives', e)}
-          data-testid="hud-widget-objectives"
-          onPointerDown={(e) => beginWidgetDrag('objectives', e)}
-          onPointerMove={(e) => moveWidgetDrag('objectives', e)}
-          onPointerUp={(e) => endWidgetDrag('objectives', e)}
-          onPointerCancel={(e) => endWidgetDrag('objectives', e)}
-          style={{
-            ...widgetPos('objectives'),
-            transform: `scale(${scaleFactor})`,
-            transformOrigin: 'top left',
-          }}
-          className={`fixed z-20 min-w-[235px] max-w-[300px] ${wrapInteractive}`}
+        <HudWidgetFrame
+          {...framePropsFor(
+            'objectives',
+            'Objective timers',
+            'hud-widget-objectives',
+            'min-w-[235px] max-w-[300px]'
+          )}
         >
           <HudCard urgent={model.isUrgent} className="px-3 py-2">
             <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -554,7 +680,10 @@ export function HudOverlayCanvas({
               <div className="space-y-0.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-emerald-300">{routeCard.title}</span>
-                  <span className="tabular-nums font-mono text-[10px] text-slate-300">
+                  <span
+                    style={CONDENSED_NUMERAL_STYLE}
+                    className="tabular-nums font-mono text-[10px] text-slate-300"
+                  >
                     {routeCard.timeWindow}
                   </span>
                 </div>
@@ -564,7 +693,11 @@ export function HudOverlayCanvas({
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2">
-                    <ObjectiveBroadcastBadge kind={objCard.kind} />
+                    <ObjectiveBroadcastBadge
+                      kind={objCard.kind}
+                      urgencyPct={objCard.urgencyPct}
+                      isLive={objCard.isLive}
+                    />
                     <div>
                       <div className="font-bold tracking-wide text-white">{objCard.shortName}</div>
                       <div className="text-[10px] font-semibold text-amber-200/90">
@@ -574,7 +707,8 @@ export function HudOverlayCanvas({
                   </div>
                   <div
                     data-testid="hud-objective-timer"
-                    className={`tabular-nums font-mono text-lg font-extrabold leading-none ${
+                    style={CONDENSED_NUMERAL_STYLE}
+                    className={`hud-numeral tabular-nums font-mono text-lg font-extrabold leading-none ${
                       objCard.isLive
                         ? 'text-emerald-300'
                         : objCard.isPrep
@@ -588,23 +722,32 @@ export function HudOverlayCanvas({
                 {objCard.secondary && (
                   <div className="flex items-center justify-between border-t border-white/[0.08] pt-1 text-[11px] text-slate-300">
                     <span>Next · {objCard.secondary.name}</span>
-                    <span className="tabular-nums font-mono font-bold text-white">
+                    <span
+                      style={CONDENSED_NUMERAL_STYLE}
+                      className="hud-numeral tabular-nums font-mono font-bold text-white"
+                    >
                       {objCard.secondary.timerText}
                     </span>
                   </div>
                 )}
                 {isOffRoleMode && offRoleFundamentals && (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-1 text-[10px] text-slate-300">
-                    <span className="tabular-nums font-mono">
+                    <span style={CONDENSED_NUMERAL_STYLE} className="tabular-nums font-mono">
                       CS {offRoleFundamentals.csPerMin.toFixed(1)}/m ({offRoleFundamentals.currentCs})
                     </span>
                     {offRoleFundamentals.plateRemainingSec !== null && (
-                      <span className="tabular-nums font-mono text-amber-200">
+                      <span
+                        style={CONDENSED_NUMERAL_STYLE}
+                        className="tabular-nums font-mono text-amber-200"
+                      >
                         Plates {formatClockSafe(offRoleFundamentals.plateRemainingSec)}
                       </span>
                     )}
                     {offRoleFundamentals.currentGold !== null && (
-                      <span className="tabular-nums font-mono text-teal-200">
+                      <span
+                        style={CONDENSED_NUMERAL_STYLE}
+                        className="tabular-nums font-mono text-teal-200"
+                      >
                         {offRoleFundamentals.currentGold}g
                       </span>
                     )}
@@ -615,16 +758,22 @@ export function HudOverlayCanvas({
               <div className="space-y-1 text-[11px]">
                 <div className="font-semibold text-white">{offRoleFundamentals.objectiveSummary}</div>
                 <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-300">
-                  <span className="tabular-nums font-mono">
+                  <span style={CONDENSED_NUMERAL_STYLE} className="tabular-nums font-mono">
                     {offRoleFundamentals.csPerMin.toFixed(1)} CS/m
                   </span>
                   {offRoleFundamentals.plateRemainingSec !== null && (
-                    <span className="tabular-nums font-mono text-amber-200">
+                    <span
+                      style={CONDENSED_NUMERAL_STYLE}
+                      className="tabular-nums font-mono text-amber-200"
+                    >
                       Plates {formatClockSafe(offRoleFundamentals.plateRemainingSec)}
                     </span>
                   )}
                   {offRoleFundamentals.currentGold !== null && (
-                    <span className="tabular-nums font-mono text-teal-200">
+                    <span
+                      style={CONDENSED_NUMERAL_STYLE}
+                      className="tabular-nums font-mono text-teal-200"
+                    >
                       {offRoleFundamentals.currentGold}g
                     </span>
                   )}
@@ -637,30 +786,23 @@ export function HudOverlayCanvas({
               </div>
             )}
           </HudCard>
-        </div>
+        </HudWidgetFrame>
       )}
 
       {/* Widget 2: Next Item & Gold Needed */}
       {showBuild && (
-        <div
-          ref={(el) => {
-            widgetNodeRefs.current.build = el;
-          }}
-          tabIndex={isEditMode ? 0 : undefined}
-          onKeyDown={(e) => handleWidgetKeyDown('build', e)}
-          data-testid="hud-widget-build"
-          onPointerDown={(e) => beginWidgetDrag('build', e)}
-          onPointerMove={(e) => moveWidgetDrag('build', e)}
-          onPointerUp={(e) => endWidgetDrag('build', e)}
-          onPointerCancel={(e) => endWidgetDrag('build', e)}
-          style={{
-            ...widgetPos('build'),
-            transform: `scale(${scaleFactor})`,
-            transformOrigin: 'top left',
-          }}
-          className={`fixed z-20 min-w-[215px] max-w-[270px] ${wrapInteractive}`}
+        <HudWidgetFrame
+          {...framePropsFor(
+            'build',
+            'Next item gold status',
+            'hud-widget-build',
+            'min-w-[215px] max-w-[270px]'
+          )}
         >
-          <HudCard className="px-3 py-2">
+          <HudCard
+            dimmed={!isEditMode && isLiveMatch && !buyCard?.affordableNow}
+            className="px-3 py-2"
+          >
             {isEditMode && (
               <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider text-amber-300">
                 <span className="flex items-center gap-1.5">
@@ -681,10 +823,11 @@ export function HudOverlayCanvas({
                   <div className="truncate text-[10px] text-slate-400">{buyCard.trinketName}</div>
                 </div>
                 <span
-                  className={`tabular-nums font-mono shrink-0 rounded px-2 py-0.5 text-[11px] font-extrabold ${
+                  style={CONDENSED_NUMERAL_STYLE}
+                  className={`hud-numeral tabular-nums font-mono shrink-0 rounded px-2 py-0.5 text-[11px] font-extrabold ${
                     buyCard.affordableNow
-                      ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/50'
-                      : 'bg-white/[0.08] text-amber-200'
+                      ? 'bg-[#009E73]/25 text-[#6ee7b7] ring-1 ring-[#009E73]/55'
+                      : 'bg-white/[0.08] text-[#fde68a]'
                   }`}
                 >
                   {buyCard.goldStatusText}
@@ -693,34 +836,24 @@ export function HudOverlayCanvas({
             ) : (
               <div className="flex items-center justify-between gap-3">
                 <span className="font-semibold text-white">Kraken Slayer</span>
-                <span className="font-mono text-[11px] font-bold text-amber-200">−350g</span>
+                <span
+                  style={CONDENSED_NUMERAL_STYLE}
+                  className="font-mono text-[11px] font-bold text-amber-200"
+                >
+                  −350g
+                </span>
               </div>
             )}
           </HudCard>
-        </div>
+        </HudWidgetFrame>
       )}
 
       {/* Widget 3: CS/min vs Target */}
       {showCs && (
-        <div
-          ref={(el) => {
-            widgetNodeRefs.current.cs = el;
-          }}
-          tabIndex={isEditMode ? 0 : undefined}
-          onKeyDown={(e) => handleWidgetKeyDown('cs', e)}
-          data-testid="hud-widget-cs"
-          onPointerDown={(e) => beginWidgetDrag('cs', e)}
-          onPointerMove={(e) => moveWidgetDrag('cs', e)}
-          onPointerUp={(e) => endWidgetDrag('cs', e)}
-          onPointerCancel={(e) => endWidgetDrag('cs', e)}
-          style={{
-            ...widgetPos('cs'),
-            transform: `scale(${scaleFactor})`,
-            transformOrigin: 'top left',
-          }}
-          className={`fixed z-20 min-w-[175px] ${wrapInteractive}`}
+        <HudWidgetFrame
+          {...framePropsFor('cs', 'CS per minute pace', 'hud-widget-cs', 'min-w-[175px]')}
         >
-          <HudCard className="px-3 py-1.5">
+          <HudCard dimmed={!isEditMode && isLiveMatch && !model.isUrgent} className="px-3 py-1.5">
             <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-slate-400">
               <span className="flex items-center gap-1.5">
                 CS / MIN VS {csCard?.targetLabel ?? 'TARGET'}
@@ -730,19 +863,23 @@ export function HudOverlayCanvas({
             </div>
             {csCard ? (
               <div className="mt-0.5 flex items-baseline justify-between gap-2.5">
-                <div className="tabular-nums font-mono text-base font-extrabold text-white">
+                <div
+                  style={CONDENSED_NUMERAL_STYLE}
+                  className="hud-numeral tabular-nums font-mono text-base font-extrabold text-white"
+                >
                   {csCard.csPerMin.toFixed(1)}{' '}
                   <span className="text-[11px] font-medium text-slate-400">
                     / {csCard.targetCsPerMin.toFixed(1)}
                   </span>
                 </div>
                 <span
+                  style={CONDENSED_NUMERAL_STYLE}
                   className={`tabular-nums rounded px-1.5 py-0.5 text-[10px] font-bold ${
                     csCard.status === 'ahead'
-                      ? 'bg-emerald-500/20 text-emerald-300'
+                      ? 'bg-[#56B4E9]/20 text-[#93c5fd]'
                       : csCard.status === 'behind'
-                        ? 'bg-rose-500/20 text-rose-300'
-                        : 'bg-sky-500/20 text-sky-200'
+                        ? 'bg-[#D55E00]/25 text-[#fdba74]'
+                        : 'bg-white/[0.10] text-slate-200'
                   }`}
                 >
                   {csCard.deltaPerMin >= 0 ? `+${csCard.deltaPerMin.toFixed(1)}` : csCard.deltaPerMin.toFixed(1)} · {csCard.currentCs} CS
@@ -750,33 +887,28 @@ export function HudOverlayCanvas({
               </div>
             ) : (
               <div className="mt-0.5 flex items-baseline justify-between gap-2">
-                <span className="tabular-nums font-mono text-base font-extrabold text-white">7.4 / 7.2</span>
-                <span className="text-[11px] font-bold text-emerald-300">+0.2</span>
+                <span
+                  style={CONDENSED_NUMERAL_STYLE}
+                  className="hud-numeral tabular-nums font-mono text-base font-extrabold text-white"
+                >
+                  7.4 / 7.2
+                </span>
+                <span className="text-[11px] font-bold text-[#93c5fd]">+0.2</span>
               </div>
             )}
           </HudCard>
-        </div>
+        </HudWidgetFrame>
       )}
 
       {/* Widget 4: Skill Order (What to Skill Next) */}
       {showSkill && (
-        <div
-          ref={(el) => {
-            widgetNodeRefs.current.skillOrder = el;
-          }}
-          tabIndex={isEditMode ? 0 : undefined}
-          onKeyDown={(e) => handleWidgetKeyDown('skillOrder', e)}
-          data-testid="hud-widget-skillOrder"
-          onPointerDown={(e) => beginWidgetDrag('skillOrder', e)}
-          onPointerMove={(e) => moveWidgetDrag('skillOrder', e)}
-          onPointerUp={(e) => endWidgetDrag('skillOrder', e)}
-          onPointerCancel={(e) => endWidgetDrag('skillOrder', e)}
-          style={{
-            ...widgetPos('skillOrder'),
-            transform: `scale(${scaleFactor})`,
-            transformOrigin: 'top left',
-          }}
-          className={`fixed z-20 min-w-[180px] ${wrapInteractive}`}
+        <HudWidgetFrame
+          {...framePropsFor(
+            'skillOrder',
+            'Skill order priority',
+            'hud-widget-skillOrder',
+            'min-w-[180px]'
+          )}
         >
           <HudCard urgent={Boolean(skillCard && skillCard.unspentPoints > 0)} className="px-3 py-1.5">
             <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-slate-400">
@@ -818,30 +950,20 @@ export function HudOverlayCanvas({
               </div>
             )}
           </HudCard>
-        </div>
+        </HudWidgetFrame>
       )}
 
       {/* Widget 5: Level-2 Plan, Macro Phases, Spikes & Match Focus */}
       {showGamePlan && (
-        <div
-          ref={(el) => {
-            widgetNodeRefs.current.gamePlan = el;
-          }}
-          tabIndex={isEditMode ? 0 : undefined}
-          onKeyDown={(e) => handleWidgetKeyDown('gamePlan', e)}
-          data-testid="hud-widget-gamePlan"
-          onPointerDown={(e) => beginWidgetDrag('gamePlan', e)}
-          onPointerMove={(e) => moveWidgetDrag('gamePlan', e)}
-          onPointerUp={(e) => endWidgetDrag('gamePlan', e)}
-          onPointerCancel={(e) => endWidgetDrag('gamePlan', e)}
-          style={{
-            ...widgetPos('gamePlan'),
-            transform: `scale(${scaleFactor})`,
-            transformOrigin: 'top left',
-          }}
-          className={`fixed z-20 max-w-[290px] min-w-[230px] ${wrapInteractive}`}
+        <HudWidgetFrame
+          {...framePropsFor(
+            'gamePlan',
+            'Game plan and power spikes',
+            'hud-widget-gamePlan',
+            'max-w-[290px] min-w-[230px]'
+          )}
         >
-          <HudCard className="px-3 py-2">
+          <HudCard dimmed={!isEditMode && isLiveMatch && !model.isUrgent} className="px-3 py-2">
             <div className="mb-1 flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-teal-300">
                 {gamePlanCard?.phaseTitle ?? 'Level-2 Plan'}
@@ -878,28 +1000,18 @@ export function HudOverlayCanvas({
               </div>
             )}
           </HudCard>
-        </div>
+        </HudWidgetFrame>
       )}
 
       {/* Widget 6: Glanceable Context Cue */}
       {showCue && (
-        <div
-          ref={(el) => {
-            widgetNodeRefs.current.cue = el;
-          }}
-          tabIndex={isEditMode ? 0 : undefined}
-          onKeyDown={(e) => handleWidgetKeyDown('cue', e)}
-          data-testid="hud-widget-cue"
-          onPointerDown={(e) => beginWidgetDrag('cue', e)}
-          onPointerMove={(e) => moveWidgetDrag('cue', e)}
-          onPointerUp={(e) => endWidgetDrag('cue', e)}
-          onPointerCancel={(e) => endWidgetDrag('cue', e)}
-          style={{
-            ...widgetPos('cue'),
-            transform: `scale(${scaleFactor})`,
-            transformOrigin: 'top left',
-          }}
-          className={`fixed z-20 max-w-[360px] min-w-[240px] ${wrapInteractive}`}
+        <HudWidgetFrame
+          {...framePropsFor(
+            'cue',
+            'Macro coaching cue',
+            'hud-widget-cue',
+            'max-w-[360px] min-w-[240px]'
+          )}
         >
           <HudCard
             testId="hud-macro-cue"
@@ -919,7 +1031,7 @@ export function HudOverlayCanvas({
               </span>
             </div>
           </HudCard>
-        </div>
+        </HudWidgetFrame>
       )}
     </div>
   );

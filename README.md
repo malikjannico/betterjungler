@@ -48,11 +48,11 @@
 | **Champ Select** | Unified Draft Card + searchable in-app Jungle champion picker, Meta-weighted Top 5 jungle picks, team-gap analysis, Solo/Duo-anonymized enemy jungler inference, 1-click LCU runes & Smite/Flash | Unified Draft Card + searchable in-app 22-ADC picker (`16.23.1`), Support Synergy scoring, `Likely` enemy 2v2 matchup readout, 1-click LCU runes & Heal/Barrier/Cleanse + Flash | Quiet off-role banner with global coaching notice & manual Jungle/ADC preview switcher |
 | **Win Plan & Map** | Strong-side vs weak-side thesis, Enemy Jungle Opening Playbook, lane gankability, 4 ordered clear routes (`RiftMap`) | 2v2 bot matchup verdict, Support Synergy playbook, `0:30` Level-2 wave plan, `2:15–2:55` enemy jungler threat window, `14:00` plates, `5:00` Dragon, Bot → Mid swap & calibrated Bot ward spots (`RiftMap`) | Gated until next Jungle/ADC draft |
 | **Live Coach & Modular HUD (`Alt+J`)** | Opening clear guide, **Smite progression** (`600` / `1000` / `1400`), Dragon/Grubs/Herald/Baron timers, Skill Order, CS/min target, Game Plan & adaptive build (all 6 widgets independently draggable/toggleable) | Objective timers, reactive ADC build (recognizing Bot Quest 7th boot slot & Tier-3 boots), Farsight reminders, CS/min target, Skill Order, Lv2/Spikes widget & tactical cues | **Global Objectives Only (`OFF-ROLE · GLOBALS`)** — suppresses Smite, skill order, builds, and lane/jungle widgets |
-| **Post-Game Review** | Stacked clickable Match Summary Cards → dedicated detail subpage (`← All Matches`), normalized champion names (`MonkeyKing` → `Wukong`), interactive replay map, Gold/XP chart, WGC video/clip sync or `.rofl` seek, grounded BYOK AI Debrief | Dedicated ADC KPIs (`CS@10`, `CS/min`, Lane Gold Diff @15 vs `laneOpponentGold`, Damage Share %, Pre-14 Deaths, Turret Plates, KP%), replay markers, and ADC-grounded AI Debrief | Ungraded scoreboard stats (`K/D/A`, `CS`, duration, vision) + optional video replay; excluded from Jungle/ADC benchmarks |
-| **Climb & Goals (`SQLite v6`)** | Target division benchmarks, EWM personal baselines, 5 jungle mistake detectors, 95% Wilson surfacing gate, session stamina & requeue tilt analytics | Role-isolated ADC EWM baselines, provisional benchmarks (`IRON`–`MASTER`) from signed patch packs, 5 ADC mistake detectors (`adc_cs_deficit_10`, `adc_lane_death_pre_14`, `adc_low_damage_share`, `adc_pre_obj_death`, `adc_isolated_death`) | Excluded from Jungle and ADC rolling baselines |
+| **Post-Game Review** | Stacked Match Cards → Detail view, Jungle Tempo Index & Objective Setup Score, Focus Goal Self-Check & Matchup Notes, Anonymized Coach Digest, Gold/XP charts, Auto-Chaptered VOD Scrubber + `.rofl` seek, grounded AI Debrief | ADC KPIs, ADC Recall & Spend Audit card, Focus Goal Self-Check & Matchup Notes, Anonymized Coach Digest, replay markers & ADC AI Debrief | Ungraded scoreboard stats (`K/D/A`, `CS`, duration, vision) + optional video replay; excluded from Jungle/ADC benchmarks |
+| **Climb & Goals (`SQLite v9`)** | Target division benchmarks, EWM personal baselines, 5 jungle mistake detectors, 3-Slot Champion Pool Planner, Focus adherence & Session Guardrails | Role-isolated ADC EWM baselines, provisional benchmarks (`IRON`–`MASTER`), ADC Champion Pool Planner, 5 ADC mistake detectors, Focus adherence | Excluded from Jungle and ADC rolling baselines |
 
 > [!NOTE]
-> Live ranked Match-V5 responses from Riot do not yet carry ally positional frames in `riot_api.rs`, so the `adc_isolated_death` detector activates on full fixture/ally-enriched timelines and stays silent when ally coordinates are absent in live syncs.
+> Live ranked Match-V5 responses normalize `allyPositions`, `jungleMinionsKilled`, and `currentGold` when timeline frames include them; detectors and analytics degrade safely whenever optional fields are absent.
 
 ---
 
@@ -135,7 +135,7 @@ node scripts/sign-patch-pack.mjs --write --key-file="$env:USERPROFILE\.betterjun
 
 | Document | Purpose |
 |---|---|
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Two-window design, data flow, role resolution, SQLite v6 schema, and security boundaries |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Two-window design, `livePipeline.ts`, SQLite v9 schema, Durable Object proxy, and security boundaries |
 | [`docs/PRD.md`](docs/PRD.md) | Product requirements across Jungle, ADC, Off-Role, and Milestones 1–17 |
 | [`docs/RIOT_COMPLIANCE.md`](docs/RIOT_COMPLIANCE.md) | Riot Developer Policy matrix (Vanguard safety, Solo/Duo anonymity, no hidden info) |
 | [`docs/RELEASE.md`](docs/RELEASE.md) | Versioning scripts, GitHub Actions NSIS pipeline, Tauri updater, Winget & proxy deployment |

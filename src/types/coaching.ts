@@ -433,7 +433,8 @@ export type HudCorner =
   | 'bottom-left';
 
 export type OverlayHotkeyPreset = 'Alt+J' | 'Alt+B' | 'Ctrl+Shift+J' | 'F8';
-export type HudScalePercent = 100 | 125 | 150;
+export type HudScalePercent = number;
+export type AudioCalloutsMode = 'chime' | 'speech';
 export type HudMonitorTarget = 'primary' | 'active';
 export type MinimapSide = 'right' | 'left';
 
@@ -607,8 +608,102 @@ export interface UserSettings {
   hasApiKey: boolean;
   updateMode?: UpdateMode;
   riotApiProxyUrl?: string;
+  hasProxyToken?: boolean;
+  bookmarkHotkey?: string;
+  audioCalloutsEnabled?: boolean;
+  audioCalloutsMode?: AudioCalloutsMode;
+  stopLossStreak?: number;
+  maxSessionMinutes?: number;
   aiCoach: AiCoachConfig;
   recording?: RecordingSettings;
+}
+
+export interface FocusCheckinRecord {
+  matchId: string;
+  role: CoachedRole | string;
+  focusKey: string;
+  followed: boolean;
+  note?: string;
+  createdAt?: string;
+}
+
+export interface MatchupNoteRecord {
+  id: string;
+  role: CoachedRole | string;
+  myChampion: string;
+  enemyChampion: string;
+  note: string;
+  updatedAt: string;
+}
+
+export interface LiveBookmarkEvent {
+  label: string;
+  gameTimeSec: number;
+  savedToClip: boolean;
+  clipId: string | null;
+  createdAt: string;
+}
+
+export interface JungleTempoIndexResult {
+  score: number;
+  grade: 'S' | 'A' | 'B' | 'C';
+  csPerMin: number;
+  jungleCsAt10: number;
+  goldDiff15: number;
+  headline: string;
+  detail: string;
+}
+
+export interface ObjectiveSetupScoreResult {
+  score: number;
+  grade: 'S' | 'A' | 'B' | 'C';
+  preObjDeaths: number;
+  setupWards: number;
+  objectiveSharePct: number;
+  detail: string;
+}
+
+export interface AdcRecallAuditResult {
+  score: number;
+  grade: 'S' | 'A' | 'B' | 'C';
+  greedyRecallCount: number;
+  highUnspentFrames: number;
+  avgGoldBeforeBuy: number;
+  detail: string;
+}
+
+export interface ChampPoolSlot {
+  slot: 'Blind Pick' | 'Primary Carry' | 'Counter / Flex';
+  championId: number;
+  championName: string;
+  tier: string;
+  damageProfile: string;
+  games: number;
+  winRatePct: number | null;
+  rationale: string;
+}
+
+export interface ChampionPoolPlan {
+  role: CoachedRole;
+  totalRoleMatches: number;
+  slots: ChampPoolSlot[];
+  summary: string;
+}
+
+export interface PracticeTrialStatus {
+  isPracticeTool: boolean;
+  drillTitle: string;
+  elapsedSec: number;
+  currentCs: number;
+  csPerMin: number;
+  targetCsPerMin: number;
+  tier: 'S' | 'A' | 'B' | 'In Progress';
+  summary: string;
+  checkpoints: Array<{
+    label: string;
+    targetSec: number;
+    passed: boolean;
+  }>;
 }
 
 export interface LpHistoryPoint {

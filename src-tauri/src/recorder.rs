@@ -109,6 +109,11 @@ pub fn is_safe_recording_path(recordings_dir: &Path, candidate: &Path) -> bool {
     file_canon.starts_with(dir_canon)
 }
 
+pub fn is_safe_recording_path_in_any(dirs: &[&Path], candidate: &Path) -> bool {
+    dirs.iter()
+        .any(|dir| is_safe_recording_path(dir, candidate))
+}
+
 #[cfg(windows)]
 pub fn probe_hardware_encoder(lol_install_path: &str) -> HardwareEncoderStatus {
     use std::ffi::c_void;

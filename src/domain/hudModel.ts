@@ -358,7 +358,7 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
           itemId: input.buildPlan.nextItem.item.id,
           itemName: input.buildPlan.nextItem.item.name,
           goldStatusText: input.buildPlan.nextItem.affordableNow
-            ? 'BUY'
+            ? 'READY'
             : `−${input.buildPlan.nextItem.goldNeeded}g`,
           affordableNow: input.buildPlan.nextItem.affordableNow,
           trinketName: input.buildPlan.trinketAdvice.item.name,

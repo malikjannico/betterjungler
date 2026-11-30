@@ -86,6 +86,27 @@ vi.mock('./services/tauriBridge', () => ({
   checkAndUpdatePatchPack: vi.fn().mockResolvedValue(null),
   subscribePatchPackUpdated: vi.fn().mockResolvedValue(() => {}),
   subscribeHudPreferences: vi.fn().mockResolvedValue(() => {}),
+  subscribeHudBookmarkSaved: vi.fn().mockResolvedValue(() => {}),
+  saveLiveBookmark: vi.fn().mockResolvedValue({
+    label: 'Bookmark @ 0:00',
+    gameTimeSec: 0,
+    savedToClip: false,
+    clipId: null,
+    createdAt: '2026-11-30T00:00:00Z',
+  }),
+  listFocusCheckins: vi.fn().mockResolvedValue([]),
+  saveFocusCheckin: vi.fn().mockResolvedValue(undefined),
+  listMatchupNotes: vi.fn().mockResolvedValue([]),
+  upsertMatchupNote: vi.fn().mockResolvedValue({
+    id: 'jungle:viego:leesin',
+    role: 'jungle',
+    myChampion: 'viego',
+    enemyChampion: 'leesin',
+    note: '',
+    updatedAt: '2026-11-30T00:00:00Z',
+  }),
+  deleteMatchupNote: vi.fn().mockResolvedValue(undefined),
+  saveRiotProxyToken: vi.fn().mockResolvedValue(false),
   loadLpHistory: vi.fn().mockResolvedValue([]),
   subscribeGameState: vi.fn().mockImplementation(async (onGame: (s: AppRuntimeState) => void) => {
     emitGameStateRef.current = onGame;

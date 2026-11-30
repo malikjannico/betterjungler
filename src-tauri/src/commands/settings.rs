@@ -15,7 +15,10 @@ use crate::{commands, SharedState};
 pub async fn get_settings(state: State<'_, Arc<SharedState>>) -> AppResult<UserSettings> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
         let loaded = storage::load_settings(&conn)?;
         s.update_settings_cache(&loaded);
         Ok(loaded)
@@ -31,9 +34,26 @@ pub async fn save_settings(
     settings.update_mode = updater::normalize_update_mode(&settings.update_mode);
     settings.primary_role = storage::normalize_coached_role(&settings.primary_role, "jungle");
     settings.secondary_role = storage::normalize_coached_role(&settings.secondary_role, "bottom");
+    settings.audio_callouts_mode =
+        storage::normalize_audio_callouts_mode(&settings.audio_callouts_mode);
+    settings.stop_loss_streak = settings.stop_loss_streak.clamp(1, 5);
+    settings.max_session_minutes = settings.max_session_minutes.clamp(30, 480);
     settings.recording.preset = storage::normalize_recording_preset(&settings.recording.preset);
     settings.recording.max_storage_gb = settings.recording.max_storage_gb.clamp(1, 50);
     settings.recording.keep_last_n_games = settings.recording.keep_last_n_games.clamp(1, 100);
+    let trimmed_install = settings.lol_install_path.trim().to_string();
+    settings.lol_install_path = if trimmed_install.is_empty() {
+        String::new()
+    } else {
+        crate::replay_api::validate_lol_install_path(&trimmed_install)?
+            .to_string_lossy()
+            .to_string()
+    };
+    let trimmed_ollama = settings.ai_coach.endpoint.trim().to_string();
+    if !trimmed_ollama.is_empty() {
+        crate::ai_coach::validate_ollama_endpoint(&trimmed_ollama)?;
+        settings.ai_coach.endpoint = trimmed_ollama;
+    }
     let trimmed_proxy = settings.riot_api_proxy_url.trim().to_string();
     settings.riot_api_proxy_url = if trimmed_proxy.is_empty() {
         String::new()
@@ -51,6 +71,7 @@ pub async fn save_settings(
             settings.window_y = existing.window_y;
             settings.hud_corner = existing.hud_corner;
             settings.overlay_hotkey = existing.overlay_hotkey;
+            settings.bookmark_hotkey = existing.bookmark_hotkey;
             settings.hud_opacity = existing.hud_opacity;
             settings.hud_scale = existing.hud_scale;
             settings.hud_monitor = existing.hud_monitor;
@@ -76,12 +97,30 @@ pub async fn save_riot_api_key(
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
         storage::save_riot_api_key(&api_key)?;
-        if let Ok(conn) = s.db.lock() {
+        if let Ok(conn) = s.db_read.lock() {
             if let Ok(loaded) = storage::load_settings(&conn) {
                 s.update_settings_cache(&loaded);
             }
         }
         Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_riot_proxy_token(
+    state: State<'_, Arc<SharedState>>,
+    token: String,
+) -> AppResult<bool> {
+    let shared = state.inner().clone();
+    run_blocking(&shared, move |s| {
+        let configured = storage::save_riot_proxy_token(&token)?;
+        if let Ok(conn) = s.db_read.lock() {
+            if let Ok(loaded) = storage::load_settings(&conn) {
+                s.update_settings_cache(&loaded);
+            }
+        }
+        Ok(configured)
     })
     .await
 }
@@ -202,7 +241,10 @@ pub async fn stage_update(app: AppHandle, state: State<'_, Arc<SharedState>>) ->
 pub async fn get_ddragon_catalog(state: State<'_, Arc<SharedState>>) -> AppResult<Option<Value>> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s
+            .db_read
+            .lock()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
         storage::load_ddragon_catalog(&conn)
     })
     .await
@@ -214,6 +256,13 @@ pub async fn save_ddragon_catalog(
     patch_version: String,
     payload: Value,
 ) -> AppResult<()> {
+    const MAX_DDRAGON_CATALOG_BYTES: usize = 2 * 1024 * 1024;
+    let serialized = serde_json::to_vec(&payload).map_err(|e| AppError::Storage(e.to_string()))?;
+    if serialized.len() > MAX_DDRAGON_CATALOG_BYTES {
+        return Err(AppError::SecurityPolicy(
+            "DDragon catalog payload exceeds 2 MB limit".to_string(),
+        ));
+    }
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
         let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;

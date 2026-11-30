@@ -21,7 +21,7 @@ where
     Option::<T>::deserialize(deserializer).map(|opt| opt.unwrap_or_default())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LockfileCredentials {
     #[allow(dead_code)]
     pub process_name: String,
@@ -30,6 +30,43 @@ pub struct LockfileCredentials {
     pub port: u16,
     pub password: String,
     pub protocol: String,
+}
+
+impl std::fmt::Debug for LockfileCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LockfileCredentials")
+            .field("process_name", &self.process_name)
+            .field("pid", &self.pid)
+            .field("port", &self.port)
+            .field("password", &"[REDACTED]")
+            .field("protocol", &self.protocol)
+            .finish()
+    }
+}
+
+pub fn validate_rune_page_spec(spec: &RunePageSpec) -> AppResult<()> {
+    let trimmed = spec.name.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err(AppError::SecurityPolicy(
+            "Rune page name must be between 1 and 64 characters".to_string(),
+        ));
+    }
+    if spec.primary_style_id == 0 || spec.sub_style_id == 0 {
+        return Err(AppError::SecurityPolicy(
+            "Rune page primary and sub style IDs must be positive".to_string(),
+        ));
+    }
+    if spec.selected_perk_ids.is_empty() || spec.selected_perk_ids.len() > 12 {
+        return Err(AppError::SecurityPolicy(
+            "Rune page must specify between 1 and 12 selected perk IDs".to_string(),
+        ));
+    }
+    if spec.selected_perk_ids.contains(&0) {
+        return Err(AppError::SecurityPolicy(
+            "Rune perk IDs must all be positive integers".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -433,7 +470,7 @@ fn parse_raw_champ_select_session(
 
     sanitize_champ_select(SanitizedChampSelectSession {
         queue_id,
-        is_ranked_solo_duo: queue_id == 420,
+        is_ranked_solo_duo: queue_id == 420 || queue_id == 440,
         local_player_cell_id: raw.local_player_cell_id,
         my_team,
         their_team,
@@ -745,6 +782,7 @@ pub async fn apply_runes_and_spells(
     spell1_id: u32,
     spell2_id: u32,
 ) -> AppResult<String> {
+    validate_rune_page_spec(runes)?;
     let auth = auth_header(creds);
     let managed_name = normalize_managed_rune_page_name(&runes.name);
 
@@ -965,6 +1003,44 @@ mod tests {
         assert_eq!(session.my_team[2].assigned_position, "unknown");
         assert_eq!(session.my_team[2].display_name, "Ally 3");
         assert_eq!(session.their_team[0].display_name, "Enemy 1");
+        assert!(!format!(
+            "{:?}",
+            LockfileCredentials {
+                process_name: "LeagueClientUx".to_string(),
+                pid: 123,
+                port: 5000,
+                password: "super-secret-lcu-password".to_string(),
+                protocol: "https".to_string(),
+            }
+        )
+        .contains("super-secret-lcu-password"));
+
+        let valid_runes = RunePageSpec {
+            name: "BetterJungler: Lee Sin".to_string(),
+            primary_style_id: 8000,
+            sub_style_id: 8300,
+            selected_perk_ids: vec![8010, 9111, 9104, 8014, 8304, 8347, 5008, 5008, 5001],
+            summary_labels: vec![],
+        };
+        assert!(validate_rune_page_spec(&valid_runes).is_ok());
+        let mut bad_runes = valid_runes.clone();
+        bad_runes.primary_style_id = 0;
+        assert!(validate_rune_page_spec(&bad_runes).is_err());
+
+        let raw_flex = serde_json::from_str::<RawLcuSession>(
+            r#"{
+                "localPlayerCellId": 0,
+                "myTeam": [
+                    { "cellId": 0, "team": 1, "summonerId": 1001, "gameName": "Me", "tagLine": "EUW", "championId": 64, "assignedPosition": "jungle" },
+                    { "cellId": 1, "team": 1, "summonerId": 1009, "gameName": "FlexRandom", "tagLine": "EUW", "championId": 81, "assignedPosition": "bottom" }
+                ],
+                "theirTeam": []
+            }"#,
+        )
+        .expect("flex session parses");
+        let flex_session = parse_raw_champ_select_session(raw_flex, 440, &party);
+        assert!(flex_session.is_ranked_solo_duo);
+        assert_eq!(flex_session.my_team[1].display_name, "Ally 2");
     }
 
     #[test]

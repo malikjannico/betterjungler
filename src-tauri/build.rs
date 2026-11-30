@@ -55,6 +55,13 @@ fn main() {
             "seek_riot_replay",
             "get_ddragon_catalog",
             "save_ddragon_catalog",
+            "save_focus_checkin",
+            "list_focus_checkins",
+            "list_matchup_notes",
+            "upsert_matchup_note",
+            "delete_matchup_note",
+            "save_live_bookmark",
+            "save_riot_proxy_token",
         ]))
         .windows_attributes(
             tauri_build::WindowsAttributes::new().window_icon_path("icons/icon.ico"),

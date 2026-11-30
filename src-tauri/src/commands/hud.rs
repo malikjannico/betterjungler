@@ -90,21 +90,50 @@ pub async fn update_overlay_preferences(
     hud_scale: Option<u16>,
     hud_monitor: Option<String>,
     minimap_side: Option<String>,
+    bookmark_hotkey: Option<String>,
 ) -> AppResult<()> {
     let existing_hotkey = state.get_cached_settings().overlay_hotkey;
+    let existing_bookmark_hotkey = state.get_cached_settings().bookmark_hotkey;
     let active_hotkey = state.overlay.active_hotkey();
     let hotkey_changed = active_hotkey.as_deref() != Some(overlay_hotkey.trim());
     if hotkey_changed {
         state.overlay.rebind_hotkey(&app, &overlay_hotkey)?;
     }
 
+    let trimmed_bookmark = bookmark_hotkey
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let bookmark_changed = trimmed_bookmark
+        .as_deref()
+        .is_some_and(|bm| state.overlay.active_bookmark_hotkey().as_deref() != Some(bm));
+    if let Some(ref bm) = trimmed_bookmark {
+        if bookmark_changed {
+            let shared_bm = Arc::clone(state.inner());
+            state.overlay.rebind_bookmark_hotkey(
+                &app,
+                bm,
+                Arc::new(move |handle| {
+                    crate::commands::recording::trigger_live_bookmark(
+                        handle, &shared_bm, None, None,
+                    );
+                }),
+            )?;
+        }
+    }
+
     let shared = state.inner().clone();
     let overlay_hotkey_clone = overlay_hotkey.clone();
+    let bookmark_hotkey_clone = trimmed_bookmark.clone();
     let save_res = run_blocking(&shared, move |s| -> AppResult<UserSettings> {
         let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
         let mut settings = storage::load_settings(&conn).unwrap_or_default();
         settings.hud_corner = hud_corner;
         settings.overlay_hotkey = overlay_hotkey_clone;
+        if let Some(bm) = bookmark_hotkey_clone {
+            settings.bookmark_hotkey = bm;
+        }
         if let Some(op) = hud_opacity {
             settings.hud_opacity = op.clamp(70, 100);
         }
@@ -129,6 +158,18 @@ pub async fn update_overlay_preferences(
             if hotkey_changed {
                 let _ = state.overlay.rebind_hotkey(&app, &existing_hotkey);
             }
+            if bookmark_changed {
+                let shared_rb = Arc::clone(state.inner());
+                let _ = state.overlay.rebind_bookmark_hotkey(
+                    &app,
+                    &existing_bookmark_hotkey,
+                    Arc::new(move |handle| {
+                        crate::commands::recording::trigger_live_bookmark(
+                            handle, &shared_rb, None, None,
+                        );
+                    }),
+                );
+            }
             return Err(err);
         }
     };
@@ -137,6 +178,7 @@ pub async fn update_overlay_preferences(
         Some(&app),
         &saved.hud_corner,
         &saved.overlay_hotkey,
+        Some(&saved.bookmark_hotkey),
         saved.hud_opacity,
         saved.hud_scale,
         &saved.hud_monitor,

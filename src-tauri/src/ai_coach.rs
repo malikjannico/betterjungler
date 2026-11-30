@@ -917,6 +917,9 @@ pub fn build_ai_client() -> AppResult<Client> {
         .map_err(|e| AppError::AiCoach(e.to_string()))
 }
 
+const MAX_AI_CONTEXT_BYTES: usize = 64 * 1024;
+const MAX_AI_RESPONSE_BYTES: usize = 128 * 1024;
+
 pub fn validate_ollama_endpoint(endpoint: &str) -> AppResult<Url> {
     let parsed = Url::parse(endpoint.trim())
         .map_err(|e| AppError::SecurityPolicy(format!("Invalid Ollama endpoint URL: {e}")))?;
@@ -929,6 +932,12 @@ pub fn validate_ollama_endpoint(endpoint: &str) -> AppResult<Url> {
     if host != "127.0.0.1" && host != "[::1]" && host != "::1" {
         return Err(AppError::SecurityPolicy(
             "Local Ollama endpoint must target 127.0.0.1 or [::1]".to_string(),
+        ));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(0);
+    if !(11434..=11440).contains(&port) {
+        return Err(AppError::SecurityPolicy(
+            "Local Ollama endpoint port must be between 11434 and 11440".to_string(),
         ));
     }
     Ok(parsed)
@@ -1100,6 +1109,30 @@ async fn read_capped_error_body(res: reqwest::Response) -> String {
     String::from_utf8_lossy(capped).to_string()
 }
 
+async fn read_capped_json_body(mut res: reqwest::Response, provider: &str) -> AppResult<Value> {
+    if let Some(len) = res.content_length() {
+        if len > MAX_AI_RESPONSE_BYTES as u64 {
+            return Err(AppError::AiCoach(format!(
+                "{provider} response exceeded the 128 KB safety limit."
+            )));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|e| AppError::AiCoach(format!("Failed reading {provider} response: {e}")))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_AI_RESPONSE_BYTES {
+            return Err(AppError::AiCoach(format!(
+                "{provider} response exceeded the 128 KB safety limit."
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|e| AppError::AiCoach(e.to_string()))
+}
+
 fn validate_model_name(model: &str, default_model: &str) -> AppResult<String> {
     let candidate = if model.trim().is_empty() {
         default_model
@@ -1152,10 +1185,7 @@ async fn call_ai_provider(
                     .map_err(|e| AppError::AiCoach(format!("Gemini request failed: {e}")))?;
 
                 if res.status().is_success() {
-                    let body: Value = res
-                        .json()
-                        .await
-                        .map_err(|e| AppError::AiCoach(e.to_string()))?;
+                    let body = read_capped_json_body(res, "Gemini").await?;
                     let text = body["candidates"][0]["content"]["parts"][0]["text"]
                         .as_str()
                         .map(str::trim)
@@ -1223,10 +1253,7 @@ async fn call_ai_provider(
                     .map_err(|e| AppError::AiCoach(format!("OpenAI request failed: {e}")))?;
 
                 if res.status().is_success() {
-                    let body: Value = res
-                        .json()
-                        .await
-                        .map_err(|e| AppError::AiCoach(e.to_string()))?;
+                    let body = read_capped_json_body(res, "OpenAI").await?;
                     let text = body["choices"][0]["message"]["content"]
                         .as_str()
                         .map(str::trim)
@@ -1295,10 +1322,7 @@ async fn call_ai_provider(
                 let diag = classify_provider_http_error("ollama", &model, status, None, &body_text);
                 return Err(AppError::AiCoach(diag.message));
             }
-            let body: Value = res
-                .json()
-                .await
-                .map_err(|e| AppError::AiCoach(e.to_string()))?;
+            let body = read_capped_json_body(res, "Ollama").await?;
             let text = body["response"]
                 .as_str()
                 .map(str::trim)
@@ -1352,6 +1376,11 @@ where
     F: FnMut(String, String) -> Fut,
     Fut: std::future::Future<Output = AppResult<String>>,
 {
+    if context.len() > MAX_AI_CONTEXT_BYTES {
+        return Err(AppError::SecurityPolicy(
+            "AI coaching telemetry context exceeds the 64 KB size limit".to_string(),
+        ));
+    }
     let system_prompt = build_debrief_system_prompt(context).to_string();
     let is_post_game = system_prompt.contains("Return ONLY valid JSON");
     let first_reply = runner(system_prompt.clone(), context.to_string()).await?;
@@ -1436,7 +1465,9 @@ mod tests {
     #[test]
     fn validates_ollama_endpoint_is_loopback() {
         assert!(validate_ollama_endpoint("http://127.0.0.1:11434").is_ok());
+        assert!(validate_ollama_endpoint("http://127.0.0.1:11435").is_ok());
         assert!(validate_ollama_endpoint("http://[::1]:11434").is_ok());
+        assert!(validate_ollama_endpoint("http://127.0.0.1:8080").is_err());
         assert!(validate_ollama_endpoint("http://localhost:11434").is_err());
         assert!(validate_ollama_endpoint("https://evil.example.com:11434").is_err());
     }

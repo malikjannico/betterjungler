@@ -92,44 +92,75 @@ impl RiotRateLimiter {
 
     /// Reads Riot `X-App-Rate-Limit` / `X-App-Rate-Limit-Count` headers to proactively pace near caps.
     pub async fn observe_headers(&self, bucket: &str, headers: &HeaderMap) {
-        if near_rate_cap(headers, "x-app-rate-limit", "x-app-rate-limit-count") {
-            let until = Instant::now() + Duration::from_millis(900);
+        if let Some(window_secs) =
+            near_rate_cap_window(headers, "x-app-rate-limit", "x-app-rate-limit-count")
+        {
+            let cooldown = proportional_backoff_duration(window_secs, true);
+            let until = Instant::now() + cooldown;
             let mut map = self.buckets.lock().await;
             let global = map.entry("global".to_string()).or_default();
-            global.blocked_until = Some(until);
-        } else if near_rate_cap(headers, "x-method-rate-limit", "x-method-rate-limit-count") {
-            let until = Instant::now() + Duration::from_millis(600);
+            if global.blocked_until.is_none_or(|prev| prev < until) {
+                global.blocked_until = Some(until);
+            }
+        } else if let Some(window_secs) =
+            near_rate_cap_window(headers, "x-method-rate-limit", "x-method-rate-limit-count")
+        {
+            let cooldown = proportional_backoff_duration(window_secs, false);
+            let until = Instant::now() + cooldown;
             let mut map = self.buckets.lock().await;
             let entry = map.entry(bucket.to_string()).or_default();
-            entry.blocked_until = Some(until);
+            if entry.blocked_until.is_none_or(|prev| prev < until) {
+                entry.blocked_until = Some(until);
+            }
         }
     }
 }
 
-fn near_rate_cap(headers: &HeaderMap, limit_hdr: &str, count_hdr: &str) -> bool {
-    let Some(limits_raw) = headers.get(limit_hdr).and_then(|v| v.to_str().ok()) else {
-        return false;
+fn proportional_backoff_duration(window_secs: u64, is_app_limit: bool) -> Duration {
+    let ms = if window_secs >= 120 {
+        if is_app_limit {
+            2_500
+        } else {
+            1_800
+        }
+    } else if window_secs >= 10 {
+        if is_app_limit {
+            1_200
+        } else {
+            900
+        }
+    } else if is_app_limit {
+        900
+    } else {
+        600
     };
-    let Some(counts_raw) = headers.get(count_hdr).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
+    Duration::from_millis(ms)
+}
 
+fn near_rate_cap_window(headers: &HeaderMap, limit_hdr: &str, count_hdr: &str) -> Option<u64> {
+    let limits_raw = headers.get(limit_hdr).and_then(|v| v.to_str().ok())?;
+    let counts_raw = headers.get(count_hdr).and_then(|v| v.to_str().ok())?;
+
+    let mut max_triggered_window: Option<u64> = None;
     for (lim_pair, cnt_pair) in limits_raw.split(',').zip(counts_raw.split(',')) {
-        let lim = lim_pair
-            .split(':')
+        let mut lim_parts = lim_pair.split(':');
+        let lim = lim_parts.next().and_then(|s| s.trim().parse::<u64>().ok());
+        let window_secs = lim_parts
             .next()
-            .and_then(|s| s.trim().parse::<u64>().ok());
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(1);
         let cnt = cnt_pair
             .split(':')
             .next()
             .and_then(|s| s.trim().parse::<u64>().ok());
         if let (Some(l), Some(c)) = (lim, cnt) {
             if l > 2 && c >= l.saturating_sub(1) {
-                return true;
+                max_triggered_window =
+                    Some(max_triggered_window.map_or(window_secs, |prev| prev.max(window_secs)));
             }
         }
     }
-    false
+    max_triggered_window
 }
 
 #[cfg(test)]
@@ -145,21 +176,33 @@ mod tests {
             "x-app-rate-limit-count",
             HeaderValue::from_static("19:1,42:120"),
         );
-        assert!(near_rate_cap(
-            &headers,
-            "x-app-rate-limit",
-            "x-app-rate-limit-count"
-        ));
+        assert_eq!(
+            near_rate_cap_window(&headers, "x-app-rate-limit", "x-app-rate-limit-count"),
+            Some(1)
+        );
+        assert_eq!(
+            proportional_backoff_duration(1, true),
+            Duration::from_millis(900)
+        );
+
+        headers.insert(
+            "x-app-rate-limit-count",
+            HeaderValue::from_static("5:1,99:120"),
+        );
+        assert_eq!(
+            near_rate_cap_window(&headers, "x-app-rate-limit", "x-app-rate-limit-count"),
+            Some(120)
+        );
+        assert!(proportional_backoff_duration(120, true) > proportional_backoff_duration(1, true));
 
         headers.insert(
             "x-app-rate-limit-count",
             HeaderValue::from_static("5:1,42:120"),
         );
-        assert!(!near_rate_cap(
-            &headers,
-            "x-app-rate-limit",
-            "x-app-rate-limit-count"
-        ));
+        assert_eq!(
+            near_rate_cap_window(&headers, "x-app-rate-limit", "x-app-rate-limit-count"),
+            None
+        );
     }
 
     #[tokio::test]

@@ -70,6 +70,7 @@ export interface DeathHeatmapPoint {
   id: string;
   matchId: string;
   championName: string;
+  timestampSec: number;
   timestampFormatted: string;
   x: number;
   y: number;
@@ -146,6 +147,7 @@ export function aggregateDeathHeatmap(
         id: `${match.matchId}-d-${idx}`,
         matchId: match.matchId,
         championName: formatChampionName(match.championName, match.championId),
+        timestampSec: ev.timestampSec,
         timestampFormatted: formatClock(ev.timestampSec),
         x,
         y,

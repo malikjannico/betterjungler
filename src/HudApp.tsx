@@ -1,24 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
-import { findChampionIdByName, findJungleChampionByName } from './data/jungleKnowledgePack';
-import { findAdcChampionByName } from './data/adcKnowledgePack';
 import { computeAdcPersonalLearningSnapshot } from './domain/adc/adcDetectors';
-import { resolveAdcBenchmark } from './domain/adc/adcBenchmarks';
-import { computeAdcAdaptiveBuild, computeAdcMacroGuidance } from './domain/adc/adcLiveEngine';
-import { generateAdcGamePlan } from './domain/adc/adcGamePlanEngine';
-import { DIVISION_BENCHMARKS, parseTargetTier } from './domain/climbLadderEngine';
-import { detectLivePlayedRole } from './domain/sessionContext';
-import { computeSkillOrderAdvice } from './domain/skillOrderEngine';
-import {
-  computeAdaptiveBuild,
-  computeMacroGuidance,
-  computeObjectiveWindows,
-  computeSmiteProgression,
-  resolveSelfPlayer,
-} from './domain/liveCoachEngine';
+import { deriveLiveCoachingPipeline } from './domain/livePipeline';
+import { resolveSelfPlayer } from './domain/liveCoachEngine';
 import { computePersonalLearningSnapshot } from './domain/personalLearningEngine';
 import { setActiveKnowledgePackPayload } from './domain/patchKnowledgeEngine';
-import { generateWinConditionPlan } from './domain/winConditionEngine';
+import { detectLivePlayedRole } from './domain/sessionContext';
 import { useInterpolatedGameTime } from './hooks/useInterpolatedGameTime';
 import {
   DEFAULT_HUD_WIDGETS,
@@ -34,6 +21,7 @@ import {
   setOverlayMode,
   subscribeClimbGoalsUpdated,
   subscribeGameState,
+  subscribeHudBookmarkSaved,
   subscribeHudPreferences,
   subscribePatchPackUpdated,
 } from './services/tauriBridge';
@@ -41,10 +29,11 @@ import type {
   ActivePatchPackStatus,
   HudScalePercent,
   HudWidgetMap,
+  LiveBookmarkEvent,
   MacroCue,
   SqlPersonalLearningSummary,
 } from './types/coaching';
-import type { AppRuntimeState, LaneRole, LiveGameData, MatchV5Detail } from './types/riot';
+import type { AppRuntimeState, LaneRole, MatchV5Detail } from './types/riot';
 
 const IDLE_RUNTIME_STATE: AppRuntimeState = {
   phase: 'idle',
@@ -68,35 +57,6 @@ function extractRoleMap(
     }
   }
   return map;
-}
-
-function extractLiveRoles(
-  liveGame: LiveGameData,
-  allyTeam: 'ORDER' | 'CHAOS'
-): {
-  allyRoles: Partial<Record<LaneRole, number>>;
-  enemyRoles: Partial<Record<LaneRole, number>>;
-} {
-  const allyRoles: Partial<Record<LaneRole, number>> = {};
-  const enemyRoles: Partial<Record<LaneRole, number>> = {};
-  const roleMap: Record<string, LaneRole> = {
-    TOP: 'top',
-    JUNGLE: 'jungle',
-    MIDDLE: 'middle',
-    MID: 'middle',
-    BOTTOM: 'bottom',
-    BOT: 'bottom',
-    UTILITY: 'utility',
-    SUPPORT: 'utility',
-  };
-  for (const p of liveGame.allPlayers) {
-    const role = roleMap[p.position.trim().toUpperCase()];
-    const id = role ? findChampionIdByName(p.championName) : undefined;
-    if (!role || !id) continue;
-    if (p.team === allyTeam) allyRoles[role] = id;
-    else enemyRoles[role] = id;
-  }
-  return { allyRoles, enemyRoles };
 }
 
 export function HudApp() {
@@ -225,6 +185,10 @@ export function HudApp() {
     const unsubGoals = subscribeClimbGoalsUpdated(() => {
       refreshFocusGoal();
     });
+    const unsubBookmark = subscribeHudBookmarkSaved((ev) => {
+      if (!active) return;
+      setBookmarkToast(ev);
+    });
 
     return () => {
       active = false;
@@ -232,8 +196,16 @@ export function HudApp() {
       void unsubPrefs.then((fn) => fn());
       void unsubPatchPack.then((fn) => fn());
       void unsubGoals.then((fn) => fn());
+      void unsubBookmark.then((fn) => fn());
     };
   }, []);
+
+  const [bookmarkToast, setBookmarkToast] = useState<LiveBookmarkEvent | null>(null);
+  useEffect(() => {
+    if (!bookmarkToast) return;
+    const t = window.setTimeout(() => setBookmarkToast(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [bookmarkToast]);
 
   const interpolatedTime = useInterpolatedGameTime(
     runtimeState.liveGame?.gameData.gameTime ?? 0,
@@ -250,16 +222,6 @@ export function HudApp() {
         : null,
     [runtimeState.liveGame, interpolatedTime]
   );
-
-  const objectives = useMemo(() => {
-    if (!liveGameSynced) return [];
-    return computeObjectiveWindows(
-      liveGameSynced.gameData.gameTime,
-      liveGameSynced.events.Events,
-      liveGameSynced.allPlayers,
-      patchPackStatus?.payload.objectiveTimings
-    );
-  }, [liveGameSynced, patchPackStatus]);
 
   const personalLearning = useMemo(
     () =>
@@ -283,44 +245,6 @@ export function HudApp() {
     return snap.adcMatchCount > 0 ? snap : null;
   }, [cachedMatches, targetDivision, adcSqlPersonalLearning, adcRoleBenchmarks]);
 
-  const winPlan = useMemo(() => {
-    if (runtimeState.phase !== 'loading' && runtimeState.phase !== 'in_game') {
-      return null;
-    }
-    const cs = runtimeState.champSelect;
-    const selfLive = runtimeState.liveGame ? resolveSelfPlayer(runtimeState.liveGame) : null;
-    const slot = cs?.myTeam.find((s) => s.isLocalPlayer);
-    const playerChampionId =
-      (selfLive ? findChampionIdByName(selfLive.championName) : undefined) ??
-      (slot?.championId && slot.championId > 0 ? slot.championId : null);
-
-    const liveRoles =
-      runtimeState.liveGame && selfLive
-        ? extractLiveRoles(runtimeState.liveGame, selfLive.team)
-        : null;
-    const csAllyRoles = cs ? extractRoleMap(cs.myTeam) : {};
-    const csEnemyRoles = cs ? extractRoleMap(cs.theirTeam) : {};
-    const allyRoles =
-      Object.keys(csAllyRoles).length > 0 ? csAllyRoles : (liveRoles?.allyRoles ?? {});
-    const enemyRoles =
-      Object.keys(csEnemyRoles).length > 0 ? csEnemyRoles : (liveRoles?.enemyRoles ?? {});
-    const hasPlayer = Boolean(selfLive || playerChampionId);
-
-    if (
-      !hasPlayer ||
-      (Object.keys(allyRoles).length === 0 && Object.keys(enemyRoles).length === 0)
-    ) {
-      return null;
-    }
-    const mapSide = cs?.mapSide ?? (selfLive?.team === 'CHAOS' ? 'red' : 'blue');
-    return generateWinConditionPlan({
-      allyRoles,
-      enemyRoles,
-      playerChampionId: playerChampionId ?? 0,
-      mapSide,
-    });
-  }, [runtimeState.champSelect, runtimeState.liveGame, runtimeState.phase]);
-
   const livePlayedRole = useMemo(() => {
     if (runtimeState.liveGame) {
       return detectLivePlayedRole(runtimeState.liveGame, runtimeState.champSelect);
@@ -340,90 +264,49 @@ export function HudApp() {
     return 'jungle' as const;
   }, [runtimeState.liveGame, runtimeState.champSelect]);
 
-  const adcWinPlan = useMemo(() => {
-    if (livePlayedRole !== 'bottom') return null;
-    if (runtimeState.phase !== 'loading' && runtimeState.phase !== 'in_game') return null;
-    const cs = runtimeState.champSelect;
-    const selfLive = runtimeState.liveGame ? resolveSelfPlayer(runtimeState.liveGame) : null;
-    const liveRoles =
-      runtimeState.liveGame && selfLive
-        ? extractLiveRoles(runtimeState.liveGame, selfLive.team)
-        : null;
-    const csAllyRoles = cs ? extractRoleMap(cs.myTeam) : {};
-    const csEnemyRoles = cs ? extractRoleMap(cs.theirTeam) : {};
-    const allyRoles = Object.keys(csAllyRoles).length > 0 ? csAllyRoles : (liveRoles?.allyRoles ?? {});
-    const enemyRoles = Object.keys(csEnemyRoles).length > 0 ? csEnemyRoles : (liveRoles?.enemyRoles ?? {});
-    const selfCs = cs?.myTeam.find((s) => s.isLocalPlayer);
-    const adcId =
-      (selfCs?.championId && selfCs.championId > 0 ? selfCs.championId : undefined) ??
-      (selfLive ? findAdcChampionByName(selfLive.championName)?.championId : undefined) ??
-      0;
-    if (!adcId) return null;
-    const mapSide = cs?.mapSide ?? (selfLive?.team === 'CHAOS' ? 'red' : 'blue');
-    return generateAdcGamePlan({ allyRoles, enemyRoles, playerChampionId: adcId, mapSide });
-  }, [livePlayedRole, runtimeState.champSelect, runtimeState.liveGame, runtimeState.phase]);
-
-  const isJungleLive = livePlayedRole === 'jungle';
   const selfLivePlayer = useMemo(
     () => (runtimeState.liveGame ? resolveSelfPlayer(runtimeState.liveGame) : null),
     [runtimeState.liveGame]
   );
 
-  const buildPlan = useMemo(() => {
-    if (!runtimeState.liveGame) return null;
-    const selfLive = resolveSelfPlayer(runtimeState.liveGame);
-    if (livePlayedRole === 'jungle') {
-      const profile = selfLive ? findJungleChampionByName(selfLive.championName) : undefined;
-      return computeAdaptiveBuild(runtimeState.liveGame, profile);
-    }
-    if (livePlayedRole === 'bottom') {
-      const profile = selfLive ? findAdcChampionByName(selfLive.championName) : undefined;
-      return computeAdcAdaptiveBuild(runtimeState.liveGame, profile);
-    }
-    return null;
-  }, [runtimeState.liveGame, livePlayedRole]);
-
-  const macroCues = useMemo(() => {
-    if (!liveGameSynced) return [];
-    if (livePlayedRole === 'jungle') {
-      return computeMacroGuidance(
-        liveGameSynced,
-        winPlan,
-        objectives,
-        personalLearning,
-        buildPlan
-      );
-    }
-    if (livePlayedRole === 'bottom') {
-      const adcBenchmark = resolveAdcBenchmark(
-        targetDivision,
-        patchPackStatus?.payload.roleBenchmarks?.bottom
-      ).benchmark;
-      return computeAdcMacroGuidance(
-        liveGameSynced,
-        adcWinPlan,
-        objectives,
-        adcPersonalLearning ?? {
-          adcMatchCount: 0,
-          targetDivision,
-          divisionBenchmark: adcBenchmark,
-        },
-        buildPlan
-      );
-    }
-    return [];
+  const pipeline = useMemo(() => {
+    const cs = runtimeState.champSelect;
+    const csAllyRoles = cs ? extractRoleMap(cs.myTeam) : undefined;
+    const csEnemyRoles = cs ? extractRoleMap(cs.theirTeam) : undefined;
+    const mapSide = cs?.mapSide ?? (selfLivePlayer?.team === 'CHAOS' ? 'red' : 'blue');
+    return deriveLiveCoachingPipeline({
+      phase: runtimeState.phase,
+      liveGame: liveGameSynced,
+      playedRole: livePlayedRole,
+      mapSide,
+      allyRoles: csAllyRoles,
+      enemyRoles: csEnemyRoles,
+      personalLearning,
+      adcPersonalLearning,
+      objectiveTimings: patchPackStatus?.payload.objectiveTimings,
+      smiteThresholds: patchPackStatus?.payload.smiteThresholds,
+      roleBenchmarks: patchPackStatus?.payload.roleBenchmarks?.bottom,
+      targetDivision,
+      hotkey,
+      focusGoalTitle,
+      showAdaptiveBuilds,
+    });
   }, [
+    runtimeState.champSelect,
+    runtimeState.phase,
     liveGameSynced,
-    winPlan,
-    adcWinPlan,
-    objectives,
+    livePlayedRole,
+    selfLivePlayer?.team,
     personalLearning,
     adcPersonalLearning,
-    livePlayedRole,
-    targetDivision,
     patchPackStatus,
-    buildPlan,
+    targetDivision,
+    hotkey,
+    focusGoalTitle,
+    showAdaptiveBuilds,
   ]);
+
+  const macroCues = pipeline.macroCues;
 
   const [stickyCueState, setStickyCueState] = useState<{
     cue: MacroCue | null;
@@ -457,32 +340,19 @@ export function HudApp() {
   }, [macroCues]);
 
   const topHudCue = macroCues.length === 0 ? null : (stickyCueState.cue ?? macroCues[0] ?? null);
-
-  const targetTier = parseTargetTier(targetDivision);
-  const targetCsPerMin =
-    livePlayedRole === 'bottom'
-      ? resolveAdcBenchmark(targetDivision, patchPackStatus?.payload.roleBenchmarks?.bottom).benchmark
-          .csPerMin
-      : DIVISION_BENCHMARKS[targetTier].csPerMin;
-
-  const skillOrder = useMemo(() => {
-    if (!runtimeState.liveGame || !selfLivePlayer || livePlayedRole === 'off_role') return null;
-    return computeSkillOrderAdvice(
-      selfLivePlayer.championName,
-      runtimeState.liveGame.activePlayer.level,
-      runtimeState.liveGame.activePlayer.abilities,
-      findChampionIdByName(selfLivePlayer.championName),
-      livePlayedRole === 'bottom' ? 'BOTTOM' : 'JUNGLE'
-    );
-  }, [runtimeState.liveGame, selfLivePlayer, livePlayedRole]);
-
-  const smiteStatus = useMemo(() => {
-    if (!runtimeState.liveGame || !isJungleLive) return null;
-    return computeSmiteProgression(
-      runtimeState.liveGame,
-      patchPackStatus?.payload.smiteThresholds
-    );
-  }, [runtimeState.liveGame, isJungleLive, patchPackStatus]);
+  const {
+    objectives,
+    buildPlan,
+    winPlan,
+    adcWinPlan,
+    skillOrder,
+    smiteStatus,
+    creepScore,
+    currentGold,
+    targetCsPerMin,
+    targetDivisionLabel,
+    isJungleRole: isJungleLive,
+  } = pipeline;
 
   return (
     <div className="h-screen w-screen bg-transparent p-0">
@@ -502,16 +372,17 @@ export function HudApp() {
         hudWidgets={hudWidgets}
         activeRole={livePlayedRole}
         isOffRole={livePlayedRole === 'off_role'}
-        creepScore={selfLivePlayer?.scores.creepScore}
-        currentGold={runtimeState.liveGame?.activePlayer.currentGold}
+        creepScore={creepScore}
+        currentGold={currentGold}
         targetCsPerMin={targetCsPerMin}
-        targetDivisionLabel={targetTier}
+        targetDivisionLabel={targetDivisionLabel}
         skillOrder={skillOrder}
         winPlan={winPlan}
         adcWinPlan={adcWinPlan}
         smiteStatus={smiteStatus}
         focusGoalTitle={focusGoalTitle}
         showAdaptiveBuilds={showAdaptiveBuilds}
+        bookmarkToast={bookmarkToast}
         onSaveWidgets={(next) => {
           hudWidgetsRef.current = next;
           setHudWidgets(next);

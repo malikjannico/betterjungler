@@ -855,8 +855,8 @@ export function computeAdcMacroCues(
       title: `CS pace ${csPerMin.toFixed(1)}/min vs ${target.toFixed(1)} ${label}`,
       detail:
         gap >= 0.8
-          ? 'Behind your pace — prioritise the next two waves over roaming; catch side waves before grouping.'
-          : 'On pace — keep last-hitting every wave between fights.',
+          ? 'Below target CS pace — next two waves & side-wave farm hold highest gold certainty.'
+          : 'On target CS pace — steady wave collection between objective windows.',
     });
   }
 
@@ -870,7 +870,7 @@ export function computeAdcMacroCues(
       score: remaining <= 120 ? 82 : 52,
       source: 'standard',
       title: `Plates fall at 14:00 (${formatClock(remaining)} left)`,
-      detail: 'Convert every kill or enemy recall into plate damage with your Support.',
+      detail: 'Uncontested wave crashes convert directly into turret plate gold until 14:00.',
     });
   }
 
@@ -882,10 +882,10 @@ export function computeAdcMacroCues(
       priority: ctx.botTier1Destroyed ? 'high' : 'normal',
       score: ctx.botTier1Destroyed ? 70 : 48,
       source: 'standard',
-      title: ctx.botTier1Destroyed ? 'Bot Tier-1 down — swap Mid' : 'Plates gone — prepare Mid swap',
+      title: ctx.botTier1Destroyed ? 'Bot Tier-1 down — Mid assignment window' : 'Plates gone — Mid lane rotation window',
       detail:
         adcPlan?.midSwap.instruction ??
-        'Take Mid wave with your Support, let a solo laner hold Bot, and play from the center.',
+        'Mid lane assignment with Support keeps carry safe while solo laner covers Bot waves.',
     });
   }
 

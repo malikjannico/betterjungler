@@ -22,6 +22,7 @@ interface RouteModeProps {
   mapSide: MapSide;
   patchVersion: string;
   route?: JungleRoute | null;
+  enemyRoute?: JungleRoute | null;
   wardSpots: WardSpot[];
   compact?: boolean;
 }
@@ -110,18 +111,22 @@ function RouteRiftMap({
   mapSide,
   patchVersion,
   route,
+  enemyRoute = null,
   wardSpots,
   compact = false,
 }: RouteModeProps) {
   const arrowMarkerId = useId();
   const [showWards, setShowWards] = useState(true);
+  const [showEnemyOpening, setShowEnemyOpening] = useState(Boolean(enemyRoute?.steps?.length));
   const [selectedWardId, setSelectedWardId] = useState<string | null>(
     wardSpots[0]?.id ?? null
   );
   const [selectedStepOrder, setSelectedStepOrder] = useState<number | null>(null);
 
   const steps = route?.steps ?? [];
+  const enemySteps = enemyRoute?.steps ?? [];
   const polylinePoints = steps.map((s) => `${s.x},${s.y}`).join(' ');
+  const enemyPolylinePoints = enemySteps.map((s) => `${s.x},${s.y}`).join(' ');
   const activeStep = steps.find((s) => s.order === selectedStepOrder) ?? null;
   const selectedWard =
     wardSpots.find((w) => w.id === selectedWardId) ?? wardSpots[0] ?? null;
@@ -131,16 +136,20 @@ function RouteRiftMap({
       <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-xs font-semibold text-white">
+            <h3 className="m3-title-s text-[var(--md-sys-color-on-surface)]">
               Summoner&apos;s Rift {route ? 'Route & ' : ''}Vision ({mapSide.toUpperCase()} Side)
             </h3>
             {route && (
-              <span className="rounded-full border border-white/12 bg-white/[0.06] px-2.5 py-0.5 text-[10px] font-medium text-slate-300">
+              <span className="rounded-full border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
                 {route.stageLabel} · {route.timeWindow}
               </span>
             )}
           </div>
-          {route && <p className="mt-1 text-[11px] text-slate-400">{route.whyThisClear}</p>}
+          {route && (
+            <p className="mt-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+              {route.whyThisClear}
+            </p>
+          )}
         </div>
       </div>
 
@@ -153,7 +162,7 @@ function RouteRiftMap({
       >
         {/* Hero Interactive Map Frame */}
         <div
-          className={`relative isolate z-0 mx-auto aspect-square w-full min-w-0 overflow-hidden rounded-[16px] border border-white/10 bg-[#080b11] shadow-inner ${
+          className={`relative isolate z-0 mx-auto aspect-square w-full min-w-0 overflow-hidden rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/70 bg-[#080b11] shadow-inner ${
             compact ? 'max-w-[340px] md:max-w-none' : 'max-w-[420px] lg:max-w-none'
           }`}
         >
@@ -177,6 +186,21 @@ function RouteRiftMap({
             </defs>
 
             <OfficialRiftMapBase patchVersion={patchVersion} />
+
+            {/* Optional enemy opening ghost overlay */}
+            {showEnemyOpening && enemySteps.length > 1 && (
+              <polyline
+                points={enemyPolylinePoints}
+                fill="none"
+                stroke={RIFT_PALETTE.enemyGhostStroke}
+                strokeOpacity={0.68}
+                strokeWidth="2.6"
+                vectorEffect="non-scaling-stroke"
+                strokeDasharray="6 6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
 
             {/* Halo & animated route stroke */}
             <polyline
@@ -236,7 +260,7 @@ function RouteRiftMap({
               );
             })}
 
-          {/* Accessible 40px Camp Waypoints (rendered above wards so camp steps stay clickable) */}
+          {/* Accessible 40px Camp Waypoints */}
           {steps.map((step) => {
             const isSelected = selectedStepOrder === step.order;
             return (
@@ -268,13 +292,25 @@ function RouteRiftMap({
             );
           })}
 
-          {/* Floating Liquid Glass Map Control Pill */}
-          <div className="mat-glass mat-lens absolute top-3 right-3 z-30 flex items-center gap-1.5 !rounded-full px-2.5 py-1">
+          {/* Floating Map Control Pill */}
+          <div className="absolute top-3 right-3 z-30 flex items-center gap-1 rounded-full border border-white/15 bg-[#0b0f12]/90 px-2 py-1 backdrop-blur-md">
+            {enemySteps.length > 1 && (
+              <button
+                type="button"
+                aria-pressed={showEnemyOpening}
+                onClick={() => setShowEnemyOpening((v) => !v)}
+                className={`m3-focus-ring rounded-full px-2.5 py-0.5 text-[11px] font-medium transition motion-reduce:transition-none ${
+                  showEnemyOpening ? 'bg-[var(--bj-enemy)]/25 text-orange-200' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Enemy Ghost
+              </button>
+            )}
             <button
               type="button"
               aria-pressed={showWards}
               onClick={() => setShowWards((v) => !v)}
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition motion-reduce:transition-none ${
+              className={`m3-focus-ring rounded-full px-2.5 py-0.5 text-[11px] font-medium transition motion-reduce:transition-none ${
                 showWards ? 'bg-white/16 text-white' : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -283,7 +319,7 @@ function RouteRiftMap({
           </div>
 
           {activeStep && (
-            <div className="mat-glass mat-lens absolute top-3 left-3 z-30 max-w-[70%] px-3 py-2 text-[11px]">
+            <div className="absolute top-3 left-3 z-30 max-w-[70%] rounded-[12px] border border-white/15 bg-[#0b0f12]/92 px-3 py-2 text-[11px] backdrop-blur-md">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-white">
                   {activeStep.order}. {activeStep.campName}
@@ -302,7 +338,7 @@ function RouteRiftMap({
                   </button>
                 </div>
               </div>
-              <p className="mt-0.5 text-slate-300">{activeStep.note}</p>
+              <p className="mt-0.5 text-slate-200">{activeStep.note}</p>
             </div>
           )}
         </div>
@@ -310,16 +346,16 @@ function RouteRiftMap({
         {/* Route Sequence & Selected / Clickable Ward Detail */}
         <div className="flex min-w-0 flex-col justify-between gap-3 text-xs">
           <div>
-            <div className="text-xs font-semibold text-white">
+            <div className="m3-title-s text-[var(--md-sys-color-on-surface)]">
               {route ? route.label : 'Bot Lane Vision Targets'}
             </div>
-            <p className="mt-1 text-[11px] text-slate-400">
+            <p className="mt-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
               {route
                 ? route.summary
                 : 'Click a numbered ward pin on the map or list to inspect placement timing and flank coverage.'}
             </p>
             {steps.length > 0 && (
-              <ol className="mt-3 divide-y divide-white/[0.06] border-t border-b border-white/[0.06]">
+              <ol className="mt-3 divide-y divide-[var(--md-sys-color-outline-variant)]/45 border-t border-b border-[var(--md-sys-color-outline-variant)]/45">
                 {steps.map((step) => {
                   const isSelected = selectedStepOrder === step.order;
                   return (
@@ -331,18 +367,24 @@ function RouteRiftMap({
                             prev === step.order ? null : step.order
                           )
                         }
-                        className={`flex w-full items-start justify-between gap-3 px-1.5 py-2 text-left text-[11px] transition motion-reduce:transition-none ${
-                          isSelected ? 'bg-white/[0.06] text-white' : 'hover:bg-white/[0.03]'
+                        className={`flex w-full items-start justify-between gap-3 px-2 py-2 text-left text-[11px] transition motion-reduce:transition-none ${
+                          isSelected
+                            ? 'bg-[var(--md-sys-color-secondary-container)]/50 text-[var(--md-sys-color-on-surface)]'
+                            : 'hover:bg-[var(--md-sys-color-surface-container)]'
                         }`}
                       >
                         <div className="min-w-0">
-                          <span className="tabular-nums mr-2 font-semibold text-slate-400">
+                          <span className="tabular-nums mr-2 font-semibold text-[var(--md-sys-color-on-surface-variant)]">
                             {step.order}.
                           </span>
-                          <span className="font-semibold text-white">{step.campName}</span>
-                          <span className="ml-2 text-slate-400">{step.note}</span>
+                          <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
+                            {step.campName}
+                          </span>
+                          <span className="ml-2 text-[var(--md-sys-color-on-surface-variant)]">
+                            {step.note}
+                          </span>
                         </div>
-                        <span className="tabular-nums shrink-0 font-mono text-[10px] text-slate-300">
+                        <span className="tabular-nums shrink-0 font-mono text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
                           {step.targetTime}
                         </span>
                       </button>
@@ -364,8 +406,8 @@ function RouteRiftMap({
                         onClick={() => setSelectedWardId(ward.id)}
                         className={`flex w-full items-start gap-2.5 rounded-[12px] border px-3 py-2 text-left transition motion-reduce:transition-none ${
                           isSelected
-                            ? 'border-white/25 bg-white/[0.08] text-white'
-                            : 'border-white/[0.06] bg-white/[0.02] text-slate-300 hover:bg-white/[0.05]'
+                            ? 'border-[var(--md-sys-color-primary)]/50 bg-[var(--md-sys-color-secondary-container)]/40 text-[var(--md-sys-color-on-surface)]'
+                            : 'border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]'
                         }`}
                       >
                         <span
@@ -381,7 +423,9 @@ function RouteRiftMap({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="flex flex-wrap items-center justify-between gap-1.5">
-                            <span className="font-semibold text-white">{ward.label}</span>
+                            <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
+                              {ward.label}
+                            </span>
                             <span
                               className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                               style={{ backgroundColor: style.bg, color: style.color }}
@@ -389,10 +433,10 @@ function RouteRiftMap({
                               {style.label}
                             </span>
                           </span>
-                          <span className="mt-0.5 block text-[10px] font-mono text-slate-400">
+                          <span className="mt-0.5 block font-mono text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
                             {ward.timing}
                           </span>
-                          <span className="mt-1 block text-[11px] leading-snug text-slate-300">
+                          <span className="mt-1 block text-[11px] leading-snug text-[var(--md-sys-color-on-surface-variant)]">
                             {ward.reason}
                           </span>
                         </span>
@@ -405,16 +449,39 @@ function RouteRiftMap({
           </div>
 
           {showWards && selectedWard && steps.length > 0 && (
-            <div className="lg-inset p-3.5 text-[11px]">
+            <div className="rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-lowest)] p-3.5 text-[11px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-white">{selectedWard.label}</span>
-                <span className="t-micro text-slate-400">
+                <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
+                  {selectedWard.label}
+                </span>
+                <span className="font-medium text-[var(--md-sys-color-on-surface-variant)]">
                   {WARD_KIND_STYLE[selectedWard.kind].label} · {selectedWard.timing}
                 </span>
               </div>
-              <p className="mt-1 text-slate-300">{selectedWard.reason}</p>
+              <p className="mt-1 text-[var(--md-sys-color-on-surface-variant)]">
+                {selectedWard.reason}
+              </p>
             </div>
           )}
+
+          {/* Compact Route Map Legend */}
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+            {steps.length > 0 && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-3 bg-[var(--bj-ally)]" /> Route
+              </span>
+            )}
+            {enemySteps.length > 1 && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-3 border-t border-dashed border-[var(--bj-enemy)]" /> Enemy Ghost
+              </span>
+            )}
+            {showWards && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full border border-emerald-400" /> Vision Spot
+              </span>
+            )}
+          </div>
         </div>
       </div>
     </M3Card>
@@ -508,7 +575,7 @@ function ReplayRiftMap({
   return (
     <M3Card variant="module" className="!p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="t-title text-white/[0.92]">
+        <h3 className="m3-title-s text-[var(--md-sys-color-on-surface)]">
           {replayHeading} (0:00 – {formatClock(effectiveSecond)})
         </h3>
 
@@ -518,10 +585,10 @@ function ReplayRiftMap({
               type="button"
               aria-pressed={showPath}
               onClick={() => setShowPath((v) => !v)}
-              className={`rounded-full border px-2.5 py-0.5 font-medium transition motion-reduce:transition-none ${
+              className={`m3-focus-ring rounded-full border px-2.5 py-0.5 font-medium transition motion-reduce:transition-none ${
                 showPath
-                  ? 'border-white/25 bg-white/12 text-white'
-                  : 'border-white/10 bg-white/[0.04] text-slate-400'
+                  ? 'border-[var(--md-sys-color-primary)]/45 bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+                  : 'border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)]'
               }`}
             >
               Path Trail
@@ -532,10 +599,10 @@ function ReplayRiftMap({
               type="button"
               aria-pressed={showEnemyGhost}
               onClick={() => setShowEnemyGhost((v) => !v)}
-              className={`rounded-full border px-2.5 py-0.5 font-medium transition motion-reduce:transition-none ${
+              className={`m3-focus-ring rounded-full border px-2.5 py-0.5 font-medium transition motion-reduce:transition-none ${
                 showEnemyGhost
-                  ? 'border-rose-400/35 bg-rose-400/15 text-rose-200'
-                  : 'border-white/10 bg-white/[0.04] text-slate-400'
+                  ? 'border-[var(--bj-enemy)]/50 bg-[var(--bj-enemy-fill)] text-[var(--md-sys-color-on-surface)]'
+                  : 'border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)]'
               }`}
             >
               {enemyGhostLabel}
@@ -545,10 +612,10 @@ function ReplayRiftMap({
             type="button"
             aria-pressed={showCombat}
             onClick={() => setShowCombat((v) => !v)}
-            className={`rounded-full border px-2.5 py-0.5 font-medium transition motion-reduce:transition-none ${
+            className={`m3-focus-ring rounded-full border px-2.5 py-0.5 font-medium transition motion-reduce:transition-none ${
               showCombat
-                ? 'border-white/25 bg-white/12 text-white'
-                : 'border-white/10 bg-white/[0.04] text-slate-400'
+                ? 'border-[var(--md-sys-color-primary)]/45 bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+                : 'border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)]'
             }`}
           >
             Kills/Deaths
@@ -557,10 +624,10 @@ function ReplayRiftMap({
             type="button"
             aria-pressed={showWards}
             onClick={() => setShowWards((v) => !v)}
-            className={`rounded-full border px-2.5 py-0.5 font-medium transition motion-reduce:transition-none ${
+            className={`m3-focus-ring rounded-full border px-2.5 py-0.5 font-medium transition motion-reduce:transition-none ${
               showWards
-                ? 'border-white/25 bg-white/12 text-white'
-                : 'border-white/10 bg-white/[0.04] text-slate-400'
+                ? 'border-[var(--md-sys-color-primary)]/45 bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+                : 'border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)]'
             }`}
           >
             Wards
@@ -569,8 +636,8 @@ function ReplayRiftMap({
       </div>
 
       {/* Synchronized Seconds-Granular Timeline Scrubber */}
-      <div className="lg-inset mb-4 flex items-center gap-3 px-3 py-2 text-xs">
-        <span className="t-caption text-white/[0.62]">Timeline</span>
+      <div className="mb-4 flex items-center gap-3 rounded-[10px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-lowest)] px-3 py-2 text-xs">
+        <span className="m3-body-s m3-muted">Timeline</span>
         <input
           type="range"
           aria-label="Timeline cursor seconds"
@@ -579,9 +646,9 @@ function ReplayRiftMap({
           step={1}
           value={effectiveSecond}
           onChange={(e) => onChangeSecond(Number(e.target.value))}
-          className="flex-1 accent-white"
+          className="flex-1 accent-[var(--md-sys-color-primary)]"
         />
-        <span className="tabular-nums font-mono t-caption font-semibold text-white">
+        <span className="tabular-nums font-mono text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
           {formatClock(effectiveSecond)} / {formatClock(maxSeconds)}
         </span>
       </div>
@@ -768,23 +835,27 @@ function ReplayRiftMap({
         </div>
 
         <div className="flex min-w-0 flex-col justify-between gap-3 text-xs">
-          <div className="lg-inset p-3.5">
-            <div className="t-micro text-slate-400">Selected Timeline Event</div>
+          <div className="rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-lowest)] p-3.5">
+            <div className="m3-label-m uppercase tracking-wide text-[var(--md-sys-color-on-surface-variant)]">
+              Selected Timeline Event
+            </div>
             {selectedMarker ? (
               <div className="mt-1.5">
-                <div className="font-semibold text-white">{selectedMarker.label}</div>
-                <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                <div className="font-semibold text-[var(--md-sys-color-on-surface)]">
+                  {selectedMarker.label}
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
                   {selectedMarker.detail}
                 </p>
               </div>
             ) : (
-              <p className="mt-1 t-caption text-white/[0.62]">
+              <p className="mt-1 m3-body-s m3-muted">
                 No events up to {formatClock(effectiveSecond)} — scrub forward to inspect later plays.
               </p>
             )}
           </div>
 
-          <div className="hud-scroll max-h-[340px] divide-y divide-white/[0.06] overflow-y-auto border-t border-b border-white/[0.06]">
+          <div className="hud-scroll max-h-[340px] divide-y divide-[var(--md-sys-color-outline-variant)]/40 overflow-y-auto border-t border-b border-[var(--md-sys-color-outline-variant)]/40">
             {visibleMarkers.map((m) => (
               <button
                 key={m.id}
@@ -793,21 +864,21 @@ function ReplayRiftMap({
                   setSelectedMarkerId(m.id);
                   onChangeSecond(m.timestampSec);
                 }}
-                className={`flex w-full items-center justify-between gap-2 px-2 py-2 text-left t-caption transition motion-reduce:transition-none ${
+                className={`flex w-full items-center justify-between gap-2 px-2 py-2 text-left text-xs transition motion-reduce:transition-none ${
                   selectedMarker?.id === m.id
-                    ? 'bg-white/[0.07] text-white'
-                    : 'text-white/[0.75] hover:bg-white/[0.03]'
+                    ? 'bg-[var(--md-sys-color-secondary-container)]/50 text-[var(--md-sys-color-on-surface)]'
+                    : 'text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]'
                 }`}
               >
                 <span className="min-w-0 truncate">{m.label}</span>
-                <span className="tabular-nums shrink-0 font-mono text-[11px] text-white/[0.55]">
+                <span className="tabular-nums shrink-0 font-mono text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
                   {formatClock(m.timestampSec)}
                 </span>
               </button>
             ))}
           </div>
 
-          <div className="flex flex-wrap gap-3 text-[10px] text-slate-400">
+          <div className="flex flex-wrap gap-3 text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-emerald-400" /> Kill
             </span>
@@ -827,7 +898,7 @@ function ReplayRiftMap({
             )}
             {isJungleReplay && enemyPathPoints.length > 1 && (
               <span className="inline-flex items-center gap-1.5">
-                <span className="h-0.5 w-3 border-t border-dashed border-rose-400" /> Enemy Ghost
+                <span className="h-0.5 w-3 border-t border-dashed border-[var(--bj-enemy)]" /> Enemy Ghost
               </span>
             )}
           </div>

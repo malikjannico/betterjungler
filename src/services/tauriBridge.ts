@@ -7,6 +7,7 @@ import type {
   AppThemeMode,
   ClimbGoal,
   DdragonHydratedCatalog,
+  FocusCheckinRecord,
   GameCfgReplayStatus,
   HardwareEncoderStatus,
   HighEloMetaSnapshot,
@@ -17,8 +18,10 @@ import type {
   HudWidgetId,
   HudWidgetLayout,
   HudWidgetMap,
+  LiveBookmarkEvent,
   LpHistoryPoint,
   MatchRecordingBundle,
+  MatchupNoteRecord,
   MinimapSide,
   OverlayMode,
   RecordingClipRecord,
@@ -120,6 +123,12 @@ const DEFAULT_SETTINGS: UserSettings = {
   hasApiKey: false,
   updateMode: 'manual',
   riotApiProxyUrl: '',
+  hasProxyToken: false,
+  bookmarkHotkey: 'Alt+K',
+  audioCalloutsEnabled: false,
+  audioCalloutsMode: 'chime',
+  stopLossStreak: 2,
+  maxSessionMinutes: 120,
   aiCoach: {
     provider: 'off',
     model: 'gemini-3.8-flash',
@@ -133,6 +142,20 @@ const DEFAULT_SETTINGS: UserSettings = {
 
 const GOALS_STORAGE_KEY = 'betterjungler_climb_goals_v2';
 const SETTINGS_STORAGE_KEY = 'betterjungler_settings';
+const FOCUS_CHECKINS_STORAGE_KEY = 'betterjungler_focus_checkins_v1';
+const MATCHUP_NOTES_STORAGE_KEY = 'betterjungler_matchup_notes_v1';
+
+export class TauriCommandError extends Error {
+  readonly code: string;
+  readonly retryable: boolean;
+
+  constructor(message: string, code = 'UNKNOWN', retryable = false) {
+    super(message);
+    this.name = 'TauriCommandError';
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
 
 async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
@@ -140,13 +163,18 @@ async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Prom
     return await invoke<T>(cmd, args);
   } catch (err) {
     if (err instanceof Error) throw err;
-    const message =
-      typeof err === 'string'
-        ? err
-        : err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
-          ? err.message
+    if (err && typeof err === 'object') {
+      const rec = err as Record<string, unknown>;
+      const msg =
+        typeof rec.message === 'string' && rec.message.trim().length > 0
+          ? rec.message
           : JSON.stringify(err);
-    throw new Error(message || `Tauri command failed: ${cmd}`);
+      const code = typeof rec.code === 'string' && rec.code.trim().length > 0 ? rec.code : 'COMMAND_ERROR';
+      const retryable = Boolean(rec.retryable);
+      throw new TauriCommandError(msg || `Tauri command failed: ${cmd}`, code, retryable);
+    }
+    const message = typeof err === 'string' ? err : '';
+    throw new TauriCommandError(message || `Tauri command failed: ${cmd}`);
   }
 }
 
@@ -168,6 +196,7 @@ export async function updateOverlayPreferences(
     hudScale?: HudScalePercent;
     hudMonitor?: HudMonitorTarget;
     minimapSide?: MinimapSide;
+    bookmarkHotkey?: string;
   }
 ): Promise<void> {
   if (!isTauriEnvironment()) return;
@@ -178,12 +207,14 @@ export async function updateOverlayPreferences(
     hudScale: extra?.hudScale ?? null,
     hudMonitor: extra?.hudMonitor ?? null,
     minimapSide: extra?.minimapSide ?? null,
+    bookmarkHotkey: extra?.bookmarkHotkey ?? null,
   });
 }
 
 export interface HudPreferencesEvent {
   hudCorner: HudCorner;
   overlayHotkey: string;
+  bookmarkHotkey?: string;
   hudOpacity: number;
   hudScale: HudScalePercent;
   hudMonitor: HudMonitorTarget;
@@ -842,4 +873,169 @@ export async function checkAndUpdatePatchPack(): Promise<RemotePatchPackSyncResu
     return null;
   }
   return invokeTauri<RemotePatchPackSyncResult>('check_and_update_patch_pack');
+}
+
+export async function saveRiotProxyToken(token: string): Promise<boolean> {
+  if (!isTauriEnvironment()) {
+    return token.trim().length > 0;
+  }
+  return invokeTauri<boolean>('save_riot_proxy_token', { token });
+}
+
+export async function saveLiveBookmark(
+  label?: string,
+  gameTimeSec?: number
+): Promise<LiveBookmarkEvent> {
+  if (!isTauriEnvironment()) {
+    const cleanTime = Math.max(0, Math.round(gameTimeSec ?? 0));
+    const mins = Math.floor(cleanTime / 60);
+    const secs = String(cleanTime % 60).padStart(2, '0');
+    return {
+      label: label?.trim() || `Bookmark @ ${mins}:${secs}`,
+      gameTimeSec: cleanTime,
+      savedToClip: false,
+      clipId: null,
+      createdAt: new Date().toISOString(),
+    };
+  }
+  return invokeTauri<LiveBookmarkEvent>('save_live_bookmark', {
+    label: label ?? null,
+    gameTimeSec: gameTimeSec ?? null,
+  });
+}
+
+export async function subscribeHudBookmarkSaved(
+  onSaved: (event: LiveBookmarkEvent) => void
+): Promise<() => void> {
+  if (!isTauriEnvironment()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  const unlisten = await listen<LiveBookmarkEvent>('hud-bookmark-saved', (event) => {
+    onSaved(event.payload);
+  });
+  return () => {
+    unlisten();
+  };
+}
+
+export async function saveFocusCheckin(checkin: FocusCheckinRecord): Promise<void> {
+  if (!isTauriEnvironment()) {
+    try {
+      const existing = JSON.parse(
+        localStorage.getItem(FOCUS_CHECKINS_STORAGE_KEY) || '[]'
+      ) as FocusCheckinRecord[];
+      const next = [
+        { ...checkin, createdAt: checkin.createdAt || new Date().toISOString() },
+        ...existing.filter((item) => item.matchId !== checkin.matchId),
+      ].slice(0, 50);
+      localStorage.setItem(FOCUS_CHECKINS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+    return;
+  }
+  await invokeTauri<void>('save_focus_checkin', {
+    checkin: {
+      ...checkin,
+      note: checkin.note ?? '',
+      createdAt: checkin.createdAt ?? '',
+    },
+  });
+}
+
+export async function listFocusCheckins(
+  role?: string,
+  limit = 20
+): Promise<FocusCheckinRecord[]> {
+  if (!isTauriEnvironment()) {
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(FOCUS_CHECKINS_STORAGE_KEY) || '[]'
+      ) as FocusCheckinRecord[];
+      return role
+        ? items.filter((i) => i.role === role).slice(0, limit)
+        : items.slice(0, limit);
+    } catch {
+      return [];
+    }
+  }
+  return invokeTauri<FocusCheckinRecord[]>('list_focus_checkins', {
+    role: role ?? null,
+    limit,
+  });
+}
+
+export async function listMatchupNotes(
+  role?: string,
+  myChampion?: string
+): Promise<MatchupNoteRecord[]> {
+  if (!isTauriEnvironment()) {
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(MATCHUP_NOTES_STORAGE_KEY) || '[]'
+      ) as MatchupNoteRecord[];
+      return items.filter(
+        (n) =>
+          (!role || n.role === role) &&
+          (!myChampion || n.myChampion.toLowerCase() === myChampion.toLowerCase())
+      );
+    } catch {
+      return [];
+    }
+  }
+  return invokeTauri<MatchupNoteRecord[]>('list_matchup_notes', {
+    role: role ?? null,
+    myChampion: myChampion ?? null,
+  });
+}
+
+export async function upsertMatchupNote(
+  role: string,
+  myChampion: string,
+  enemyChampion: string,
+  note: string
+): Promise<MatchupNoteRecord> {
+  if (!isTauriEnvironment()) {
+    const record: MatchupNoteRecord = {
+      id: `${role}:${myChampion.toLowerCase()}:${enemyChampion.toLowerCase()}`,
+      role,
+      myChampion: myChampion.toLowerCase(),
+      enemyChampion: enemyChampion.toLowerCase(),
+      note: note.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(MATCHUP_NOTES_STORAGE_KEY) || '[]'
+      ) as MatchupNoteRecord[];
+      const next = [record, ...items.filter((i) => i.id !== record.id)].slice(0, 100);
+      localStorage.setItem(MATCHUP_NOTES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+    return record;
+  }
+  return invokeTauri<MatchupNoteRecord>('upsert_matchup_note', {
+    role,
+    myChampion,
+    enemyChampion,
+    note,
+  });
+}
+
+export async function deleteMatchupNote(id: string): Promise<void> {
+  if (!isTauriEnvironment()) {
+    try {
+      const items = JSON.parse(
+        localStorage.getItem(MATCHUP_NOTES_STORAGE_KEY) || '[]'
+      ) as MatchupNoteRecord[];
+      localStorage.setItem(
+        MATCHUP_NOTES_STORAGE_KEY,
+        JSON.stringify(items.filter((i) => i.id !== id))
+      );
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  await invokeTauri<void>('delete_matchup_note', { id });
 }

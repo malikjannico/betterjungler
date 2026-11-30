@@ -1,30 +1,14 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
-    color-scheme: dark;
-    --r-shell: 12px;
-    --r-panel: 10px;
-    --r-inset: 8px;
-    --r-ctrl: 7px;
-    --phase-tint: rgba(255, 255, 255, 0.025);
-    --spring-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
   html,
   body,
-  #root {
+  #root,
+  #hud-root {
     height: 100%;
     margin: 0;
     padding: 0;
-    font-family:
-      'Roboto Flex Variable',
-      'Segoe UI Variable',
-      'Segoe UI',
-      system-ui,
-      -apple-system,
-      sans-serif;
-    letter-spacing: -0.011em;
+    font-family: var(--md-ref-typeface-plain, 'Roboto Flex Variable', 'Segoe UI Variable', system-ui, sans-serif);
     -webkit-font-smoothing: antialiased;
   }
 }
@@ -34,228 +18,26 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* 4-step architectural desktop typography scale */
-  .t-display {
-    font-size: 28px;
-    line-height: 32px;
-    letter-spacing: -0.024em;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
+  .m3-focus-ring:focus-visible {
+    outline: 3px solid var(--md-sys-color-secondary, #b1ccc6);
+    outline-offset: 2px;
   }
 
-  .t-title {
-    font-size: 15px;
-    line-height: 20px;
-    letter-spacing: -0.016em;
-    font-weight: 600;
-  }
-
-  .t-body {
-    font-size: 13px;
-    line-height: 20px;
-  }
-
-  .t-caption {
-    font-size: 12px;
-    line-height: 16px;
-  }
-
-  .t-micro {
-    font-size: 11px;
-    line-height: 16px;
-    letter-spacing: 0.02em;
-    font-weight: 500;
-  }
-
-  /* Restrained dark architectural backdrop for standalone browser preview */
-  .lg-canvas-browser {
-    background:
-      radial-gradient(960px 480px at 50% -12%, rgba(255, 255, 255, 0.042), transparent 64%),
-      linear-gradient(180deg, #090b10 0%, #050608 100%);
-  }
-
-  /* Subtle phase-reactive skylight tint on outer chrome only */
-  [data-phase="champ_select"] {
-    --phase-tint: rgba(148, 197, 255, 0.038);
-  }
-
-  [data-phase="loading"] {
-    --phase-tint: rgba(165, 180, 252, 0.04);
-  }
-
-  [data-phase="in_game"] {
-    --phase-tint: rgba(110, 231, 183, 0.032);
-  }
-
-  [data-phase="in_game"][data-urgent="true"] {
-    --phase-tint: rgba(251, 191, 36, 0.055);
-  }
-
-  [data-phase="post_game"] {
-    --phase-tint: rgba(196, 181, 253, 0.035);
-  }
-
-  /* Tier 1: .mat-chrome (outer desktop shell paired with native Mica/Acrylic) */
-  .mat-chrome,
-  .lg-shell {
-    position: relative;
-    border-radius: var(--r-shell);
-    background:
-      radial-gradient(880px 240px at 48% 0%, var(--phase-tint), transparent 65%),
-      linear-gradient(
-        168deg,
-        rgba(17, 20, 27, 0.90) 0%,
-        rgba(11, 13, 19, 0.94) 100%
-      );
-    border: 1px solid rgba(255, 255, 255, 0.09);
+  /* Broadcast-Inspired Translucent HUD Plate (uses shared tokens.css) */
+  .hud-card,
+  .hud-plate {
+    background-color: var(--hud-plate, rgba(11, 15, 18, var(--hud-alpha, 0.86)));
+    border: 1px solid var(--hud-plate-border, rgba(255, 255, 255, 0.14));
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.14),
-      0 24px 56px -16px rgba(0, 0, 0, 0.78),
-      0 0 0 1px rgba(0, 0, 0, 0.45);
-    transition: background 320ms var(--spring-ease), border-color 240ms var(--spring-ease);
-  }
-
-  /* Tier 2: .mat-glass (floating popovers & map pills only) */
-  .mat-glass {
-    position: relative;
-    border-radius: var(--r-panel);
-    background: linear-gradient(
-      165deg,
-      rgba(22, 26, 36, 0.78) 0%,
-      rgba(14, 17, 24, 0.88) 100%
-    );
-    backdrop-filter: blur(18px) saturate(145%);
-    -webkit-backdrop-filter: blur(18px) saturate(145%);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.2),
-      0 14px 32px -12px rgba(0, 0, 0, 0.65);
-  }
-
-  /* Tier 3: .mat-plain (.lg-surface) — flat architectural plate without gradient/shadow bloat */
-  .mat-plain,
-  .lg-surface {
-    position: relative;
-    border-radius: var(--r-panel);
-    background: rgba(255, 255, 255, 0.035);
-    border: 1px solid rgba(255, 255, 255, 0.075);
-    transition: border-color 180ms var(--spring-ease), background-color 180ms var(--spring-ease);
-  }
-
-  .lg-surface-interactive::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    opacity: 0;
-    background: radial-gradient(
-      260px circle at var(--mx, 50%) var(--my, 50%),
-      rgba(255, 255, 255, 0.05),
-      transparent 65%
-    );
-    transition: opacity 200ms ease;
-  }
-
-  .lg-surface-interactive:hover::after {
-    opacity: 1;
-  }
-
-  .lg-surface-interactive:hover {
-    border-color: rgba(255, 255, 255, 0.13);
-  }
-
-  /* Recessed Well */
-  .lg-inset {
-    border-radius: var(--r-inset);
-    background: rgba(9, 11, 16, 0.48);
-    border: 1px solid rgba(255, 255, 255, 0.065);
-  }
-
-  /* Segmented Control (legacy pill & concentric grid) */
-  .lg-segmented {
-    border-radius: 9px;
-    background: rgba(9, 11, 16, 0.65);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    padding: 2px;
-  }
-
-  .lg-segmented-grid {
-    border-radius: 9px;
-    background: rgba(9, 11, 16, 0.68);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    padding: 2px;
-  }
-
-  .lg-segment-active {
-    border-radius: var(--r-ctrl);
-    background: rgba(255, 255, 255, 0.13);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
-    color: #ffffff;
-  }
-
-  /* Esports Broadcast-Inspired Translucent HUD Plate */
-  .hud-card {
-    background-color: rgba(10, 12, 18, var(--hud-alpha, 0.86));
-    border: 1px solid rgba(148, 163, 184, 0.24);
-    box-shadow:
-      0 0 0 1px rgba(0, 0, 0, 0.72),
-      inset 0 1px 0 rgba(255, 255, 255, 0.12),
-      0 4px 12px rgba(0, 0, 0, 0.58);
-    border-radius: 3px;
-  }
-
-  /* High-Contrast Alabaster Primary CTA */
-  .lg-btn-primary {
-    border-radius: var(--r-ctrl);
-    background: linear-gradient(180deg, #ffffff 0%, #e5e7eb 100%);
-    border: 1px solid rgba(255, 255, 255, 0.85);
-    box-shadow:
-      inset 0 1px 0 #ffffff,
-      0 6px 16px -6px rgba(255, 255, 255, 0.25);
-    color: #090a0f;
-    transition:
-      transform 160ms var(--spring-ease),
-      filter 160ms ease;
-  }
-
-  .lg-btn-primary:hover:not(:disabled) {
-    filter: brightness(1.04);
-    transform: translateY(-1px);
-  }
-
-  .lg-btn-primary:active:not(:disabled) {
-    transform: scale(0.985);
-  }
-
-  /* Secondary Control */
-  .lg-btn-glass {
-    border-radius: var(--r-ctrl);
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.11);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
-    transition:
-      transform 160ms var(--spring-ease),
-      background 160ms ease,
-      border-color 160ms ease;
-  }
-
-  .lg-btn-glass:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.11);
-    border-color: rgba(255, 255, 255, 0.18);
-  }
-
-  .lg-btn-glass:active:not(:disabled) {
-    transform: scale(0.98);
+      0 0 0 1px rgba(0, 0, 0, 0.68),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1),
+      0 8px 20px rgba(0, 0, 0, 0.48);
+    border-radius: var(--md-sys-shape-corner-medium, 12px);
+    color: var(--hud-text-1, #eef4f2);
   }
 
   .lg-route-flow {
     animation: lgRouteFlow 1.8s linear infinite;
-  }
-
-  .lg-view-enter {
-    animation: lgViewEnter 180ms var(--spring-ease) both;
   }
 }
 
@@ -265,15 +47,6 @@
   }
   to {
     stroke-dashoffset: 0;
-  }
-}
-
-@keyframes lgViewEnter {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }
 
@@ -287,26 +60,16 @@
 }
 
 .hud-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  background: color-mix(in srgb, var(--md-sys-color-on-surface-variant, #bec9c5) 28%, transparent);
   border-radius: 9999px;
 }
 
 .hud-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
+  background: color-mix(in srgb, var(--md-sys-color-on-surface-variant, #bec9c5) 50%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lg-view-enter,
   .lg-route-flow {
     animation: none;
-  }
-  .mat-chrome,
-  .lg-shell,
-  .mat-plain,
-  .lg-surface,
-  .lg-surface-interactive::after,
-  .lg-btn-primary,
-  .lg-btn-glass {
-    transition: none;
   }
 }

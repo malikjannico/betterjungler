@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  GlobalRiotQuotaLimiter,
   handleRiotProxyRequest,
+  issueInstallToken,
   signProxyRequest,
   type Env,
   type RateLimitEntry,
@@ -13,11 +15,14 @@ const TEST_ENV: Env = {
 
 function makeRequest(
   path: string,
-  init: { method?: string; headers?: Record<string, string> } = {}
+  init: { method?: string; headers?: Record<string, string>; skipIp?: boolean } = {}
 ): Request {
   const headers = new Headers(init.headers ?? {});
   if (!('X-App-Client' in (init.headers ?? {}))) {
     headers.set('X-App-Client', 'betterjungler');
+  }
+  if (!init.skipIp && !headers.has('CF-Connecting-IP')) {
+    headers.set('CF-Connecting-IP', '198.51.100.1');
   }
   return new Request(`https://proxy.example.workers.dev${path}`, {
     method: init.method ?? 'GET',
@@ -26,16 +31,28 @@ function makeRequest(
 }
 
 describe('Cloudflare Worker Riot API Proxy', () => {
-  it('enforces X-App-Client header and GET-only method', async () => {
+  it('enforces X-App-Client header, GET-only method, and fail-closed CF-Connecting-IP', async () => {
     const rateMap = new Map<string, RateLimitEntry>();
     const fetchSpy = vi.fn();
 
-    const noHeaderReq = new Request('https://proxy.example.workers.dev/euw1/lol/status/v4/platform-data');
+    const noHeaderReq = new Request('https://proxy.example.workers.dev/euw1/lol/status/v4/platform-data', {
+      headers: { 'CF-Connecting-IP': '198.51.100.1' },
+    });
     const missingHeaderRes = await handleRiotProxyRequest(noHeaderReq, TEST_ENV, {
       fetchFn: fetchSpy,
       rateMap,
     });
     expect(missingHeaderRes.status).toBe(403);
+
+    const missingIpRes = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        skipIp: true,
+        headers: { 'X-Forwarded-For': '9.9.9.9' },
+      }),
+      TEST_ENV,
+      { fetchFn: fetchSpy, rateMap }
+    );
+    expect(missingIpRes.status).toBe(403);
 
     const wrongHeaderRes = await handleRiotProxyRequest(
       makeRequest('/euw1/lol/status/v4/platform-data', {
@@ -56,50 +73,174 @@ describe('Cloudflare Worker Riot API Proxy', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('verifies HMAC signatures when PROXY_HMAC_SECRET is configured', async () => {
+  it('verifies HMAC v2 signatures including query params and blocks replay nonces', async () => {
     const secret = 'test-hmac-secret-value';
     const envWithHmac: Env = { ...TEST_ENV, PROXY_HMAC_SECRET: secret };
     const nowMs = 1_700_000_000_000;
     const nowSec = Math.floor(nowMs / 1000);
-    const pathname = '/euw1/lol/status/v4/platform-data';
-    const validSig = await signProxyRequest(secret, nowSec, 'GET', pathname);
-    const fetchSpy = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const pathWithQuery = '/europe/lol/match/v5/matches/by-puuid/abc-123/ids?count=5';
+    const nonce = 'nonce-abc-123456';
+    const validSig = await signProxyRequest(secret, nowSec, 'GET', pathWithQuery, nonce);
+    const fetchSpy = vi.fn().mockImplementation(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 })
+    );
+    const nonceMap = new Map<string, number>();
 
     const okRes = await handleRiotProxyRequest(
-      makeRequest(pathname, {
+      makeRequest(pathWithQuery, {
         headers: {
           'X-App-Timestamp': String(nowSec),
+          'X-App-Nonce': nonce,
           'X-App-Signature': validSig,
         },
       }),
       envWithHmac,
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map(), nonceMap }
+    );
+    expect(okRes.status).toBe(200);
+
+    // Same nonce/signature replayed is rejected
+    const replayRes = await handleRiotProxyRequest(
+      makeRequest(pathWithQuery, {
+        headers: {
+          'X-App-Timestamp': String(nowSec),
+          'X-App-Nonce': nonce,
+          'X-App-Signature': validSig,
+        },
+      }),
+      envWithHmac,
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map(), nonceMap }
+    );
+    expect(replayRes.status).toBe(403);
+
+    // Tampered query string invalidates HMAC
+    const tamperedQueryRes = await handleRiotProxyRequest(
+      makeRequest('/europe/lol/match/v5/matches/by-puuid/abc-123/ids?count=10', {
+        headers: {
+          'X-App-Timestamp': String(nowSec),
+          'X-App-Nonce': 'nonce-fresh-99999',
+          'X-App-Signature': validSig,
+        },
+      }),
+      envWithHmac,
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map(), nonceMap }
+    );
+    expect(tamperedQueryRes.status).toBe(403);
+
+    const expiredRes = await handleRiotProxyRequest(
+      makeRequest(pathWithQuery, {
+        headers: {
+          'X-App-Timestamp': String(nowSec - 600),
+          'X-App-Nonce': 'nonce-expired-111',
+          'X-App-Signature': await signProxyRequest(
+            secret,
+            nowSec - 600,
+            'GET',
+            pathWithQuery,
+            'nonce-expired-111'
+          ),
+        },
+      }),
+      envWithHmac,
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map(), nonceMap }
+    );
+    expect(expiredRes.status).toBe(403);
+  });
+
+  it('validates revocable per-install Bearer tokens and enforces expiry/revocation', async () => {
+    const tokenSecret = 'install-signing-secret-v1';
+    const nowMs = 1_700_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const validToken = await issueInstallToken(tokenSecret, 'desktop_install_01', nowSec - 60, nowSec + 3600);
+    const expiredToken = await issueInstallToken(tokenSecret, 'desktop_install_02', nowSec - 7200, nowSec - 10);
+    const fetchSpy = vi.fn().mockImplementation(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 })
+    );
+
+    const envWithTokens: Env = {
+      ...TEST_ENV,
+      PROXY_TOKEN_SECRET: tokenSecret,
+      REVOKED_TOKENS: 'desktop_install_revoked',
+    };
+
+    const okRes = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { Authorization: `Bearer ${validToken}` },
+      }),
+      envWithTokens,
       { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
     );
     expect(okRes.status).toBe(200);
 
     const expiredRes = await handleRiotProxyRequest(
-      makeRequest(pathname, {
-        headers: {
-          'X-App-Timestamp': String(nowSec - 600),
-          'X-App-Signature': await signProxyRequest(secret, nowSec - 600, 'GET', pathname),
-        },
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { Authorization: `Bearer ${expiredToken}` },
       }),
-      envWithHmac,
+      envWithTokens,
       { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
     );
     expect(expiredRes.status).toBe(403);
 
-    const tamperedRes = await handleRiotProxyRequest(
-      makeRequest(pathname, {
-        headers: {
-          'X-App-Timestamp': String(nowSec),
-          'X-App-Signature': '0'.repeat(64),
-        },
+    const revokedToken = await issueInstallToken(tokenSecret, 'desktop_install_revoked', nowSec - 10, 0);
+    const revokedRes = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { Authorization: `Bearer ${revokedToken}` },
       }),
-      envWithHmac,
+      envWithTokens,
       { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
     );
-    expect(tamperedRes.status).toBe(403);
+    expect(revokedRes.status).toBe(403);
+  });
+
+  it('coordinates edge-wide quota via GlobalRiotQuotaLimiter Durable Object', async () => {
+    const quotaObj = new GlobalRiotQuotaLimiter(
+      {},
+      {
+        RIOT_API_KEY: 'unused',
+        RIOT_QUOTA_PER_SEC: '2',
+        RIOT_QUOTA_PER_2MIN: '10',
+      }
+    );
+    const envWithDo: Env = {
+      ...TEST_ENV,
+      GLOBAL_RIOT_QUOTA: {
+        idFromName: () => 'global',
+        get: () => ({
+          fetch: (input, init) => quotaObj.fetch(new Request(input, init)),
+        }),
+      },
+    };
+    const fetchSpy = vi.fn().mockImplementation(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 })
+    );
+    const nowMs = 1_700_000_000_000;
+
+    const r1 = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { 'CF-Connecting-IP': '10.0.0.1' },
+      }),
+      envWithDo,
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
+    );
+    const r2 = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { 'CF-Connecting-IP': '10.0.0.2' },
+      }),
+      envWithDo,
+      { fetchFn: fetchSpy, nowFn: () => nowMs + 100, rateMap: new Map() }
+    );
+    const r3 = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { 'CF-Connecting-IP': '10.0.0.3' },
+      }),
+      envWithDo,
+      { fetchFn: fetchSpy, nowFn: () => nowMs + 200, rateMap: new Map() }
+    );
+
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r3.status).toBe(429);
+    expect(r3.headers.get('Retry-After')).toBe('1');
   });
 
   it('rejects disallowed hosts, disallowed path prefixes, traversal attempts, and unallowlisted query params', async () => {
@@ -210,10 +351,11 @@ describe('Cloudflare Worker Riot API Proxy', () => {
 
     const first = await handleRiotProxyRequest(
       makeRequest('/euw1/lol/status/v4/platform-data', {
+        skipIp: true,
         headers: { 'X-App-Client': 'betterjungler', 'X-Forwarded-For': '9.9.9.9' },
       }),
       envWithLimiter,
-      { fetchFn: fetchSpy }
+      { fetchFn: fetchSpy, allowMissingClientIp: true }
     );
     expect(first.status).toBe(200);
     expect(seenKeys[0]).toBe('unknown');

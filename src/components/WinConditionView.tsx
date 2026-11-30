@@ -16,7 +16,7 @@ import {
   Waves,
   Zap,
 } from 'lucide-react';
-import { useMemo, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { useEffect, useMemo, useState, type ReactNode, type SyntheticEvent } from 'react';
 import type { AdcWinConditionPlan, InferredEnemyBotLane, MacroPhasePlan } from '../domain/adc/types';
 import { synthesizeDemoWinConBrief } from '../domain/aiCoachFallback';
 import { validateGroundedAiResponse } from '../domain/aiFactValidator';
@@ -26,10 +26,15 @@ import { DEFAULT_OBJECTIVE_TIMINGS } from '../domain/liveCoachEngine';
 import type { CoachedRole } from '../domain/roles/types';
 import type { EmptyReason } from '../domain/sessionContext';
 import { getItemIconUrl } from '../services/ddragonService';
-import { generateAiDebrief } from '../services/tauriBridge';
+import {
+  generateAiDebrief,
+  listMatchupNotes,
+  upsertMatchupNote,
+} from '../services/tauriBridge';
 import type {
   AiCoachConfig,
   ClimbGoal,
+  MatchupNoteRecord,
   ObjectiveTimingsConfig,
   TeamCompAnalysis,
   WinConditionPlan,
@@ -374,6 +379,21 @@ export function WinConditionView({
     selectedId: plan?.recommendedRouteId ?? '',
   });
   const [selectedPhaseId, setSelectedPhaseId] = useState<string | null>(null);
+  const [matchupNotes, setMatchupNotes] = useState<MatchupNoteRecord[]>([]);
+  const [matchupNoteDraft, setMatchupNoteDraft] = useState('');
+  const [matchupNoteSaved, setMatchupNoteSaved] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void listMatchupNotes(role)
+      .then((rows) => {
+        if (active) setMatchupNotes(rows);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [role]);
 
   const aiContextJson = useMemo(() => {
     if (!mapSide || !championName) return '';
@@ -480,6 +500,38 @@ export function WinConditionView({
     ? (adcPlan ?? null)
     : plan;
 
+  const displayChampion = championName
+    ? formatChampionName(
+        championName,
+        isAdcMode && adcPlan ? adcPlan.championId : undefined
+      )
+    : '';
+  const enemyMatchupName = isAdcMode && adcPlan
+    ? formatChampionName(
+        adcPlan.enemyBotLane?.adcName ?? adcPlan.enemyJunglerThreat.enemyJunglerName,
+        adcPlan.enemyBotLane?.adcId ?? undefined
+      )
+    : plan
+      ? formatChampionName(plan.enemyJunglePlaybook.enemyChampionName)
+      : '';
+  const activeSavedMatchupNote = useMemo(
+    () =>
+      displayChampion && enemyMatchupName
+        ? matchupNotes.find(
+            (n) =>
+              n.role === role &&
+              n.myChampion.toLowerCase() === displayChampion.toLowerCase() &&
+              n.enemyChampion.toLowerCase() === enemyMatchupName.toLowerCase()
+          ) ?? null
+        : null,
+    [matchupNotes, role, displayChampion, enemyMatchupName]
+  );
+
+  useEffect(() => {
+    setMatchupNoteDraft(activeSavedMatchupNote?.note ?? '');
+    setMatchupNoteSaved(false);
+  }, [activeSavedMatchupNote?.id, activeSavedMatchupNote?.note]);
+
   if (!activePlan || !mapSide || !championName) {
     const isDrafting = emptyReason === 'draft_in_progress' && draftProgress;
     const wantsAdc = role === 'bottom';
@@ -504,10 +556,58 @@ export function WinConditionView({
     );
   }
 
-  const displayChampion = formatChampionName(
-    championName,
-    isAdcMode && adcPlan ? adcPlan.championId : undefined
-  );
+  async function handleSaveMatchupNote() {
+    if (!displayChampion || !enemyMatchupName || !matchupNoteDraft.trim()) return;
+    const saved = await upsertMatchupNote(
+      role,
+      displayChampion,
+      enemyMatchupName,
+      matchupNoteDraft.trim()
+    ).catch(() => null);
+    if (saved) {
+      setMatchupNotes((prev) => [saved, ...prev.filter((n) => n.id !== saved.id)]);
+      setMatchupNoteSaved(true);
+    }
+  }
+
+  const matchupNotesCard = enemyMatchupName ? (
+    <M3Card variant="hero" as="article" className="!p-4 space-y-2" aria-label="Matchup notes">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h3 className="m3-title-s">Matchup Note</h3>
+          <div className={cx('m3-label-m', MUTED)}>
+            {displayChampion} vs {enemyMatchupName}
+          </div>
+        </div>
+        {matchupNoteSaved && (
+          <M3Chip size="sm" tone="success">
+            Saved
+          </M3Chip>
+        )}
+      </div>
+      <textarea
+        rows={2}
+        value={matchupNoteDraft}
+        onChange={(e) => {
+          setMatchupNoteDraft(e.target.value);
+          setMatchupNoteSaved(false);
+        }}
+        placeholder={`Add personal notes for ${displayChampion} vs ${enemyMatchupName}...`}
+        aria-label="Matchup note"
+        className="w-full resize-none rounded-[8px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1.5 text-xs text-[var(--md-sys-color-on-surface)] focus:border-[var(--md-sys-color-primary)] focus:outline-none"
+      />
+      <div className="flex justify-end">
+        <M3Button
+          size="sm"
+          variant="tonal"
+          disabled={!matchupNoteDraft.trim()}
+          onClick={() => void handleSaveMatchupNote()}
+        >
+          Save Note
+        </M3Button>
+      </div>
+    </M3Card>
+  ) : null;
 
   async function handleGenerateBrief() {
     if (!activePlan || !mapSide || !championName || !aiContextJson) return;
@@ -949,6 +1049,8 @@ export function WinConditionView({
               </M3Card>
             )}
 
+            {matchupNotesCard}
+
             {aiCard}
           </aside>
         </div>
@@ -1119,6 +1221,8 @@ export function WinConditionView({
               </div>
             </div>
           </M3Card>
+
+          {matchupNotesCard}
 
           {aiCard}
 

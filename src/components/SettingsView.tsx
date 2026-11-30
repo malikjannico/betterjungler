@@ -367,14 +367,28 @@ export function SettingsView({
 
   const prevSettingsRef = useRef<UserSettings>(settings);
   const persistedOverlayRef = useRef<
-    Pick<UserSettings, 'hudCorner' | 'overlayHotkey' | 'hudOpacity' | 'hudScale' | 'hudMonitor' | 'minimapSide'>
+    Pick<
+      UserSettings,
+      | 'hudCorner'
+      | 'overlayHotkey'
+      | 'bookmarkHotkey'
+      | 'hudOpacity'
+      | 'hudScale'
+      | 'hudMonitor'
+      | 'minimapSide'
+      | 'audioCalloutsEnabled'
+      | 'audioCalloutsMode'
+    >
   >({
     hudCorner: settings.hudCorner,
     overlayHotkey: settings.overlayHotkey,
+    bookmarkHotkey: settings.bookmarkHotkey,
     hudOpacity: settings.hudOpacity,
     hudScale: settings.hudScale,
     hudMonitor: settings.hudMonitor,
     minimapSide: settings.minimapSide,
+    audioCalloutsEnabled: settings.audioCalloutsEnabled,
+    audioCalloutsMode: settings.audioCalloutsMode,
   });
 
   // Merge incoming persisted settings while preserving unsaved draft edits across subpages.
@@ -446,15 +460,19 @@ export function SettingsView({
         hudScale: normalizedDraft.hudScale ?? 100,
         hudMonitor: normalizedDraft.hudMonitor ?? 'primary',
         minimapSide: normalizedDraft.minimapSide ?? 'right',
+        bookmarkHotkey: normalizedDraft.bookmarkHotkey ?? 'Alt+M',
       });
       await saveSettings(normalizedDraft);
       persistedOverlayRef.current = {
         hudCorner: normalizedDraft.hudCorner,
         overlayHotkey: normalizedDraft.overlayHotkey,
+        bookmarkHotkey: normalizedDraft.bookmarkHotkey ?? 'Alt+M',
         hudOpacity: normalizedDraft.hudOpacity,
         hudScale: normalizedDraft.hudScale,
         hudMonitor: normalizedDraft.hudMonitor,
         minimapSide: normalizedDraft.minimapSide,
+        audioCalloutsEnabled: normalizedDraft.audioCalloutsEnabled ?? false,
+        audioCalloutsMode: normalizedDraft.audioCalloutsMode ?? 'chime',
       };
       setDraft(normalizedDraft);
       onSettingsChanged(normalizedDraft);
@@ -517,10 +535,13 @@ export function SettingsView({
     const persistSuccessSnapshot = {
       hudCorner: nextOverlaySettings.hudCorner,
       overlayHotkey: nextOverlaySettings.overlayHotkey,
+      bookmarkHotkey: nextOverlaySettings.bookmarkHotkey ?? 'Alt+M',
       hudOpacity: nextOverlaySettings.hudOpacity,
       hudScale: nextOverlaySettings.hudScale,
       hudMonitor: nextOverlaySettings.hudMonitor,
       minimapSide: nextOverlaySettings.minimapSide,
+      audioCalloutsEnabled: nextOverlaySettings.audioCalloutsEnabled ?? false,
+      audioCalloutsMode: nextOverlaySettings.audioCalloutsMode ?? 'chime',
     };
 
     if (!isTauriEnvironment()) {
@@ -532,11 +553,18 @@ export function SettingsView({
       return;
     }
 
+    const persistAudioCallout =
+      patch.audioCalloutsEnabled !== undefined || patch.audioCalloutsMode !== undefined;
+    if (persistAudioCallout) {
+      void saveSettings(nextOverlaySettings).catch(() => {});
+    }
+
     void updateOverlayPreferences(nextOverlaySettings.hudCorner, nextOverlaySettings.overlayHotkey, {
       hudOpacity: nextOverlaySettings.hudOpacity,
       hudScale: nextOverlaySettings.hudScale ?? 100,
       hudMonitor: nextOverlaySettings.hudMonitor ?? 'primary',
       minimapSide: nextOverlaySettings.minimapSide ?? 'right',
+      bookmarkHotkey: nextOverlaySettings.bookmarkHotkey ?? 'Alt+M',
     })
       .then(() => {
         persistedOverlayRef.current = persistSuccessSnapshot;
@@ -545,7 +573,20 @@ export function SettingsView({
         // Revert to last persisted overlay settings (including live slider drags)
         const rollback = persistedOverlayRef.current;
         setDraft((prev) => ({ ...prev, ...rollback }));
-        onSettingsChanged({ ...settings, ...rollback });
+        const rolledBack: UserSettings = { ...settings, ...rollback };
+        if (rollback.bookmarkHotkey === undefined && settings.bookmarkHotkey === undefined) {
+          delete rolledBack.bookmarkHotkey;
+        }
+        if (
+          rollback.audioCalloutsEnabled === undefined &&
+          settings.audioCalloutsEnabled === undefined
+        ) {
+          delete rolledBack.audioCalloutsEnabled;
+        }
+        if (rollback.audioCalloutsMode === undefined && settings.audioCalloutsMode === undefined) {
+          delete rolledBack.audioCalloutsMode;
+        }
+        onSettingsChanged(rolledBack);
         setStatusMessage(null);
         setErrorMessage(err instanceof Error ? err.message : 'Failed to update overlay preferences.');
       });
