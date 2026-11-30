@@ -10,7 +10,11 @@ import {
   SUPPORT_ARCHETYPES,
   type AdcChampionProfile,
 } from '../../data/adcKnowledgePack';
-import { findJungleChampionById, getChampionMeta } from '../../data/jungleKnowledgePack';
+import {
+  findJungleChampionById,
+  getChampionMeta,
+  getHydratedDdragonCatalog,
+} from '../../data/jungleKnowledgePack';
 import { computeBotMatchup, computeSupportSynergy, inferEnemyBotLane } from './adcDraftEngine';
 import type { WardSpot } from '../../types/coaching';
 import type { LaneRole, MapSide } from '../../types/riot';
@@ -35,7 +39,7 @@ export const ADC_TIMINGS = {
   scuttleSpawnSec: 175, // 2:55
   fullClearBotArrivalSec: 165, // 2:45
   firstDragonSec: 300, // 5:00
-  laningPhaseEndSec: 270, // 4:30
+  firstResetWindowSec: 270, // 4:30
   plateFallSec: 840, // 14:00
   baronSpawnSec: 1200, // 20:00
 } as const;
@@ -89,8 +93,8 @@ export function buildAdcWardSpots(side: MapSide): WardSpot[] {
         label: 'Dragon River Pixel Brush',
         kind: 'stealth',
         phase: 'objective',
-        x: 622,
-        y: 658,
+        x: 568,
+        y: 568,
         timing: '4:15 (45s before 5:00 Dragon)',
         reason:
           'Tracks mid roams and enemy jungler rotations ahead of first Dragon setup; let Support ward deeper if uncontested.',
@@ -201,8 +205,44 @@ function lanePlayability(allyId: number | undefined, enemyId: number | undefined
 }
 
 function fallbackProfile(championId: number): AdcChampionProfile {
-  // Unknown / off-meta bot laner: neutral defaults so the plan still renders.
+  // Unknown / off-meta bot laner: detect APC Mage vs Marksman via DDragon tags or Jungle meta table.
   const name = championName(championId, 'Your ADC');
+  const ddChamp = getHydratedDdragonCatalog()?.championsById[championId];
+  const meta = getChampionMeta(championId);
+  const isMageApc =
+    Boolean(ddChamp?.tags?.includes('Mage') && !ddChamp?.tags?.includes('Marksman')) ||
+    meta.damageProfile === 'ap';
+
+  if (isMageApc) {
+    return {
+      championId,
+      key: name.replace(/[^A-Za-z0-9]/g, ''),
+      name,
+      metaTier: 'B',
+      metaScore: 76,
+      archetype: 'caster_poke',
+      rangeTier: 'long',
+      level2Strength: 5,
+      damageProfile: 'ap',
+      scalingProfile: 'mid',
+      preferredSupports: ['poke', 'catcher', 'engage'],
+      strongIntoIds: [],
+      weakIntoIds: [],
+      synergizesWithIds: [],
+      recommendedSpells: [21, 4],
+      recommendedRunes: {
+        name: `BetterJungler APC: ${name}`,
+        primaryStyleId: 8200,
+        subStyleId: 8000,
+        selectedPerkIds: [8229, 8226, 8210, 8236, 8009, 8014, 5005, 5008, 5001],
+        summaryLabels: [],
+      },
+      coreItemIds: [2503, 6653, 3089],
+      situationalItemIds: [3157, 3135, 3102, 4628],
+      bootItemId: 3158,
+    };
+  }
+
   return {
     championId,
     key: name.replace(/[^A-Za-z0-9]/g, ''),
@@ -383,7 +423,7 @@ function buildJunglerThreat(input: AdcGamePlanInput): AdcJunglerThreatTiming {
     likelyFirstSide,
     dangerWindow: {
       startSec: ADC_TIMINGS.fullClearBotArrivalSec,
-      endSec: ADC_TIMINGS.laningPhaseEndSec,
+      endSec: ADC_TIMINGS.firstResetWindowSec,
       label: '2:45+ pathing Bot',
     },
     safeUntilSec: ADC_TIMINGS.fullClearBotArrivalSec,
@@ -408,7 +448,7 @@ function buildMacroPhases(
       label: 'Laning & Lv2',
       timeWindow: '0:30–4:30',
       startSec: ADC_TIMINGS.minionSpawnSec,
-      endSec: ADC_TIMINGS.laningPhaseEndSec,
+      endSec: ADC_TIMINGS.firstResetWindowSec,
       focus: wave.decision === 'push_lv2_all_in' ? 'Win the Level-2 race' : 'Concede Level 2, farm safely',
       actions: [
         wave.instruction,
@@ -421,7 +461,7 @@ function buildMacroPhases(
       order: 2,
       label: 'Plates & First Drakes',
       timeWindow: '4:30–14:00',
-      startSec: ADC_TIMINGS.laningPhaseEndSec,
+      startSec: ADC_TIMINGS.firstResetWindowSec,
       endSec: ADC_TIMINGS.plateFallSec,
       focus:
         dragonPriority === 'high'
@@ -542,6 +582,20 @@ export function generateAdcGamePlan(input: AdcGamePlanInput): AdcWinConditionPla
     'Bot → Mid swap once Bot Tier-1 drops.',
   ];
 
+  const firstItemId = adc.coreItemIds[0];
+  const firstResetNote =
+    firstItemId === 2503
+      ? 'Reset on Lost Chapter (1200g) for wave push and Dragon priority.'
+      : firstItemId === 3508 || firstItemId === 3078
+        ? 'Reset on Sheen (900g) or Warhammer/Phage before Dragon.'
+        : firstItemId === 3153
+          ? 'Reset on Vampiric Scepter (900g) or Pickaxe (875g) and spike before Dragon.'
+          : firstItemId === 6672
+            ? 'Reset on Rectrix (775g) or Hearthbound Axe (1200g) and spike before Dragon.'
+            : firstItemId === 6676
+              ? 'Reset on Serrated Dirk (1000g) or Pickaxe (875g) and spike before Dragon.'
+              : 'Reset on B.F. Sword (1300g) or Pickaxe + boots before first Dragon.';
+
   return {
     championId: adc.championId,
     championName: adc.name,
@@ -550,7 +604,7 @@ export function generateAdcGamePlan(input: AdcGamePlanInput): AdcWinConditionPla
     laneGamePlan: `${wavePlan.instruction} ${supportSynergyPlaybook.playbook}`,
     powerSpikes: [
       { label: 'Level 2', itemIds: [], note: wavePlan.level2Rule },
-      { label: 'First item', itemIds: adc.coreItemIds.slice(0, 1), note: 'Reset on B.F. Sword gold (1300g) and spike before Dragon.' },
+      { label: 'First item', itemIds: adc.coreItemIds.slice(0, 1), note: firstResetNote },
       { label: 'Two-item spike', itemIds: adc.coreItemIds.slice(0, 2), note: 'Group mid and force objectives.' },
     ],
     teamfightRole: lateCarry

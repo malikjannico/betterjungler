@@ -256,10 +256,16 @@ export function computeAdcAdaptiveBuild(
   const resolvedProfileBuild = profile
     ? resolveChampionBuildForProfile(profile.championId, profile, 'BOTTOM')
     : null;
+  const isApCarry = profile?.damageProfile === 'ap';
   const usesTerminusCore = resolvedProfileBuild?.coreItemIds.includes(3302) ?? false;
+  const hasCritCore =
+    resolvedProfileBuild?.coreItemIds.some((id) =>
+      [3031, 3032, 6676, 3508, 2512, 2523, 3094, 3085, 6675].includes(id)
+    ) ?? false;
+  const usesSeryldaCaster = !isApCarry && profile?.archetype === 'caster_poke' && !hasCritCore;
 
   // --- Reactive pivots (priority order) ---
-  const reactive: Array<{ id: number; reason: string; components?: number[] }> = [];
+  const reactive: Array<{ id: number; reason: string; components?: number[]; urgentBeforeCore2?: boolean }> = [];
   const allyCoversAntiHeal = (threats.allyAntiHealCount ?? 0) >= 1;
   const armorThreat = threats.tankThreat || Boolean(threats.armorStackingThreat);
   const blocksMortal = hasExclusiveConflict(ADC_ITEM_IDS.mortalReminder, ownedIds, {
@@ -271,67 +277,109 @@ export function computeAdcAdaptiveBuild(
   const blocksTerminus = hasExclusiveConflict(3302, ownedIds, {
     allowComponentUpgrade: true,
   });
+  const blocksSerylda = hasExclusiveConflict(6694, ownedIds, {
+    allowComponentUpgrade: true,
+  });
 
-  if (threats.healingThreat && !blocksMortal) {
-    if (allyCoversAntiHeal && armorThreat) {
+  if (isApCarry) {
+    if ((threats.mrStackingThreat || threats.tankThreat) && !hasExclusiveConflict(3135, ownedIds, { allowComponentUpgrade: true })) {
+      reactive.push({
+        id: threats.tankThreat && !ownedIds.has(6653) ? 6653 : 3135,
+        reason:
+          threats.tankThreat && !ownedIds.has(6653)
+            ? "Reactive: tanky enemy frontline -> Liandry's Torment % max-HP burn"
+            : 'Reactive: enemy stacking MR -> Void Staff magic penetration',
+      });
+    }
+    if (threats.ccThreat && !hasExclusiveConflict(3102, ownedIds, { allowComponentUpgrade: true })) {
+      reactive.push({
+        id: 3102,
+        reason: "Reactive: pick/CC threats -> Banshee's Veil spell shield",
+      });
+    }
+    if (threats.burstThreat && !ownedIds.has(3157)) {
+      reactive.push({
+        id: 3157,
+        reason: "Reactive: fed assassins / dive -> Zhonya's Hourglass Stasis",
+      });
+    }
+  } else {
+    if (threats.healingThreat && !blocksMortal) {
+      if (allyCoversAntiHeal && armorThreat) {
+        if (usesTerminusCore && !blocksTerminus) {
+          reactive.push({
+            id: 3302,
+            reason: 'Ally owns Anti-Heal -> Terminus maximizes on-hit armor & MR shred',
+          });
+        } else if (usesSeryldaCaster && !blocksSerylda) {
+          reactive.push({
+            id: 6694,
+            reason: "Ally owns Anti-Heal -> Serylda's Grudge maximizes caster armor pen + haste",
+          });
+        } else if (!blocksLdr) {
+          reactive.push({
+            id: ADC_ITEM_IDS.lordDominiks,
+            reason: "Ally owns Anti-Heal -> Lord Dominik's Regards maximizes armor penetration",
+          });
+        }
+      } else {
+        reactive.push({
+          id: ADC_ITEM_IDS.mortalReminder,
+          reason: ADC_ITEM_REACTIVE.healing.reason,
+          urgentBeforeCore2: true,
+        });
+      }
+    } else if (armorThreat) {
       if (usesTerminusCore && !blocksTerminus) {
         reactive.push({
           id: 3302,
-          reason: 'Ally owns Anti-Heal -> Terminus maximizes on-hit armor & MR shred',
+          reason: 'Reactive: 2+ tanky frontliners -> Terminus on-hit armor & magic shred',
+        });
+      } else if (usesSeryldaCaster && !blocksSerylda) {
+        reactive.push({
+          id: 6694,
+          reason: "Reactive: armor-heavy frontline -> Serylda's Grudge % armor pen + haste",
         });
       } else if (!blocksLdr) {
-        reactive.push({
-          id: ADC_ITEM_IDS.lordDominiks,
-          reason: "Ally owns Anti-Heal -> Lord Dominik's Regards maximizes armor penetration",
-        });
+        reactive.push({ id: ADC_ITEM_IDS.lordDominiks, reason: ADC_ITEM_REACTIVE.tank.reason });
       }
-    } else {
-      reactive.push({ id: ADC_ITEM_IDS.mortalReminder, reason: ADC_ITEM_REACTIVE.healing.reason });
     }
-  } else if (armorThreat) {
-    if (usesTerminusCore && !blocksTerminus) {
-      reactive.push({
-        id: 3302,
-        reason: 'Reactive: 2+ tanky frontliners -> Terminus on-hit armor & magic shred',
-      });
-    } else if (!blocksLdr) {
-      reactive.push({ id: ADC_ITEM_IDS.lordDominiks, reason: ADC_ITEM_REACTIVE.tank.reason });
-    }
-  }
-  if (
-    threats.ccThreat &&
-    !hasExclusiveConflict(ADC_ITEM_IDS.mercurialScimitar, ownedIds, {
-      allowComponentUpgrade: true,
-    })
-  ) {
-    reactive.push({
-      id: ADC_ITEM_IDS.mercurialScimitar,
-      reason: ADC_ITEM_REACTIVE.cc.reason,
-      components: ownedIds.has(ADC_ITEM_IDS.quicksilverSash) ? [] : [ADC_ITEM_IDS.quicksilverSash],
-    });
-  }
-  if (threats.burstThreat) {
     if (
-      !hasExclusiveConflict(ADC_ITEM_IDS.immortalShieldbow, ownedIds, {
+      threats.ccThreat &&
+      !hasExclusiveConflict(ADC_ITEM_IDS.mercurialScimitar, ownedIds, {
         allowComponentUpgrade: true,
       })
     ) {
       reactive.push({
-        id: ADC_ITEM_IDS.immortalShieldbow,
-        reason: 'Reactive: fed burst / assassins -> Immortal Shieldbow lifeline shield',
+        id: ADC_ITEM_IDS.mercurialScimitar,
+        reason: ADC_ITEM_REACTIVE.cc.reason,
+        components: ownedIds.has(ADC_ITEM_IDS.quicksilverSash) ? [] : [ADC_ITEM_IDS.quicksilverSash],
+        urgentBeforeCore2: Boolean(threats.suppressionThreat),
       });
     }
-    if ((gameTime >= 1500 || majorItems >= 3) && !ownedIds.has(ADC_ITEM_IDS.guardianAngel)) {
-      reactive.push({
-        id: ADC_ITEM_IDS.guardianAngel,
-        reason: 'Reactive: you are focused in late fights -> Guardian Angel revive',
-      });
-    }
-    if (threats.adThreat && !ownedIds.has(ADC_ITEM_IDS.bloodthirster)) {
-      reactive.push({
-        id: ADC_ITEM_IDS.bloodthirster,
-        reason: 'Reactive: fed AD poke/burst -> Bloodthirster overheal shield',
-      });
+    if (threats.burstThreat) {
+      if (
+        !hasExclusiveConflict(ADC_ITEM_IDS.immortalShieldbow, ownedIds, {
+          allowComponentUpgrade: true,
+        })
+      ) {
+        reactive.push({
+          id: ADC_ITEM_IDS.immortalShieldbow,
+          reason: 'Reactive: fed burst / assassins -> Immortal Shieldbow lifeline shield',
+        });
+      }
+      if ((gameTime >= 1500 || majorItems >= 3) && !ownedIds.has(ADC_ITEM_IDS.guardianAngel)) {
+        reactive.push({
+          id: ADC_ITEM_IDS.guardianAngel,
+          reason: 'Reactive: you are focused in late fights -> Guardian Angel revive',
+        });
+      }
+      if (threats.adThreat && !ownedIds.has(ADC_ITEM_IDS.bloodthirster)) {
+        reactive.push({
+          id: ADC_ITEM_IDS.bloodthirster,
+          reason: 'Reactive: fed AD poke/burst -> Bloodthirster overheal shield',
+        });
+      }
     }
   }
 
@@ -343,18 +391,14 @@ export function computeAdcAdaptiveBuild(
     reason: ADC_ITEM_CATALOG[id]?.shortReason ?? 'Core ADC spike',
   }));
 
-  // Never delay the first core spike: reactive pivots slot in after the first item.
-  // Only finish Core 2 before burst defensives when clearly ahead AND no enemy carry/assassin is fed.
-  const maxEnemyThreat = threats.topThreats?.[0]?.threatScore ?? 0;
-  const deferDefensivesWhenAhead =
-    matchState.gameStateTone === 'ahead' &&
-    majorItems === 1 &&
-    !threats.healingThreat &&
-    !threats.suppressionThreat &&
-    maxEnemyThreat < 5.0 &&
-    !threats.burstThreat;
-  if ((majorItems === 0 || deferDefensivesWhenAhead) && coreEntries.length > 0) {
+  // Never delay Core Item 1, and protect Core Item 2 against generic burst defensives
+  // (only true suppression QSS or heavy anti-heal cuts ahead of Core 2).
+  if (majorItems === 0 && coreEntries.length > 0) {
     queue.push(coreEntries[0]!, ...reactive, ...coreEntries.slice(1));
+  } else if (majorItems === 1 && coreEntries.length > 0) {
+    const urgentBeforeCore2 = reactive.filter((r) => r.urgentBeforeCore2);
+    const afterCore2 = reactive.filter((r) => !r.urgentBeforeCore2);
+    queue.push(...urgentBeforeCore2, coreEntries[0]!, ...afterCore2, ...coreEntries.slice(1));
   } else {
     queue.push(...reactive, ...coreEntries);
   }

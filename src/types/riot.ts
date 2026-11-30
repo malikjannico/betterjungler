@@ -90,6 +90,12 @@ export interface LiveActivePlayer {
     E?: LiveAbilitySlot;
     R?: LiveAbilitySlot;
   };
+  fullRunes?: {
+    keystone?: {
+      id?: number;
+      displayName?: string;
+    };
+  };
   championStats: {
     attackDamage: number;
     abilityPower: number;

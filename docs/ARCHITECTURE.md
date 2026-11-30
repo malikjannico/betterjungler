@@ -29,7 +29,7 @@ flowchart LR
 
     subgraph Frontend["React 19 + TypeScript Two-Window Frontend"]
         MainWin["Main Window (index.html · M3 Expressive · Command Palette · Roboto Flex)"]
-        HudWin["HUD Window (hud.html · HudWidgetFrame · 8px Grid · Safe-Zone Collision · Inter)"]
+        HudWin["HUD Window (hud.html · HudWidgetFrame · 8px Grid · Safe-Zone Collision · Roboto Flex)"]
         RoleRouter["sessionContext.ts + livePipeline.ts + roles/types.ts (Jungle | ADC | Off-Role)"]
         Engines["Parallel Engines: Jungle/ADC + matchAnalyticsEngine, champPoolPlanner, practiceTrials"]
     end
@@ -60,7 +60,7 @@ flowchart LR
 
 Vite (`vite.config.ts`) builds two independent HTML entrypoints:
 - **`index.html` → `src/main.tsx` → `src/App.tsx`**: Loads `@fontsource-variable/roboto-flex` and `src/styles/m3-expressive.css`, rendering the M3 Expressive desktop companion (`M3NavRail`, `M3TopAppBar` with aligned `32px` `SummonerProfilePill`, stacked Post-Game match cards → detail subpages, and stacked Settings category cards → modular subpages under `src/components/settings/`).
-- **`hud.html` → `src/hudMain.tsx` → `src/HudApp.tsx`**: Loads `@fontsource-variable/inter` and `src/styles/globals.css` exclusively so M3 Expressive rules and `Roboto Flex` never leak into the transparent full-monitor Windows overlay (`HudOverlayCanvas.tsx`). Per-widget `(enabled, xPct, yPct)` layout (`hudWidgets`), lock state (`hudLocked`), scale, opacity, monitor target, and hotkey (`Alt+J` default) sync via `overlay.rs` and `subscribeHudPreferences`.
+- **`hud.html` → `src/hudMain.tsx` → `src/HudApp.tsx`**: Loads `@fontsource-variable/roboto-flex/standard.css` and `src/styles/globals.css` exclusively so M3 Expressive component stylesheets never leak into the transparent full-monitor Windows overlay (`HudOverlayCanvas.tsx`). Per-widget `(enabled, xPct, yPct)` layout (`hudWidgets`), preset (`hudLayoutPreset`, including zero-prose `glance`), lock state (`hudLocked`), scale, opacity, monitor target, and hotkey (`Alt+J` default) sync via `overlay.rs` and `subscribeHudPreferences`.
 
 ## 3. Game State Machine & Multi-Role Routing
 

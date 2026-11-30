@@ -182,7 +182,7 @@ describe('Cloudflare Worker Riot API Proxy', () => {
     );
     expect(expiredRes.status).toBe(403);
 
-    const revokedToken = await issueInstallToken(tokenSecret, 'desktop_install_revoked', nowSec - 10, 0);
+    const revokedToken = await issueInstallToken(tokenSecret, 'desktop_install_revoked', nowSec - 10, nowSec + 3600);
     const revokedRes = await handleRiotProxyRequest(
       makeRequest('/euw1/lol/status/v4/platform-data', {
         headers: { Authorization: `Bearer ${revokedToken}` },
@@ -191,6 +191,103 @@ describe('Cloudflare Worker Riot API Proxy', () => {
       { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
     );
     expect(revokedRes.status).toBe(403);
+  });
+
+  it('rejects non-positive expiry, TTL > 90d, bad audience, and persists DO nonces across evictions', async () => {
+    const tokenSecret = 'install-signing-secret-v3';
+    const nowMs = 1_700_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const fetchSpy = vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200 })
+    );
+
+    const zeroExpToken = await issueInstallToken(tokenSecret, 'desktop_zero_exp', nowSec - 10, 0);
+    const tooLongToken = await issueInstallToken(
+      tokenSecret,
+      'desktop_long_ttl',
+      nowSec,
+      nowSec + 91 * 86_400
+    );
+    const audGoodToken = await issueInstallToken(
+      tokenSecret,
+      'desktop_aud_ok',
+      nowSec - 10,
+      nowSec + 3600,
+      'betterjungler-prod'
+    );
+    const audBadToken = await issueInstallToken(
+      tokenSecret,
+      'desktop_aud_bad',
+      nowSec - 10,
+      nowSec + 3600,
+      'other-audience'
+    );
+    const envAud: Env = {
+      ...TEST_ENV,
+      PROXY_TOKEN_SECRET: tokenSecret,
+      PROXY_TOKEN_AUDIENCE: 'betterjungler-prod',
+    };
+
+    for (const badTok of [zeroExpToken, tooLongToken, audBadToken]) {
+      const r = await handleRiotProxyRequest(
+        makeRequest('/euw1/lol/status/v4/platform-data', {
+          headers: { Authorization: `Bearer ${badTok}` },
+        }),
+        envAud,
+        { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
+      );
+      expect(r.status).toBe(403);
+    }
+
+    const goodAudRes = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { Authorization: `Bearer ${audGoodToken}` },
+      }),
+      envAud,
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
+    );
+    expect(goodAudRes.status).toBe(200);
+
+    // Tightened route regex rejects invalid trailing segments
+    const badExtraSegment = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/summoner/v4/summoners/by-puuid/abc-123/extra-seg'),
+      TEST_ENV,
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
+    );
+    expect(badExtraSegment.status).toBe(403);
+
+    // Durable Object persists seenNonces across instance eviction
+    const backingStore = new Map<string, unknown>();
+    const storageMock = {
+      get: async <T = unknown>(key: string) => backingStore.get(key) as T | undefined,
+      put: async (key: string, value: unknown) => {
+        backingStore.set(key, value);
+      },
+    };
+    const doEnv: Env = {
+      RIOT_API_KEY: 'unused',
+      RIOT_QUOTA_PER_SEC: '10',
+      RIOT_QUOTA_PER_2MIN: '100',
+    };
+    const do1 = new GlobalRiotQuotaLimiter({ storage: storageMock }, doEnv);
+    const firstDoResp = await do1.fetch(
+      new Request('https://global-quota.internal/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nowMs, nonceKey: 'ts:persist-nonce-1', nonceOnly: true }),
+      })
+    );
+    expect(firstDoResp.status).toBe(200);
+
+    const do2 = new GlobalRiotQuotaLimiter({ storage: storageMock }, doEnv);
+    const replayDoResp = await do2.fetch(
+      new Request('https://global-quota.internal/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nowMs: nowMs + 1000, nonceKey: 'ts:persist-nonce-1', nonceOnly: true }),
+      })
+    );
+    expect(replayDoResp.status).toBe(403);
   });
 
   it('coordinates edge-wide quota via GlobalRiotQuotaLimiter Durable Object', async () => {

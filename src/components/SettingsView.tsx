@@ -109,6 +109,9 @@ const SETTINGS_CATEGORIES: SettingsCategory[] = [
       'Dark',
       'High Contrast',
       'Light',
+      'Colorblind',
+      'Text Scale',
+      'HUD Focus Fade',
       'Auto-switch tabs',
       'Adaptive builds',
     ],
@@ -119,7 +122,19 @@ const SETTINGS_CATEGORIES: SettingsCategory[] = [
     title: 'AI Coach',
     description: 'Optional bring-your-own-key debriefs. Deterministic coaching always runs offline.',
     icon: Sparkles,
-    keywords: ['AI Provider', 'Gemini', 'OpenAI', 'Ollama', 'Model Preset', 'AI Key', 'Test Connection', 'Privacy'],
+    keywords: [
+      'AI Provider',
+      'Gemini',
+      'OpenAI',
+      'Anthropic',
+      'Claude',
+      'Ollama',
+      'Model Preset',
+      'Refresh live models',
+      'AI Key',
+      'Test Connection',
+      'Privacy',
+    ],
   },
   {
     id: 'overlay',
@@ -129,10 +144,15 @@ const SETTINGS_CATEGORIES: SettingsCategory[] = [
     icon: PictureInPicture2,
     keywords: [
       'Global Hotkey',
+      'Bookmark Hotkey',
       'HUD Layout Preset',
       'Minimap Cluster',
       'Left Stack',
       'Minimal',
+      'Focus',
+      'Glance',
+      'Audio Callouts',
+      'HUD Captions',
       'Auto-show HUD in-game',
       'HUD Scale',
       'HUD Card Alpha',
@@ -443,49 +463,84 @@ export function SettingsView({
     recording: recordingDirty,
     ai: aiDirty,
   };
+  const hasAnyUnsaved = accountDirty || recordingDirty || aiDirty;
 
-  async function handleSaveSettings() {
+  // Guard browser/app close when any Settings section has unsaved edits.
+  useEffect(() => {
+    if (!hasAnyUnsaved) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasAnyUnsaved]);
+
+  async function handleSaveSection(section: SettingsSectionId = activeSection ?? 'account') {
     setErrorMessage(null);
     setStatusMessage(null);
-    const proxyErr = validateHttpsProxyUrl(draft.riotApiProxyUrl ?? '');
-    if (proxyErr) {
-      setErrorMessage(proxyErr);
-      return;
-    }
-    const normalizedDraft: UserSettings = {
-      ...draft,
-      riotApiProxyUrl: (draft.riotApiProxyUrl ?? '').trim().replace(/\/+$/, ''),
-    };
-    try {
-      await updateOverlayPreferences(normalizedDraft.hudCorner, normalizedDraft.overlayHotkey, {
-        hudOpacity: normalizedDraft.hudOpacity,
-        hudScale: normalizedDraft.hudScale ?? 100,
-        hudMonitor: normalizedDraft.hudMonitor ?? 'primary',
-        minimapSide: normalizedDraft.minimapSide ?? 'right',
-        bookmarkHotkey: normalizedDraft.bookmarkHotkey ?? 'Alt+M',
-      });
-      await saveSettings(normalizedDraft);
-      persistedOverlayRef.current = {
-        hudCorner: normalizedDraft.hudCorner,
-        overlayHotkey: normalizedDraft.overlayHotkey,
-        bookmarkHotkey: normalizedDraft.bookmarkHotkey ?? 'Alt+M',
-        hudOpacity: normalizedDraft.hudOpacity,
-        hudScale: normalizedDraft.hudScale,
-        hudMonitor: normalizedDraft.hudMonitor,
-        minimapSide: normalizedDraft.minimapSide,
-        audioCalloutsEnabled: normalizedDraft.audioCalloutsEnabled ?? false,
-        audioCalloutsMode: normalizedDraft.audioCalloutsMode ?? 'chime',
+    let normalizedDraft: UserSettings = { ...settings };
+
+    if (section === 'account') {
+      const proxyErr = validateHttpsProxyUrl(draft.riotApiProxyUrl ?? '');
+      if (proxyErr) {
+        setErrorMessage(proxyErr);
+        return false;
+      }
+      normalizedDraft = {
+        ...settings,
+        riotId: draft.riotId,
+        region: draft.region,
+        targetDivision: draft.targetDivision,
+        lolInstallPath: draft.lolInstallPath,
+        riotApiProxyUrl: (draft.riotApiProxyUrl ?? '').trim().replace(/\/+$/, ''),
       };
-      setDraft(normalizedDraft);
+    } else if (section === 'recording') {
+      normalizedDraft = {
+        ...settings,
+        recording: draft.recording,
+      };
+    } else if (section === 'ai') {
+      normalizedDraft = {
+        ...settings,
+        aiCoach: draft.aiCoach,
+      };
+    } else {
+      normalizedDraft = {
+        ...draft,
+        riotApiProxyUrl: (draft.riotApiProxyUrl ?? '').trim().replace(/\/+$/, ''),
+      };
+    }
+
+    try {
+      await saveSettings(normalizedDraft);
+      setDraft((prev) => ({
+        ...prev,
+        ...(section === 'account'
+          ? {
+              riotId: normalizedDraft.riotId,
+              region: normalizedDraft.region,
+              targetDivision: normalizedDraft.targetDivision,
+              lolInstallPath: normalizedDraft.lolInstallPath,
+              riotApiProxyUrl: normalizedDraft.riotApiProxyUrl,
+            }
+          : section === 'recording'
+            ? { recording: normalizedDraft.recording }
+            : section === 'ai'
+              ? { aiCoach: normalizedDraft.aiCoach }
+              : normalizedDraft),
+      }));
       onSettingsChanged(normalizedDraft);
-      if (isTauri && normalizedDraft.riotApiProxyUrl) {
+      if (section === 'account' && isTauri && normalizedDraft.riotApiProxyUrl) {
         void checkRiotApiKeyHealth(normalizedDraft.region)
           .then(onApiKeyHealthChanged)
           .catch(() => {});
       }
-      setStatusMessage('Preferences & Overlay Ergonomics saved.');
+      setStatusMessage('Section preferences saved.');
+      return true;
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to save preferences.');
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to save section preferences.');
+      return false;
     }
   }
 
@@ -659,7 +714,7 @@ export function SettingsView({
       case 'recording': {
         const rec = settings.recording ?? DEFAULT_RECORDING_SETTINGS;
         return rec.enabled
-          ? { label: `${shortEncoderLabel(hwStatus)} · ${rec.maxStorageGb} GB cap`, tone: 'error' }
+          ? { label: `${shortEncoderLabel(hwStatus)} · ${rec.maxStorageGb} GB cap`, tone: 'success' }
           : { label: 'Recording disabled', tone: 'plain' };
       }
       case 'ai':
@@ -902,7 +957,9 @@ export function SettingsView({
           apiKeyHealth={apiKeyHealth}
           dirty={accountDirty}
           notify={notify}
-          onSave={handleSaveSettings}
+          onSave={async () => {
+            await handleSaveSection('account');
+          }}
           onDiscard={discardAccountDraft}
           onSettingsChanged={onSettingsChanged}
           onProfileLoaded={onProfileLoaded}
@@ -944,7 +1001,9 @@ export function SettingsView({
           onHwStatusChanged={setHwStatus}
           onReplayCfgChanged={setReplayCfg}
           onSettingsChanged={onSettingsChanged}
-          onSave={handleSaveSettings}
+          onSave={async () => {
+            await handleSaveSection('recording');
+          }}
           onDiscard={discardRecordingDraft}
         />
       )}
@@ -957,7 +1016,9 @@ export function SettingsView({
           dirty={aiDirty}
           notify={notify}
           onSettingsChanged={onSettingsChanged}
-          onSave={handleSaveSettings}
+          onSave={async () => {
+            await handleSaveSection('ai');
+          }}
           onDiscard={discardAiDraft}
         />
       )}

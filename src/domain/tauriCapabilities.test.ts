@@ -68,5 +68,46 @@ describe('Tauri v2 command & capability ACL sync', () => {
     expect(hudPerms.has('allow-save-hud-widgets')).toBe(true);
     expect(hudPerms.has('allow-reset-hud-widgets')).toBe(true);
     expect(hudPerms.has('allow-get-climb-goals')).toBe(true);
+    expect(hudPerms.has('allow-list-focus-checkins')).toBe(true);
+  });
+
+  it('grants every Tauri IPC command invoked by HudApp.tsx in hud.json', () => {
+    const hudAppSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'HudApp.tsx'), 'utf8');
+    const bridgeSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src', 'services', 'tauriBridge.ts'),
+      'utf8'
+    );
+    const hudCap = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'src-tauri', 'capabilities', 'hud.json'), 'utf8')
+    ) as { permissions: string[] };
+    const hudPerms = new Set(hudCap.permissions);
+
+    const bridgeImportMatch = hudAppSrc.match(
+      /import\s*\{([\s\S]*?)\}\s*from\s*['"]\.\/services\/tauriBridge['"]/
+    );
+    expect(bridgeImportMatch?.[1]).toBeTruthy();
+
+    const importedFns = bridgeImportMatch![1]!
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => Boolean(s) && !s.startsWith('type ') && !s.startsWith('DEFAULT_'));
+
+    for (const fnName of importedFns) {
+      const fnRegex = new RegExp(
+        `export\\s+(?:async\\s+)?function\\s+${fnName}\\b[\\s\\S]*?^\\}`,
+        'm'
+      );
+      const fnBody = bridgeSrc.match(fnRegex)?.[0] ?? '';
+      const invokedCmds = Array.from(
+        fnBody.matchAll(/invoke(?:<[^>]*>)?\(\s*['"]([a-z0-9_]+)['"]/g)
+      ).map((m) => m[1]!);
+
+      for (const cmd of invokedCmds) {
+        expect(
+          hudPerms.has(toAllowPermission(cmd)),
+          `HudApp.tsx calls ${fnName}() -> invoke('${cmd}'), but hud.json is missing "${toAllowPermission(cmd)}"`
+        ).toBe(true);
+      }
+    }
   });
 });

@@ -18,7 +18,7 @@ export const ADC_KNOWLEDGE_PACK_PATCH = '16.23.1';
 
 export type AdcArchetype = 'hypercarry' | 'lane_bully' | 'caster_poke' | 'skirmisher' | 'utility';
 export type AdcRangeTier = 'short' | 'medium' | 'long';
-export type AdcDamageProfile = 'ad' | 'hybrid';
+export type AdcDamageProfile = 'ad' | 'ap' | 'hybrid';
 export type AdcScalingProfile = 'early' | 'mid' | 'late';
 export type SupportArchetype = 'engage' | 'enchanter' | 'poke' | 'catcher';
 
@@ -88,6 +88,8 @@ export const ADC_PERK_NAMES: Record<number, string> = {
   8010: 'Conqueror',
   9923: 'Hail of Blades',
   8369: 'First Strike',
+  8214: 'Summon Aery',
+  8229: 'Arcane Comet',
   // Precision slot 1
   9101: 'Absorb Life',
   9111: 'Triumph',
@@ -102,6 +104,7 @@ export const ADC_PERK_NAMES: Record<number, string> = {
   8299: 'Last Stand',
   // Sorcery
   8226: 'Manaflow Band',
+  8210: 'Transcendence',
   8233: 'Absolute Focus',
   8236: 'Gathering Storm',
   // Inspiration
@@ -187,6 +190,26 @@ function firstStrikePage(championName: string): RunePageSpec {
   };
 }
 
+/** Sorcery poke/control primary with Precision secondary for APC bot carries. */
+function sorceryPage(championName: string, keystone: 8214 | 8229): RunePageSpec {
+  const selectedPerkIds: RunePageSpec['selectedPerkIds'] = [
+    keystone,
+    8226,
+    8210,
+    8236,
+    8009,
+    8014,
+    ...STAT_SHARDS,
+  ];
+  return {
+    name: `BetterJungler ADC: ${championName} ${ADC_PERK_NAMES[keystone]}`,
+    primaryStyleId: RUNE_STYLE_SORCERY,
+    subStyleId: RUNE_STYLE_PRECISION,
+    selectedPerkIds,
+    summaryLabels: selectedPerkIds.slice(0, 6).map((id) => ADC_PERK_NAMES[id] ?? `Perk ${id}`),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Items (verified Patch 16.23.1 ADC items only)
 // ---------------------------------------------------------------------------
@@ -199,7 +222,9 @@ export const ADC_ITEM_CATALOG: Record<number, ItemMetadata> = {
 
   // Crit / attack-speed core
   3032: { id: 3032, name: 'Yun Tal Wildarrows', cost: 3000, tags: [], shortReason: 'Fast crit + attack-speed first-item spike' },
-  6672: { id: 6672, name: 'Kraken Slayer', cost: 3000, tags: [], shortReason: 'On-hit true damage for extended DPS' },
+  6672: { id: 6672, name: 'Kraken Slayer', cost: 3000, tags: [], shortReason: 'On-hit bonus physical burst on every third attack' },
+  2523: { id: 2523, name: 'Hexoptics C44', cost: 2800, tags: [], shortReason: 'Long-range crit precision & target amplification' },
+  2512: { id: 2512, name: 'Fiendhunter Bolts', cost: 2650, tags: [], shortReason: 'Attack speed + crit skirmishing tempo' },
   3031: { id: 3031, name: 'Infinity Edge', cost: 3500, tags: [], shortReason: 'Crit damage amplifier for the 2–3 item spike' },
   3046: { id: 3046, name: 'Phantom Dancer', cost: 2650, tags: [], shortReason: 'Ghosting + attack speed for front-to-back kiting' },
   3085: { id: 3085, name: "Runaan's Hurricane", cost: 2650, tags: [], shortReason: 'Bolts for wave clear and multi-target teamfights' },
@@ -224,15 +249,24 @@ export const ADC_ITEM_CATALOG: Record<number, ItemMetadata> = {
   3087: { id: 3087, name: 'Statikk Shiv', cost: 3000, tags: [], shortReason: 'Chain lightning wave clear & skirmish burst' },
   3124: { id: 3124, name: "Guinsoo's Rageblade", cost: 3000, tags: [], shortReason: 'Phantom on-hit procs for on-hit carries' },
   3302: { id: 3302, name: 'Terminus', cost: 3000, tags: ['armor-pen'], shortReason: 'Alternating armor/MR shred in extended fights' },
-  3153: { id: 3153, name: 'Blade of The Ruined King', cost: 3200, tags: ['armor-pen'], shortReason: 'Current-HP shred vs high-HP targets' },
+  3153: { id: 3153, name: 'Blade of The Ruined King', cost: 3200, tags: [], shortReason: 'Current-HP shred vs high-HP targets' },
   3078: { id: 3078, name: 'Trinity Force', cost: 3333, tags: [], shortReason: 'Spellblade burst for ability-weaving ADCs' },
   3004: { id: 3004, name: 'Manamune', cost: 2900, tags: [], shortReason: 'Mana-scaling AD for spam casters' },
   3161: { id: 3161, name: 'Spear of Shojin', cost: 3100, tags: [], shortReason: 'Basic ability haste & damage ramp' },
   6697: { id: 6697, name: 'Hubris', cost: 2800, tags: [], shortReason: 'Lethality snowball from takedowns' },
+
+  // AP bot carry core & situational
+  2503: { id: 2503, name: 'Blackfire Torch', cost: 2800, tags: [], shortReason: 'Mana burn + ability haste for AP wave clear' },
+  6653: { id: 6653, name: "Liandry's Torment", cost: 3000, tags: [], shortReason: 'Max-HP burn vs tanky frontlines' },
+  3157: { id: 3157, name: "Zhonya's Hourglass", cost: 3250, tags: ['armor', 'anti-burst'], shortReason: 'Stasis active + armor vs dive & assassins' },
+  3089: { id: 3089, name: "Rabadon's Deathcap", cost: 3500, tags: [], shortReason: 'Massive AP multiplier for late-game scaling' },
+  3135: { id: 3135, name: 'Void Staff', cost: 3000, tags: ['magic-pen'], shortReason: 'Percent magic pen vs MR-stacking targets' },
+  3102: { id: 3102, name: "Banshee's Veil", cost: 3000, tags: ['mr', 'anti-burst'], shortReason: 'Spell shield + MR vs pick comps' },
+  4628: { id: 4628, name: 'Horizon Focus', cost: 2700, tags: [], shortReason: 'Long-range hypershot amplification + haste' },
 };
 
 /** Items that indicate a profile can shred tanky frontlines from its core build. */
-export const ADC_TANK_SHRED_ITEM_IDS: ReadonlySet<number> = new Set([3036, 3153, 3302, 6672]);
+export const ADC_TANK_SHRED_ITEM_IDS: ReadonlySet<number> = new Set([3036, 3153, 3302, 6672, 6653]);
 
 // ---------------------------------------------------------------------------
 // Supports
@@ -269,8 +303,10 @@ export const SUPPORT_ARCHETYPES: Record<number, SupportArchetypeEntry> = {
 /** Supports frequently drafted into a non-bot role (mid/top/jungle) — lowers inference confidence. */
 export const FLEX_SUPPORT_IDS: ReadonlySet<number> = new Set([99, 143, 147, 43, 25, 235, 223, 555, 432]);
 
-/** Marksmen frequently drafted into mid/top — lowers enemy bot-lane inference confidence. */
-export const FLEX_ADC_IDS: ReadonlySet<number> = new Set([42, 110, 81, 901, 236, 67, 18]);
+/** Marksmen and APC bot picks frequently drafted into other lanes — lowers enemy bot-lane inference confidence. */
+export const FLEX_ADC_IDS: ReadonlySet<number> = new Set([
+  42, 110, 81, 901, 236, 67, 18, 115, 147, 50, 30, 910,
+]);
 
 /**
  * Hand-curated combo notes keyed `${adcId}:${supportId}`. Pairs listed here always appear in the
@@ -305,7 +341,7 @@ export const ADC_SUPPORT_COMBO_NOTES: Record<string, string> = {
   '15:43': 'Karma speed shields + Sivir On The Hunt create unstoppable engages',
   '22:147': 'Seraphine Encore chains into Ashe Crystal Arrow for wombo combos',
   '81:43': 'Karma Mantra Q poke + Ezreal Q spam dominates lane range',
-  '42:99': 'Lux snares give Corki free Package burst windows',
+  '42:99': 'Lux snares guarantee Corki Valkyrie all-in + Gatling Gun burst',
 };
 
 // ---------------------------------------------------------------------------
@@ -456,8 +492,8 @@ export const ADC_CHAMPIONS: AdcChampionProfile[] = [
     synergizesWithIds: [89, 526, 111, 147, 143],
     recommendedSpells: [7, 4],
     recommendedRunes: precisionPage('Miss Fortune', 8005, 9111, 9104, 8014, 'sorcery'),
-    coreItemIds: [6676, 3032, 3031],
-    situationalItemIds: [3036, 3033, 3072, 3026, 3140, 6694],
+    coreItemIds: [6676, 3031, 3036],
+    situationalItemIds: [3032, 3033, 3072, 3026, 3140, 6694],
     bootItemId: 3006,
   },
   {
@@ -498,8 +534,8 @@ export const ADC_CHAMPIONS: AdcChampionProfile[] = [
     synergizesWithIds: [117, 201, 40, 902],
     recommendedSpells: [1, 4],
     recommendedRunes: precisionPage('Vayne', 8008, 9111, 9104, 8299, 'resolve'),
-    coreItemIds: [3153, 3124, 3085],
-    situationalItemIds: [3302, 3036, 3033, 3026, 3139],
+    coreItemIds: [3153, 3124, 3302],
+    situationalItemIds: [3036, 3033, 3026, 3139, 6672, 3094],
     bootItemId: 3006,
   },
   {
@@ -519,8 +555,8 @@ export const ADC_CHAMPIONS: AdcChampionProfile[] = [
     synergizesWithIds: [89, 111, 412, 555, 526],
     recommendedSpells: [21, 4],
     recommendedRunes: precisionPage('Draven', 8010, 9111, 9104, 8014, 'domination'),
-    coreItemIds: [3032, 3072, 3031],
-    situationalItemIds: [3036, 3033, 3046, 3026, 3139],
+    coreItemIds: [3072, 6676, 3031],
+    situationalItemIds: [3036, 3033, 3046, 3026, 3139, 6697],
     bootItemId: 3006,
   },
   {
@@ -561,8 +597,8 @@ export const ADC_CHAMPIONS: AdcChampionProfile[] = [
     synergizesWithIds: [89, 12, 526, 117],
     recommendedSpells: [7, 4],
     recommendedRunes: precisionPage('Tristana', 8008, 9111, 9104, 8014, 'domination'),
-    coreItemIds: [3032, 3031, 6676],
-    situationalItemIds: [3036, 3033, 3072, 3026, 3139],
+    coreItemIds: [3032, 3031, 3094],
+    situationalItemIds: [3036, 3033, 3072, 3026, 3139, 6675, 2523],
     bootItemId: 3006,
   },
   {
@@ -582,8 +618,8 @@ export const ADC_CHAMPIONS: AdcChampionProfile[] = [
     synergizesWithIds: [43, 40, 117, 99],
     recommendedSpells: [7, 4],
     recommendedRunes: precisionPage('Sivir', 8008, 9111, 9103, 8014, 'inspiration'),
-    coreItemIds: [6675, 3031, 3085],
-    situationalItemIds: [3036, 3033, 3072, 3026, 3140],
+    coreItemIds: [3032, 6675, 3031],
+    situationalItemIds: [3036, 3033, 3072, 3026, 3140, 3508],
     bootItemId: 3006,
   },
   {
@@ -729,8 +765,8 @@ export const ADC_CHAMPIONS: AdcChampionProfile[] = [
     synergizesWithIds: [117, 902, 201, 43],
     recommendedSpells: [7, 4],
     recommendedRunes: firstStrikePage('Smolder'),
-    coreItemIds: [3508, 6675, 3031],
-    situationalItemIds: [3036, 3033, 3072, 3026, 3140, 3161],
+    coreItemIds: [3508, 3161, 3094],
+    situationalItemIds: [3031, 3036, 3033, 3072, 3026, 3140],
     bootItemId: 3158,
   },
   {
@@ -742,7 +778,7 @@ export const ADC_CHAMPIONS: AdcChampionProfile[] = [
     archetype: 'caster_poke',
     rangeTier: 'medium',
     level2Strength: 5,
-    damageProfile: 'hybrid',
+    damageProfile: 'ad',
     scalingProfile: 'mid',
     preferredSupports: ['poke', 'enchanter'],
     strongIntoIds: [96, 523, 202],
@@ -751,7 +787,7 @@ export const ADC_CHAMPIONS: AdcChampionProfile[] = [
     recommendedSpells: [7, 4],
     recommendedRunes: precisionPage('Corki', 8021, 9111, 9105, 8014, 'sorcery'),
     coreItemIds: [3078, 6675, 3031],
-    situationalItemIds: [3036, 3033, 3072, 3026, 3140],
+    situationalItemIds: [3036, 3033, 3072, 3026, 3140, 2512],
     bootItemId: 3006,
   },
   {
@@ -771,9 +807,115 @@ export const ADC_CHAMPIONS: AdcChampionProfile[] = [
     synergizesWithIds: [117, 902, 267, 412],
     recommendedSpells: [7, 4],
     recommendedRunes: precisionPage('Yunara', 8008, 9111, 9104, 8014, 'resolve'),
-    coreItemIds: [3153, 3124, 3302],
-    situationalItemIds: [6672, 3036, 3033, 3026, 3139, 3085],
+    coreItemIds: [3032, 3085, 3031],
+    situationalItemIds: [3036, 3033, 3072, 3026, 3139, 2512],
     bootItemId: 3006,
+  },
+  // APC Bot Lane Carries
+  {
+    championId: 115,
+    key: 'Ziggs',
+    name: 'Ziggs',
+    metaTier: 'A',
+    metaScore: 84,
+    archetype: 'caster_poke',
+    rangeTier: 'long',
+    level2Strength: 5,
+    damageProfile: 'ap',
+    scalingProfile: 'mid',
+    preferredSupports: ['poke', 'catcher', 'engage'],
+    strongIntoIds: [222, 67, 96, 523],
+    weakIntoIds: [145, 236, 18],
+    synergizesWithIds: [99, 25, 89, 111],
+    recommendedSpells: [21, 4],
+    recommendedRunes: sorceryPage('Ziggs', 8229),
+    coreItemIds: [2503, 4628, 3089],
+    situationalItemIds: [6653, 3157, 3135, 3102],
+    bootItemId: 3158,
+  },
+  {
+    championId: 147,
+    key: 'Seraphine',
+    name: 'Seraphine',
+    metaTier: 'A',
+    metaScore: 84,
+    archetype: 'utility',
+    rangeTier: 'long',
+    level2Strength: 4,
+    damageProfile: 'ap',
+    scalingProfile: 'late',
+    preferredSupports: ['enchanter', 'poke', 'engage'],
+    strongIntoIds: [222, 51, 96],
+    weakIntoIds: [119, 236, 360],
+    synergizesWithIds: [40, 117, 43, 99, 89],
+    recommendedSpells: [21, 4],
+    recommendedRunes: sorceryPage('Seraphine', 8214),
+    coreItemIds: [2503, 6653, 3089],
+    situationalItemIds: [3157, 3135, 3102, 4628],
+    bootItemId: 3158,
+  },
+  {
+    championId: 50,
+    key: 'Swain',
+    name: 'Swain',
+    metaTier: 'A',
+    metaScore: 83,
+    archetype: 'skirmisher',
+    rangeTier: 'short',
+    level2Strength: 7,
+    damageProfile: 'ap',
+    scalingProfile: 'mid',
+    preferredSupports: ['engage', 'catcher', 'poke'],
+    strongIntoIds: [360, 145, 67, 236],
+    weakIntoIds: [51, 81, 96],
+    synergizesWithIds: [89, 111, 526, 25],
+    recommendedSpells: [21, 4],
+    recommendedRunes: precisionPage('Swain', 8010, 8009, 9105, 8299, 'resolve'),
+    coreItemIds: [2503, 6653, 3157],
+    situationalItemIds: [3135, 3102, 3089],
+    bootItemId: 3158,
+  },
+  {
+    championId: 30,
+    key: 'Karthus',
+    name: 'Karthus',
+    metaTier: 'B',
+    metaScore: 80,
+    archetype: 'caster_poke',
+    rangeTier: 'medium',
+    level2Strength: 6,
+    damageProfile: 'ap',
+    scalingProfile: 'late',
+    preferredSupports: ['catcher', 'engage'],
+    strongIntoIds: [222, 67, 96],
+    weakIntoIds: [51, 81, 15],
+    synergizesWithIds: [111, 89, 25, 412],
+    recommendedSpells: [21, 4],
+    recommendedRunes: firstStrikePage('Karthus'),
+    coreItemIds: [2503, 6653, 3089],
+    situationalItemIds: [3157, 3135, 3102],
+    bootItemId: 3158,
+  },
+  {
+    championId: 910,
+    key: 'Hwei',
+    name: 'Hwei',
+    metaTier: 'A',
+    metaScore: 83,
+    archetype: 'caster_poke',
+    rangeTier: 'long',
+    level2Strength: 5,
+    damageProfile: 'ap',
+    scalingProfile: 'mid',
+    preferredSupports: ['poke', 'catcher', 'engage'],
+    strongIntoIds: [222, 523, 67],
+    weakIntoIds: [119, 145, 18],
+    synergizesWithIds: [99, 25, 111, 43],
+    recommendedSpells: [21, 4],
+    recommendedRunes: sorceryPage('Hwei', 8229),
+    coreItemIds: [2503, 4628, 3089],
+    situationalItemIds: [6653, 3157, 3135, 3102],
+    bootItemId: 3158,
   },
 ];
 

@@ -45,8 +45,106 @@ export interface LivePipelineInput {
   targetDivision?: string;
   hotkey: string;
   focusGoalTitle?: string | null;
+  focusGoalHitsStreak?: number;
+  hudFocusFadeStreak?: number;
   showAdaptiveBuilds?: boolean;
   overrideCue?: MacroCue | null;
+}
+
+export interface SlowLivePlans {
+  signature: string;
+  winPlan: WinConditionPlan | null;
+  adcWinPlan: AdcWinConditionPlan | null;
+}
+
+/**
+ * Computes a structural key covering only draft/team/map composition fields so expensive
+ * pre-game/role plans (`winPlan` / `adcWinPlan`) only recompute when roster changes,
+ * never on 1 Hz game-time ticks.
+ */
+export function computeSlowPlanSignature(input: {
+  phase: LivePipelineInput['phase'];
+  playedRole: LivePipelineInput['playedRole'];
+  mapSide: MapSide | null;
+  liveGame: LiveGameData | null;
+  allyRoles?: Partial<Record<LaneRole, number>>;
+  enemyRoles?: Partial<Record<LaneRole, number>>;
+}): string {
+  const playersKey = input.liveGame
+    ? input.liveGame.allPlayers.map((p) => `${p.team}:${p.championName}:${p.position}`).join('|')
+    : '';
+  const allyKey = input.allyRoles
+    ? Object.entries(input.allyRoles)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}=${v ?? 0}`)
+        .join(',')
+    : '';
+  const enemyKey = input.enemyRoles
+    ? Object.entries(input.enemyRoles)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}=${v ?? 0}`)
+        .join(',')
+    : '';
+  return `${input.phase}|${input.playedRole}|${input.mapSide ?? 'auto'}|${allyKey}|${enemyKey}|${playersKey}`;
+}
+
+/** Slow structural derivation: runs only when champion/team/role/map signature changes. */
+export function deriveSlowLivePlans(input: {
+  phase: LivePipelineInput['phase'];
+  playedRole: LivePipelineInput['playedRole'];
+  mapSide: MapSide | null;
+  liveGame: LiveGameData | null;
+  allyRoles?: Partial<Record<LaneRole, number>>;
+  enemyRoles?: Partial<Record<LaneRole, number>>;
+}): SlowLivePlans {
+  const signature = computeSlowPlanSignature(input);
+  const liveGame = input.liveGame;
+  const selfPlayer = liveGame ? resolveSelfPlayer(liveGame) : null;
+  const effectiveMapSide: MapSide =
+    input.mapSide ?? (selfPlayer?.team === 'CHAOS' ? 'red' : 'blue');
+
+  let winPlan: WinConditionPlan | null = null;
+  let adcWinPlan: AdcWinConditionPlan | null = null;
+
+  if (
+    liveGame &&
+    selfPlayer &&
+    (input.phase === 'loading' || input.phase === 'in_game')
+  ) {
+    const liveRoles = extractLiveRoleMapsFromGame(liveGame, selfPlayer.team);
+    const allyRoles =
+      input.allyRoles && Object.keys(input.allyRoles).length > 0
+        ? input.allyRoles
+        : liveRoles.allyRoles;
+    const enemyRoles =
+      input.enemyRoles && Object.keys(input.enemyRoles).length > 0
+        ? input.enemyRoles
+        : liveRoles.enemyRoles;
+
+    if (input.playedRole === 'jungle') {
+      const champId = findChampionIdByName(selfPlayer.championName) ?? 0;
+      if (champId > 0 && (Object.keys(allyRoles).length > 0 || Object.keys(enemyRoles).length > 0)) {
+        winPlan = generateWinConditionPlan({
+          allyRoles,
+          enemyRoles,
+          playerChampionId: champId,
+          mapSide: effectiveMapSide,
+        });
+      }
+    } else if (input.playedRole === 'bottom') {
+      const adcId = findAdcChampionByName(selfPlayer.championName)?.championId ?? 0;
+      if (adcId > 0) {
+        adcWinPlan = generateAdcGamePlan({
+          allyRoles,
+          enemyRoles,
+          playerChampionId: adcId,
+          mapSide: effectiveMapSide,
+        });
+      }
+    }
+  }
+
+  return { signature, winPlan, adcWinPlan };
 }
 
 export interface LiveCoachingPipelineOutput {
@@ -255,6 +353,8 @@ export function deriveLiveCoachingPipeline(
     adcWinPlan,
     smiteStatus,
     focusGoalTitle: input.focusGoalTitle ?? null,
+    focusGoalHitsStreak: input.focusGoalHitsStreak ?? 0,
+    hudFocusFadeStreak: input.hudFocusFadeStreak ?? 3,
     showAdaptiveBuilds: input.showAdaptiveBuilds !== false,
   });
 

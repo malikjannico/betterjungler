@@ -35,6 +35,7 @@
     "allow-save-ai-api-key",
     "allow-generate-ai-debrief",
     "allow-test-ai-connection",
+    "allow-list-ai-models",
     "allow-validate-ai-response",
     "allow-submit-ai-feedback",
     "allow-update-overlay-preferences",

@@ -1,11 +1,11 @@
 import { useId, useState } from 'react';
-import { KeyRound, ShieldCheck, Sparkles } from 'lucide-react';
+import { KeyRound, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import {
   AI_MODEL_PRESETS,
   findModelPreset,
   getDefaultModelForProvider,
 } from '../../domain/aiModelCatalog';
-import { saveAiApiKey, saveSettings, testAiConnection } from '../../services/tauriBridge';
+import { listAiModels, saveAiApiKey, saveSettings, testAiConnection } from '../../services/tauriBridge';
 import type { AiProvider, UserSettings } from '../../types/coaching';
 import { M3Button, M3Card, M3Chip, cx } from '../m3';
 import {
@@ -22,6 +22,7 @@ export const AI_PROVIDER_LABELS: Record<AiProvider, string> = {
   off: 'Off',
   gemini: 'Gemini',
   openai: 'OpenAI',
+  anthropic: 'Anthropic (Claude)',
   ollama: 'Ollama',
 };
 
@@ -69,14 +70,24 @@ export function AiCoachSettingsSection({
   const ids = useId();
   const [aiKeyInput, setAiKeyInput] = useState('');
   const [testingAi, setTestingAi] = useState(false);
+  const [loadingLiveModels, setLoadingLiveModels] = useState(false);
+  const [liveModelsByProvider, setLiveModelsByProvider] = useState<Record<string, string[]>>({});
   const [customAiModelMode, setCustomAiModelMode] = useState(false);
   const [diagnosis, setDiagnosis] = useState<string | null>(null);
 
   const aiProvider = draft.aiCoach.provider;
   const presets = aiProvider === 'off' ? [] : AI_MODEL_PRESETS[aiProvider];
+  const liveModels = (aiProvider === 'off' ? [] : (liveModelsByProvider[aiProvider] ?? [])).filter(
+    (id) => !presets.some((p) => p.id === id)
+  );
   const activePreset = findModelPreset(aiProvider, draft.aiCoach.model);
+  const matchesKnownModel = Boolean(activePreset) || liveModels.includes(draft.aiCoach.model.trim());
   const selectValue =
-    aiProvider === 'off' ? '' : customAiModelMode || !activePreset ? '__custom__' : activePreset.id;
+    aiProvider === 'off'
+      ? ''
+      : customAiModelMode || !matchesKnownModel
+        ? '__custom__'
+        : draft.aiCoach.model.trim();
 
   function patchAi(patch: Partial<UserSettings['aiCoach']>) {
     setDraft((prev) => ({ ...prev, aiCoach: { ...prev.aiCoach, ...patch } }));
@@ -87,7 +98,9 @@ export function AiCoachSettingsSection({
       ? (draft.aiCoach.hasGeminiKey ?? draft.aiCoach.hasApiKey)
       : aiProvider === 'openai'
         ? (draft.aiCoach.hasOpenaiKey ?? draft.aiCoach.hasApiKey)
-        : draft.aiCoach.hasApiKey;
+        : aiProvider === 'anthropic'
+          ? (draft.aiCoach.hasAnthropicKey ?? draft.aiCoach.hasApiKey)
+          : draft.aiCoach.hasApiKey;
 
   async function handleSaveAiKey() {
     notify.clear();
@@ -102,6 +115,7 @@ export function AiCoachSettingsSection({
           hasApiKey: true,
           ...(aiProvider === 'gemini' ? { hasGeminiKey: true } : {}),
           ...(aiProvider === 'openai' ? { hasOpenaiKey: true } : {}),
+          ...(aiProvider === 'anthropic' ? { hasAnthropicKey: true } : {}),
         };
         const persisted: UserSettings = {
           ...settings,
@@ -118,6 +132,28 @@ export function AiCoachSettingsSection({
       }
     } catch (err) {
       notify.error(err instanceof Error ? err.message : 'Failed to store AI API key.');
+    }
+  }
+
+  async function handleRefreshLiveModels() {
+    if (aiProvider === 'off') return;
+    notify.clear();
+    setDiagnosis(null);
+    setLoadingLiveModels(true);
+    try {
+      const models = await listAiModels(aiProvider, draft.aiCoach.endpoint);
+      setLiveModelsByProvider((prev) => ({ ...prev, [aiProvider]: models }));
+      notify.status(
+        models.length > 0
+          ? `Loaded ${models.length} live ${AI_PROVIDER_LABELS[aiProvider]} models.`
+          : `Connected, but ${AI_PROVIDER_LABELS[aiProvider]} returned no matching models.`
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not fetch live model catalog.';
+      notify.error(message);
+      setDiagnosis(diagnoseAiError(message));
+    } finally {
+      setLoadingLiveModels(false);
     }
   }
 
@@ -187,6 +223,9 @@ export function AiCoachSettingsSection({
             <option value="openai" className="bg-zinc-900">
               OpenAI (BYOK)
             </option>
+            <option value="anthropic" className="bg-zinc-900">
+              Anthropic Claude (BYOK)
+            </option>
             <option value="ollama" className="bg-zinc-900">
               Local Ollama (127.0.0.1)
             </option>
@@ -196,7 +235,7 @@ export function AiCoachSettingsSection({
         <SettingsRow
           label="AI Model Preset"
           htmlFor={presetId}
-          description="Curated presets are tuned for short, grounded debriefs."
+          description="Curated presets or live models from your connected provider."
         >
           {aiProvider === 'off' ? (
             <input
@@ -207,30 +246,51 @@ export function AiCoachSettingsSection({
               className={cx(SETTINGS_FIELD_CLASS, 'sm:w-72')}
             />
           ) : (
-            <select
-              id={presetId}
-              value={selectValue}
-              onChange={(e) => {
-                const val = e.target.value;
-                setDiagnosis(null);
-                if (val === '__custom__') {
-                  setCustomAiModelMode(true);
-                } else {
-                  setCustomAiModelMode(false);
-                  patchAi({ model: val });
-                }
-              }}
-              className={cx(SETTINGS_FIELD_CLASS, 'sm:w-72')}
-            >
-              {presets.map((preset) => (
-                <option key={preset.id} value={preset.id} className="bg-zinc-900">
-                  {preset.label}
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                id={presetId}
+                value={selectValue}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDiagnosis(null);
+                  if (val === '__custom__') {
+                    setCustomAiModelMode(true);
+                  } else {
+                    setCustomAiModelMode(false);
+                    patchAi({ model: val });
+                  }
+                }}
+                className={cx(SETTINGS_FIELD_CLASS, 'sm:w-72')}
+              >
+                {presets.map((preset) => (
+                  <option key={preset.id} value={preset.id} className="bg-zinc-900">
+                    {preset.label}
+                  </option>
+                ))}
+                {liveModels.length > 0 && (
+                  <optgroup label="Live Provider Models" className="bg-zinc-900">
+                    {liveModels.map((modelId) => (
+                      <option key={modelId} value={modelId} className="bg-zinc-900">
+                        {modelId}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <option value="__custom__" className="bg-zinc-900">
+                  Custom model ID...
                 </option>
-              ))}
-              <option value="__custom__" className="bg-zinc-900">
-                Custom model ID...
-              </option>
-            </select>
+              </select>
+              <M3Button
+                variant="outlined"
+                size="sm"
+                className="!h-10"
+                disabled={loadingLiveModels}
+                icon={<RefreshCw aria-hidden className={cx('h-3.5 w-3.5', loadingLiveModels && 'animate-spin')} />}
+                onClick={() => void handleRefreshLiveModels()}
+              >
+                {loadingLiveModels ? 'Refreshing...' : 'Refresh live models'}
+              </M3Button>
+            </div>
           )}
         </SettingsRow>
 
@@ -299,7 +359,7 @@ export function AiCoachSettingsSection({
                 type="password"
                 value={aiKeyInput}
                 onChange={(e) => setAiKeyInput(e.target.value)}
-                placeholder="Paste Gemini / OpenAI key"
+                placeholder="Paste Gemini / OpenAI / Anthropic key"
                 autoComplete="off"
                 className={cx(SETTINGS_FIELD_CLASS, 'flex-1 basis-64 font-mono text-[12px]')}
               />
@@ -352,7 +412,7 @@ export function AiCoachSettingsSection({
         </div>
         <SettingsRow
           label="Accept External AI Data Disclosure"
-          description="Required before sending anonymized match telemetry to cloud providers (Gemini or OpenAI)."
+          description="Required before sending anonymized match telemetry to cloud providers (Gemini, OpenAI, or Anthropic)."
         >
           <SettingsSwitch
             ariaLabel="Accept External AI Data Disclosure"

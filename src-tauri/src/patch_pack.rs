@@ -84,6 +84,8 @@ pub struct KnowledgePackPayload {
     pub champion_overrides: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -370,6 +372,27 @@ fn ensure_not_older(candidate_issued_at: &str, baseline_issued_at: &str) -> AppR
         return Err(AppError::SecurityPolicy(format!(
             "Rejected patch pack rollback ({} is older than active {})",
             candidate_issued_at, baseline_issued_at
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_strictly_newer_or_higher_seq(
+    candidate_issued_at: &str,
+    candidate_seq: u64,
+    baseline_issued_at: &str,
+    baseline_seq: u64,
+) -> AppResult<()> {
+    ensure_not_older(candidate_issued_at, baseline_issued_at)?;
+    let new_dt = DateTime::parse_from_rfc3339(candidate_issued_at.trim()).map_err(|_| {
+        AppError::SecurityPolicy("Candidate patch pack issuedAt is not valid RFC3339".to_string())
+    })?;
+    let cur_dt = DateTime::parse_from_rfc3339(baseline_issued_at.trim()).map_err(|_| {
+        AppError::SecurityPolicy("Active patch pack issuedAt is not valid RFC3339".to_string())
+    })?;
+    if new_dt == cur_dt && candidate_seq <= baseline_seq {
+        return Err(AppError::SecurityPolicy(format!(
+            "Rejected patch pack replay/rollback (issuedAt {candidate_issued_at} seq {candidate_seq} must strictly advance active {baseline_issued_at} seq {baseline_seq})"
         )));
     }
     Ok(())
@@ -671,9 +694,11 @@ pub fn install_signed_patch_pack_with_keys_and_hwm(
         }
     }
     let baseline = load_active_patch_pack_with_keys_and_hwm(pack_dir, trusted_keys, hwm_issued_at)?;
-    ensure_not_older(&env.issued_at, &baseline.issued_at)?;
+    let cand_seq = payload.sequence.unwrap_or(0);
+    let base_seq = baseline.payload.sequence.unwrap_or(0);
+    ensure_strictly_newer_or_higher_seq(&env.issued_at, cand_seq, &baseline.issued_at, base_seq)?;
     if let Some(hwm) = hwm_issued_at {
-        ensure_not_older(&env.issued_at, hwm)?;
+        ensure_strictly_newer_or_higher_seq(&env.issued_at, cand_seq, hwm, base_seq)?;
     }
 
     fs::create_dir_all(pack_dir).map_err(|e| AppError::PatchPack(e.to_string()))?;
@@ -1010,6 +1035,13 @@ mod tests {
         // 3. Anti-rollback rejects older validly-signed pack (issuedAt < active)
         let older_signed = sign_test_envelope(&signing_key, "16.20.1", "2026-11-01T00:00:00Z", 300);
         assert!(install_signed_patch_pack_with_key(&temp_root, &older_signed, &pub_bytes).is_err());
+
+        // 3b. Anti-rollback rejects equal-timestamp pack without strictly higher sequence
+        let same_ts_replay =
+            sign_test_envelope(&signing_key, "16.24.1", "2026-12-01T00:00:00Z", 315);
+        assert!(
+            install_signed_patch_pack_with_key(&temp_root, &same_ts_replay, &pub_bytes).is_err()
+        );
 
         // 4. Attempting to install forged pack fails without clobbering disk
         let tampered_install = signed_hot.replace("330", "335");

@@ -58,6 +58,7 @@ export function signPackPayload({ kind, patch, issuedAt, payload, privateKey }) 
 }
 
 const DEFAULT_KNOWLEDGE_PAYLOAD = {
+  sequence: 2,
   objectiveTimings: {
     scuttleInitialSec: 175,
     dragonFirstSpawnSec: 300,
@@ -115,10 +116,18 @@ function main() {
   const pemFromEnv = process.env.BETTERJUNGLER_PACK_SIGNING_KEY?.trim();
   const keyFileArg = process.argv.find((a) => a.startsWith('--key-file='))?.slice('--key-file='.length);
   const outKeyFileArg = process.argv.find((a) => a.startsWith('--write-key-outside-repo='))?.slice('--write-key-outside-repo='.length);
+  const issuedAtArg = process.argv.find((a) => a.startsWith('--issued-at='))?.slice('--issued-at='.length);
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 
   if (args.has('--write') && !pemFromEnv && !keyFileArg && !args.has('--rotate-pinned-key')) {
     console.error(
       'Refusing --write without BETTERJUNGLER_PACK_SIGNING_KEY or --key-file=<path> (or explicit --rotate-pinned-key) to avoid silently breaking the pinned key in src-tauri/src/patch_pack.rs.'
+    );
+    process.exit(1);
+  }
+  if (args.has('--rotate-pinned-key') && args.has('--write') && !outKeyFileArg && !keyFileArg && !pemFromEnv) {
+    console.error(
+      'Refusing --rotate-pinned-key --write without --write-key-outside-repo=<path> so the signing private key is never discarded.'
     );
     process.exit(1);
   }
@@ -137,7 +146,6 @@ function main() {
     publicKey = pair.publicKey;
     if (outKeyFileArg) {
       const resolvedOut = path.resolve(outKeyFileArg);
-      const repoRoot = path.resolve(process.cwd());
       if (resolvedOut.toLowerCase().startsWith(repoRoot.toLowerCase() + path.sep)) {
         console.error('Refusing to write private signing key inside the repository.');
         process.exit(1);
@@ -158,7 +166,7 @@ function main() {
   }
 
   const patch = '16.23.1';
-  const issuedAt = '2026-11-27T20:30:00Z';
+  const issuedAt = issuedAtArg?.trim() || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   const publicKeyB64 = extractRawEd25519PublicKeyB64(publicKey);
 
   const knowledgeEnv = signPackPayload({
@@ -172,12 +180,12 @@ function main() {
     kind: 'meta',
     patch,
     issuedAt,
-    payload: DEFAULT_META_PAYLOAD,
+    payload: { ...DEFAULT_META_PAYLOAD, updatedAt: issuedAt },
     privateKey,
   });
 
   if (args.has('--write')) {
-    const outDir = path.resolve(process.cwd(), 'knowledge');
+    const outDir = path.join(repoRoot, 'knowledge');
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(
       path.join(outDir, `${patch}.json`),
@@ -189,7 +197,19 @@ function main() {
       `${JSON.stringify(metaEnv, null, 2)}\n`,
       'utf8'
     );
-    console.log(`Signed knowledge/${patch}.json and knowledge/meta-${patch}.json`);
+    const latestManifest = {
+      schemaVersion: 1,
+      latestPatch: patch,
+      issuedAt,
+      minAppVersion: '2.2.0',
+      packUrl: `https://raw.githubusercontent.com/malikjannico/betterjungler/main/knowledge/${patch}.json`,
+    };
+    fs.writeFileSync(
+      path.join(outDir, 'latest.json'),
+      `${JSON.stringify(latestManifest, null, 2)}\n`,
+      'utf8'
+    );
+    console.log(`Signed knowledge/${patch}.json, knowledge/meta-${patch}.json, and knowledge/latest.json`);
   }
 
   console.log(`BETTERJUNGLER_PACK_PUBLIC_KEY_B64=${publicKeyB64}`);

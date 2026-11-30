@@ -67,11 +67,16 @@ export function countDueLessonCards(
 export function computeFocusGoalScaffoldState(
   checkins: ReadonlyArray<FocusCheckinRecord>,
   focusGoalTitle: string | null,
-  fadeStreak = 3
+  fadeStreak = 3,
+  focusKey?: string,
+  role?: string
 ): { hitStreak: number; faded: boolean } {
   if (!focusGoalTitle?.trim()) return { hitStreak: 0, faded: false };
+  const scoped = checkins.filter(
+    (c) => (!role || c.role === role) && (!focusKey || c.focusKey === focusKey)
+  );
   let hitStreak = 0;
-  for (const item of checkins) {
+  for (const item of scoped) {
     if (item.followed) {
       hitStreak += 1;
     } else {
@@ -154,9 +159,39 @@ export function detectBaselineDrift(
 }
 
 export function suggestIfThenPlanFromMistake(
-  mistakeId?: MistakeDetectorId,
+  mistakeId?: MistakeDetectorId | string,
   role: CoachedRole = 'jungle'
 ): { triggerText: string; actionText: string } {
+  if (mistakeId === 'adc_cs_deficit_10') {
+    return {
+      triggerText: 'Early cannon wave arrives before first reset',
+      actionText: 'Prioritize secure last-hits and thin wave before trading with support',
+    };
+  }
+  if (mistakeId === 'adc_lane_death_pre_14') {
+    return {
+      triggerText: 'Enemy jungler unseen for 30s with wave past river',
+      actionText: 'Step behind caster minions, drop Stealth Ward in river, and concede push briefly',
+    };
+  }
+  if (mistakeId === 'adc_low_damage_share') {
+    return {
+      triggerText: 'Teamfight starts with dive threats holding gap-closers',
+      actionText: 'Hit the closest safe frontline target continuously instead of overextending',
+    };
+  }
+  if (mistakeId === 'adc_pre_obj_death') {
+    return {
+      triggerText: 'Dragon or Baron spawns in 60 seconds',
+      actionText: 'Push mid/bot wave first, recall for items, and walk with your Support — never face-check',
+    };
+  }
+  if (mistakeId === 'adc_isolated_death') {
+    return {
+      triggerText: 'Farming a side wave past river after 14:00 without vision',
+      actionText: 'Stop pushing at river line unless 2+ enemy threats show on the opposite half',
+    };
+  }
   if (mistakeId === 'pre_obj_death') {
     return {
       triggerText: 'Dragon or Baron is 45s from spawning',
@@ -200,6 +235,26 @@ export function formatActiveIfThenCue(
   return `IF ${active.triggerText} -> THEN ${active.actionText}`;
 }
 
+function deterministicShuffle3(
+  options: [string, string, string],
+  correctIdx: number,
+  seedText: string
+): { options: [string, string, string]; correctIndex: number } {
+  let hash = 2166136261;
+  for (let i = 0; i < seedText.length; i += 1) {
+    hash ^= seedText.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const shift = (hash >>> 0) % 3;
+  const out: [string, string, string] = [
+    options[(0 + shift) % 3]!,
+    options[(1 + shift) % 3]!,
+    options[(2 + shift) % 3]!,
+  ];
+  const nextCorrect = (correctIdx - shift + 3) % 3;
+  return { options: out, correctIndex: nextCorrect };
+}
+
 export function generateDecisionPuzzles(
   match: MatchV5Detail,
   role: CoachedRole = 'jungle'
@@ -220,18 +275,27 @@ export function generateDecisionPuzzles(
 
   if (preObjDeath) {
     const ts = Math.round(preObjDeath.timestampSec);
+    const shuffled = deterministicShuffle3(
+      [
+        'Ping warning, establish shallow river vision behind allies, and trade cross-map farm if prio is lost',
+        'Face-check fog solo to test whether enemies started the camp',
+        'Spend extra seconds chasing a low-value wave while missing river control',
+      ],
+      0,
+      `${match.matchId}:death-${ts}`
+    );
+    const presenceNote =
+      role === 'bottom'
+        ? 'preserves late-game DPS presence and tower defense'
+        : 'preserves Smite presence and objective control';
     puzzles.push({
       momentKey: `${match.matchId}:death-${ts}`,
       timestampSec: ts,
       title: `Pre-Fight Decision @ ${formatClock(ts)}`,
       scenario: `In this match as ${formatChampionName(match.championName, match.championId)}, you were caught at ${formatClock(ts)} right around objective setup tempo.`,
-      options: [
-        'Ping warning, establish shallow river vision behind allies, and trade cross-map farm if prio is lost',
-        'Face-check fog solo to test whether enemies started the camp',
-        'Spend extra seconds chasing a low-value wave while missing river control',
-      ],
-      correctIndex: 0,
-      explanation: `Staying alive through ${formatClock(ts)} preserves Smite/DPS presence. Trading cross-map or resetting 45s prior avoids feeding shutdown tempo before objective windows.`,
+      options: shuffled.options,
+      correctIndex: shuffled.correctIndex,
+      explanation: `Staying alive through ${formatClock(ts)} ${presenceNote}. Trading cross-map or resetting 45s prior avoids feeding shutdown tempo before objective windows.`,
       lessonTitle: `Objective Tempo Check @ ${formatClock(ts)}`,
       ifThenTrigger: 'Objective timer < 50s without river vision',
       ifThenAction: 'Reset early for control ward and sweep behind frontline allies',
@@ -248,21 +312,27 @@ export function generateDecisionPuzzles(
         : frame14.enemyJunglerGold;
     const goldDiff = frame14.totalGold - oppGold;
     const ts = frame14.minute * 60;
+    const rawOptions: [string, string, string] = [
+      goldDiff >= 0
+        ? 'Convert gold lead by pushing prio lanes before objective spawn and grouping on strongest side'
+        : 'Stay isolated farming side camps while enemy groups on neutral objective',
+      goldDiff >= 0
+        ? 'Force overextended tower dives without tracking enemy flashes or respawn timers'
+        : 'Collect guaranteed waves/camps on the opposite side and protect shutdown gold until item spike',
+      'Delay recall indefinitely with 1500g+ unspent in inventory',
+    ];
+    const shuffled2 = deterministicShuffle3(
+      rawOptions,
+      goldDiff >= 0 ? 0 : 1,
+      `${match.matchId}:tempo-${frame14.minute}m`
+    );
     puzzles.push({
       momentKey: `${match.matchId}:tempo-${frame14.minute}m`,
       timestampSec: ts,
       title: `Mid-Game Transition @ ${frame14.minute}:00`,
       scenario: `At ${frame14.minute}:00 (${frame14.cs} CS, gold diff ${goldDiff >= 0 ? '+' : ''}${goldDiff}g), turret plates are falling and neutral objectives scale up.`,
-      options: [
-        goldDiff >= 0
-          ? 'Convert gold lead by pushing prio lanes before objective spawn and grouping on strongest side'
-          : 'Stay isolated farming side camps while enemy groups on neutral objective',
-        goldDiff >= 0
-          ? 'Force overextended tower dives without tracking enemy flashes or respawn timers'
-          : 'Collect guaranteed waves/camps on the opposite side and protect shutdown gold until item spike',
-        'Delay recall indefinitely with 1500g+ unspent in inventory',
-      ],
-      correctIndex: goldDiff >= 0 ? 0 : 1,
+      options: shuffled2.options,
+      correctIndex: shuffled2.correctIndex,
       explanation:
         goldDiff >= 0
           ? `With a +${goldDiff}g lead at ${frame14.minute}:00, syncing resets before neutral spawns forces asymmetric fights.`
@@ -279,12 +349,29 @@ export function generateDecisionPuzzles(
   return puzzles;
 }
 
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
 export function buildWeeklyReviewDigest(
   matches: ReadonlyArray<MatchV5Detail>,
   learning: PersonalLearningSnapshot | null,
-  puzzles: ReadonlyArray<PuzzleAttemptRecord>
+  puzzles: ReadonlyArray<PuzzleAttemptRecord>,
+  opts?: { role?: CoachedRole; nowMs?: number }
 ): WeeklyReviewDigest {
-  const recent = matches.slice(0, 20);
+  const anchorMs = opts?.nowMs ?? Date.now();
+  const cutoffMs = anchorMs - SEVEN_DAYS_MS;
+  const recent = matches
+    .filter((m) => {
+      if (m.durationSeconds < 300) return false;
+      if (opts?.role) {
+        const normRole = (m.role ?? 'JUNGLE').toUpperCase();
+        if (opts.role === 'bottom' && normRole !== 'BOTTOM') return false;
+        if (opts.role === 'jungle' && normRole !== 'JUNGLE') return false;
+      }
+      const playedMs = Date.parse(m.playedAt);
+      if (Number.isFinite(playedMs) && playedMs < cutoffMs) return false;
+      return true;
+    })
+    .slice(0, 20);
   const totalGames = recent.length;
   const wins = recent.filter((m) => m.win).length;
   const winRatePct = totalGames > 0 ? Math.round((wins / totalGames) * 100) : 0;
@@ -318,7 +405,9 @@ export function buildWeeklyReviewDigest(
         : '45-Second Objective Reset & Vision Timing Drill',
     practiceDrillSummary:
       topSig?.drill ??
-      'Open Practice Tool and rehearse two consecutive 3:30 clears keeping camera checks between camps.',
+      (opts?.role === 'bottom'
+        ? 'Open Practice Tool and run a 10-minute last-hit + wave crash drill hitting 75+ CS.'
+        : 'Open Practice Tool and rehearse two consecutive 2:55–3:05 clears keeping camera checks between camps.'),
   };
 }
 
@@ -343,12 +432,24 @@ export function exportAnonymizedCoachPacket(params: {
 
   const frame10 = match.frames.find((f) => f.minute >= 10);
   const frame15 = match.frames.find((f) => f.minute >= 15);
-  const g10 = frame10 ? frame10.totalGold - frame10.enemyJunglerGold : null;
-  const g15 = frame15 ? frame15.totalGold - frame15.enemyJunglerGold : null;
+  const g10 = frame10
+    ? role === 'bottom' && typeof frame10.laneOpponentGold === 'number' && frame10.laneOpponentGold > 0
+      ? frame10.totalGold - frame10.laneOpponentGold
+      : role === 'jungle'
+        ? frame10.totalGold - frame10.enemyJunglerGold
+        : null
+    : null;
+  const g15 = frame15
+    ? role === 'bottom' && typeof frame15.laneOpponentGold === 'number' && frame15.laneOpponentGold > 0
+      ? frame15.totalGold - frame15.laneOpponentGold
+      : role === 'jungle'
+        ? frame15.totalGold - frame15.enemyJunglerGold
+        : null
+    : null;
 
   const lines = [
     `# Anonymized BetterJungler Review Packet`,
-    `- **Match ID:** \`${match.matchId}\` (Patch ${match.patch})`,
+    `- **Match Ref:** Redacted (Patch ${match.patch})`,
     `- **Role:** ${role.toUpperCase()} | **Result:** ${match.win ? 'Victory' : 'Defeat'} (${formatClock(match.durationSeconds)})`,
     `- **Champion:** ${champ} vs ${opponent} | **Side:** ${match.mapSide}`,
     `- **Core Stats:** ${match.kills}/${match.deaths}/${match.assists} KDA | ${match.cs} CS (${csPerMin}/min) | Vision ${match.visionScore} (${match.controlWardsBought} Control Wards)`,

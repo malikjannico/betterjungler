@@ -10,7 +10,6 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import pkg from '../package.json';
 import { BrandMark } from './components/BrandMark';
 import { CommandPalette, type CommandPaletteItem } from './components/CommandPalette';
 import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
@@ -39,7 +38,6 @@ const WinConditionView = lazy(() =>
 import { computeAdcPersonalLearningSnapshot } from './domain/adc/adcDetectors';
 import { isAdcMatch } from './domain/adc/adcKpis';
 import { computePersonalChampStats } from './domain/champSelectEngine';
-import { parseChangelog } from './domain/changelogParser';
 import { setSingleFocusGoal } from './domain/climbLadderEngine';
 import { applyAppearancePreferencesToDocument } from './domain/hudModel';
 import { isSamePatchMajorMinor, setActiveKnowledgePackPayload } from './domain/patchKnowledgeEngine';
@@ -48,6 +46,8 @@ import { formatCoachedRoleLabel } from './domain/roles/types';
 import type { CoachedRole } from './domain/roles/types';
 import { deriveSessionContext } from './domain/sessionContext';
 import { useInterpolatedGameTime } from './hooks/useInterpolatedGameTime';
+import { useRuntimeState } from './hooks/useRuntimeState';
+import { useUpdater } from './hooks/useUpdater';
 import {
   fetchLatestPatchVersion,
   getChampionIconUrl,
@@ -56,18 +56,13 @@ import {
 } from './services/ddragonService';
 import {
   checkAndUpdatePatchPack,
-  checkForAppUpdate,
   checkRiotApiKeyHealth,
   deleteClimbGoal,
   fetchSummonerProfile,
-  getAppMeta,
-  getAppState,
   getCachedMatches,
   getCachedMetaSnapshot,
-  getActivePatchPack,
   getLcuProfile,
   getPersonalLearningSnapshot,
-  installAppUpdate,
   installSignedPatchPack,
   isTauriEnvironment,
   loadClimbGoals,
@@ -79,11 +74,7 @@ import {
   saveSettings,
   setFocusGoal,
   setOverlayMode,
-  stageAppUpdate,
-  subscribeGameState,
   subscribeHudBookmarkSaved,
-  subscribeHudPreferences,
-  subscribePatchPackUpdated,
   syncDdragonPatch,
   syncRecentMatches,
   upsertClimbGoal,
@@ -92,18 +83,15 @@ import type {
   ActivePatchPackStatus,
   ActiveTab,
   ApiKeyHealthStatus,
-  AppMetaInfo,
   ClimbGoal,
   HighEloMetaSnapshot,
   LiveBookmarkEvent,
   LpHistoryPoint,
   OverlayMode,
   SqlPersonalLearningSummary,
-  UpdateCheckResult,
   UserSettings,
 } from './types/coaching';
 import type {
-  AppRuntimeState,
   GamePhase,
   MatchV5Detail,
   SummonerProfileSummary,
@@ -202,7 +190,6 @@ function tabMatchesLivePhase(tab: ActiveTab, phase: GamePhase): boolean {
 
 export function App() {
   const isTauri = isTauriEnvironment();
-  const [liveState, setLiveState] = useState<AppRuntimeState | null>(null);
   const [overlayMode, setMode] = useState<OverlayMode>('expanded');
   const [activeTab, setActiveTab] = useState<ActiveTab>('climb_goals');
   const [patchVersion, setPatchVersion] = useState<string>('16.23.1');
@@ -260,26 +247,6 @@ export function App() {
     token: number;
   }>({ section: 'account', token: 0 });
   const [apiKeyHealth, setApiKeyHealth] = useState<ApiKeyHealthStatus | null>(null);
-  const [appMeta, setAppMeta] = useState<AppMetaInfo>({
-    version: pkg.version,
-    commitSha: 'local',
-    logDir: '',
-  });
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [installingUpdate, setInstallingUpdate] = useState(false);
-  const [stagingUpdate, setStagingUpdate] = useState(false);
-  const [stagedUpdateVersion, setStagedUpdateVersion] = useState<string | null>(null);
-  const [updateError, setUpdateError] = useState<string | null>(null);
-  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem('betterjungler_dismissed_update');
-    } catch {
-      return null;
-    }
-  });
-  const [whatsNewVersion, setWhatsNewVersion] = useState<string | null>(null);
-  const [whatsNewChangelog, setWhatsNewChangelog] = useState<string | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [bookmarkToast, setBookmarkToast] = useState<LiveBookmarkEvent | null>(null);
@@ -381,25 +348,12 @@ export function App() {
       if (unlisten) unlisten();
     };
   }, [isTauri]);
-  useEffect(() => {
-    if (!whatsNewVersion || whatsNewChangelog !== null) return;
-    let active = true;
-    void import('../CHANGELOG.md?raw').then((mod) => {
-      if (active) setWhatsNewChangelog(mod.default);
-    });
-    return () => {
-      active = false;
-    };
-  }, [whatsNewVersion, whatsNewChangelog]);
   const [hasTestedHud, setHasTestedHud] = useState(false);
   const [lastAutoSyncedMatchId, setLastAutoSyncedMatchId] = useState<string | null>(null);
   const [autoSyncNotice, setAutoSyncNotice] = useState<string | null>(null);
   const [autoPostGameToken, setAutoPostGameToken] = useState(0);
 
-  const lastPhaseRef = useRef<GamePhase | null>(null);
   const lastAccountPuuidRef = useRef<string | null>(null);
-  const hadActiveMatchRef = useRef(false);
-  const inEndOfGameCycleRef = useRef(false);
   const endOfGameAtMsRef = useRef<number>(0);
   /** `true` while ADC is the active role or ADC games are synced (gates BOTTOM SQL loads). */
   const shouldLoadAdcLearningRef = useRef(false);
@@ -411,6 +365,55 @@ export function App() {
       isMountedRef.current = false;
     };
   }, []);
+
+  const { liveState } = useRuntimeState({
+    isTauri,
+    onSummonerProfile: (profile) => setSummonerProfile(profile),
+    onEndOfGame: (endedAtMs) => {
+      endOfGameAtMsRef.current = endedAtMs;
+      setAutoPostGameToken((t) => t + 1);
+      if (autoSwitchTabsRef.current) {
+        if (activeTabRef.current === 'settings') {
+          setDeferredPhaseNotice({ tab: 'post_game', label: 'Post-Game Review' });
+        } else {
+          setActiveTab('post_game');
+        }
+      }
+    },
+    onPhaseChange: (phase) => {
+      const target = phaseTargetTab(phase);
+      if (autoSwitchTabsRef.current && target) {
+        if (activeTabRef.current === 'settings') {
+          setDeferredPhaseNotice(target);
+        } else {
+          setActiveTab(target.tab);
+        }
+      }
+    },
+    onOverlayMode: (mode) => {
+      setMode(mode);
+      if (mode === 'compact') {
+        setHasTestedHud(true);
+      }
+    },
+    onHudPreferences: (prefs) => {
+      setSettings((prev) => ({
+        ...prev,
+        hudCorner: prefs.hudCorner,
+        overlayHotkey: prefs.overlayHotkey,
+        bookmarkHotkey: prefs.bookmarkHotkey ?? prev.bookmarkHotkey,
+        hudOpacity: prefs.hudOpacity,
+        hudScale: prefs.hudScale,
+        hudMonitor: prefs.hudMonitor,
+        minimapSide: prefs.minimapSide,
+        hudX: prefs.hudX === undefined ? prev.hudX : prefs.hudX,
+        hudY: prefs.hudY === undefined ? prev.hudY : prefs.hudY,
+        hudLocked: typeof prefs.hudLocked === 'boolean' ? prefs.hudLocked : prev.hudLocked,
+        hudWidgets: prefs.hudWidgets ?? prev.hudWidgets,
+      }));
+    },
+    onPatchPackStatus: (pack) => setPatchPackStatus(pack),
+  });
 
   useEffect(() => {
     let active = true;
@@ -425,29 +428,6 @@ export function App() {
           .catch(() => {});
       }
     });
-    void getAppMeta()
-      .then((meta) => {
-        if (!active) return;
-        setAppMeta(meta);
-        try {
-          const lastSeenKey = 'betterjungler_last_seen_version';
-          const lastSeen = localStorage.getItem(lastSeenKey);
-          if (lastSeen && lastSeen !== meta.version) {
-            setWhatsNewVersion(meta.version);
-          } else if (!lastSeen) {
-            localStorage.setItem(lastSeenKey, meta.version);
-          }
-        } catch {
-          // Ignore storage errors in restricted environments
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          setUpdateError(
-            err instanceof Error ? err.message : 'Unable to load app metadata.'
-          );
-        }
-      });
     const resolvePatch = isTauri
       ? syncDdragonPatch().catch(() => fetchLatestPatchVersion())
       : fetchLatestPatchVersion();
@@ -467,14 +447,6 @@ export function App() {
       .finally(() => {
         if (active) setPatchResolved(true);
       });
-    void getAppState().then((state) => {
-      if (!active || !state) return;
-      lastPhaseRef.current = state.phase;
-      setLiveState(state);
-      if (state.summonerProfile) {
-        setSummonerProfile(state.summonerProfile);
-      }
-    });
     void loadClimbGoals().then((g) => {
       if (active) setClimbGoals(g);
     });
@@ -488,94 +460,12 @@ export function App() {
         }
       })
       .catch(() => {});
-    void getActivePatchPack()
-      .then((pack) => {
-        if (active && pack) {
-          setPatchPackStatus(pack);
-        }
-      })
-      .catch(() => {});
-    const unsubPackPromise = subscribePatchPackUpdated((pack) => {
-      if (active) {
-        setPatchPackStatus(pack);
-      }
-    });
     void loadLpHistory().then((hist) => {
       if (active && hist.length > 0) setLpHistory(hist);
     });
 
-    const unsubPromise = subscribeGameState(
-      (state) => {
-        setLiveState(state);
-        if (state.summonerProfile) {
-          setSummonerProfile(state.summonerProfile);
-        }
-        if (state.phase === 'loading' || state.phase === 'in_game') {
-          hadActiveMatchRef.current = true;
-          inEndOfGameCycleRef.current = false;
-        } else if (state.phase === 'idle' && state.gameflowPhase !== 'EndOfGame') {
-          hadActiveMatchRef.current = false;
-          inEndOfGameCycleRef.current = false;
-        }
-        const isEndState =
-          state.phase === 'post_game' ||
-          (hadActiveMatchRef.current && state.gameflowPhase === 'EndOfGame');
-        if (isEndState && !inEndOfGameCycleRef.current) {
-          inEndOfGameCycleRef.current = true;
-          hadActiveMatchRef.current = false;
-          endOfGameAtMsRef.current = Date.now();
-          setAutoPostGameToken((t) => t + 1);
-          if (autoSwitchTabsRef.current) {
-            if (activeTabRef.current === 'settings') {
-              setDeferredPhaseNotice({ tab: 'post_game', label: 'Post-Game Review' });
-            } else {
-              setActiveTab('post_game');
-            }
-          }
-        }
-        if (state.phase !== lastPhaseRef.current) {
-          lastPhaseRef.current = state.phase;
-          const target = phaseTargetTab(state.phase);
-          if (autoSwitchTabsRef.current && target) {
-            if (activeTabRef.current === 'settings') {
-              setDeferredPhaseNotice(target);
-            } else {
-              setActiveTab(target.tab);
-            }
-          }
-        }
-      },
-      (mode) => {
-        setMode(mode);
-        if (mode === 'compact') {
-          setHasTestedHud(true);
-        }
-      }
-    );
-
-    const unsubHudPrefsPromise = subscribeHudPreferences((prefs) => {
-      if (!active) return;
-      setSettings((prev) => ({
-        ...prev,
-        hudCorner: prefs.hudCorner,
-        overlayHotkey: prefs.overlayHotkey,
-        bookmarkHotkey: prefs.bookmarkHotkey ?? prev.bookmarkHotkey,
-        hudOpacity: prefs.hudOpacity,
-        hudScale: prefs.hudScale,
-        hudMonitor: prefs.hudMonitor,
-        minimapSide: prefs.minimapSide,
-        hudX: prefs.hudX === undefined ? prev.hudX : prefs.hudX,
-        hudY: prefs.hudY === undefined ? prev.hudY : prefs.hudY,
-        hudLocked: typeof prefs.hudLocked === 'boolean' ? prefs.hudLocked : prev.hudLocked,
-        hudWidgets: prefs.hudWidgets ?? prev.hudWidgets,
-      }));
-    });
-
     return () => {
       active = false;
-      void unsubPromise.then((fn) => fn());
-      void unsubPackPromise.then((fn) => fn());
-      void unsubHudPrefsPromise.then((fn) => fn());
     };
   }, [isTauri]);
 
@@ -986,86 +876,28 @@ export function App() {
     };
   }, [autoPostGameToken, isTauri]);
 
-  const canInstallUpdateSafely =
-    runtimeState.canInstallUpdate ??
-    (runtimeState.phase !== 'champ_select' &&
-      runtimeState.phase !== 'loading' &&
-      runtimeState.phase !== 'in_game' &&
-      !runtimeState.liveClientConnected &&
-      (runtimeState.gameflowPhase === 'None' ||
-        runtimeState.gameflowPhase === 'Lobby' ||
-        runtimeState.gameflowPhase === 'EndOfGame'));
-
-  const safeUpdateRef = useRef(canInstallUpdateSafely);
-  useEffect(() => {
-    safeUpdateRef.current = canInstallUpdateSafely;
-  }, [canInstallUpdateSafely]);
-
-  async function handleCheckUpdate() {
-    setCheckingUpdate(true);
-    setUpdateError(null);
-    try {
-      const res = await checkForAppUpdate();
-      setUpdateInfo(res);
-    } catch (err) {
-      setUpdateError(err instanceof Error ? err.message : 'Unable to check for updates.');
-    } finally {
-      setCheckingUpdate(false);
-    }
-  }
-
-  async function handleInstallUpdate() {
-    if (!canInstallUpdateSafely) return;
-    setInstallingUpdate(true);
-    setUpdateError(null);
-    try {
-      await installAppUpdate();
-    } catch (err) {
-      setUpdateError(err instanceof Error ? err.message : 'Unable to install update.');
-    } finally {
-      setInstallingUpdate(false);
-    }
-  }
-
-  async function handleStageUpdate() {
-    setStagingUpdate(true);
-    setUpdateError(null);
-    try {
-      const version = await stageAppUpdate();
-      setStagedUpdateVersion(version);
-    } catch (err) {
-      setUpdateError(err instanceof Error ? err.message : 'Unable to stage update.');
-    } finally {
-      setStagingUpdate(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!isTauri) return;
-    const runIdleCheck = () => {
-      if (!safeUpdateRef.current) return;
-      void checkForAppUpdate()
-        .then((res) => {
-          setUpdateInfo(res);
-          if (
-            res.available &&
-            res.latestVersion &&
-            settingsRef.current.updateMode === 'install_on_quit'
-          ) {
-            void stageAppUpdate()
-              .then((ver) => setStagedUpdateVersion(ver))
-              .catch(() => {});
-          }
-        })
-        .catch(() => {});
-    };
-    const bootTimer = window.setTimeout(runIdleCheck, 30_000);
-    const periodicTimer = window.setInterval(runIdleCheck, 6 * 60 * 60 * 1000);
-    return () => {
-      window.clearTimeout(bootTimer);
-      window.clearInterval(periodicTimer);
-    };
-  }, [isTauri]);
+  const {
+    appMeta,
+    updateInfo,
+    checkingUpdate,
+    installingUpdate,
+    stagingUpdate,
+    stagedUpdateVersion,
+    updateError,
+    dismissedUpdateVersion,
+    whatsNewEntry,
+    canInstallUpdateSafely,
+    safeUpdateRef,
+    handleCheckUpdate,
+    handleInstallUpdate,
+    handleStageUpdate,
+    handleDismissWhatsNew,
+    handleDismissUpdatePill,
+  } = useUpdater({
+    isTauri,
+    runtimeState,
+    updateMode: settings.updateMode,
+  });
 
   useEffect(() => {
     if (!isTauri) return;
@@ -1091,7 +923,7 @@ export function App() {
       window.clearInterval(periodicPackTimer);
       window.removeEventListener('focus', syncRemotePack);
     };
-  }, [isTauri]);
+  }, [isTauri, safeUpdateRef]);
 
   async function handleCheckRemotePatchPack() {
     const res = await checkAndUpdatePatchPack();
@@ -1100,31 +932,6 @@ export function App() {
     }
     return res;
   }
-
-  function handleDismissWhatsNew() {
-    if (!whatsNewVersion) return;
-    try {
-      localStorage.setItem('betterjungler_last_seen_version', whatsNewVersion);
-    } catch {
-      // ignore
-    }
-    setWhatsNewVersion(null);
-  }
-
-  function handleDismissUpdatePill(version: string) {
-    setDismissedUpdateVersion(version);
-    try {
-      localStorage.setItem('betterjungler_dismissed_update', version);
-    } catch {
-      // ignore
-    }
-  }
-
-  const whatsNewEntry = useMemo(() => {
-    if (!whatsNewVersion || !whatsNewChangelog) return null;
-    const parsed = parseChangelog(whatsNewChangelog);
-    return parsed.find((entry) => entry.version === whatsNewVersion) ?? null;
-  }, [whatsNewVersion, whatsNewChangelog]);
 
   async function toggleOverlayMode(next: OverlayMode) {
     const prevMode = overlayMode;
@@ -1410,6 +1217,8 @@ export function App() {
           winPlan={liveCoachPayload?.winPlan ?? null}
           adcWinPlan={liveCoachPayload?.adcWinPlan ?? null}
           bookmarkToast={bookmarkToast}
+          precomputedModel={liveCoachPayload?.pipeline?.hudModel ?? null}
+          hudLayoutPreset={settings.hudLayoutPreset ?? 'minimap_cluster'}
           onExpand={() => void toggleOverlayMode('expanded')}
         />
         <button
@@ -1911,6 +1720,16 @@ export function App() {
                     onInstallPatchPack={handleInstallPatchPack}
                     onCheckRemotePatchPack={handleCheckRemotePatchPack}
                     onResetAllLocalData={() => {
+                      try {
+                        for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+                          const k = localStorage.key(i);
+                          if (k && k.startsWith('betterjungler')) {
+                            localStorage.removeItem(k);
+                          }
+                        }
+                      } catch {
+                        // ignore storage errors
+                      }
                       setMatches([]);
                       setClimbGoals([]);
                       setLpHistory([]);

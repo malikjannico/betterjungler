@@ -15,24 +15,16 @@ fn emit_patch_pack_updated(app: &AppHandle, status: &patch_pack::ActivePatchPack
 pub async fn get_active_patch_pack(
     state: State<'_, Arc<SharedState>>,
 ) -> AppResult<patch_pack::ActivePatchPackStatus> {
-    if let Ok(guard) = state.active_pack_cache.read() {
-        if let Some(ref cached) = *guard {
-            return Ok(cached.clone());
-        }
+    if let Some(ref cached) = *state.active_pack_cache.read() {
+        return Ok(cached.clone());
     }
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let hwm =
-            s.db.lock()
-                .ok()
-                .and_then(|conn| storage::load_patch_pack_hwm(&conn).ok().flatten());
+        let conn = s.db.lock();
+        let hwm = storage::load_patch_pack_hwm(&conn)?;
         let status = patch_pack::load_active_patch_pack_with_hwm(&s.pack_dir, hwm.as_deref())?;
-        if let Ok(conn) = s.db.lock() {
-            let _ = storage::save_patch_pack_hwm(&conn, &status.issued_at);
-        }
-        if let Ok(mut guard) = s.active_pack_cache.write() {
-            *guard = Some(status.clone());
-        }
+        storage::save_patch_pack_hwm(&conn, &status.issued_at)?;
+        *s.active_pack_cache.write() = Some(status.clone());
         Ok(status)
     })
     .await
@@ -46,23 +38,16 @@ pub async fn install_signed_patch_pack(
 ) -> AppResult<patch_pack::ActivePatchPackStatus> {
     let shared = state.inner().clone();
     let status = run_blocking(&shared, move |s| {
-        let hwm =
-            s.db.lock()
-                .ok()
-                .and_then(|conn| storage::load_patch_pack_hwm(&conn).ok().flatten());
+        // Hold a single DB lock across HWM read -> verify/install -> HWM save to prevent TOCTOU races.
+        let conn = s.db.lock();
+        let hwm = storage::load_patch_pack_hwm(&conn)?;
         let installed = patch_pack::install_signed_patch_pack_with_hwm(
             &s.pack_dir,
             &envelope_json,
             hwm.as_deref(),
         )?;
-        if let Ok(conn) = s.db.lock() {
-            storage::save_patch_pack_hwm(&conn, &installed.issued_at)?;
-        } else {
-            return Err(AppError::Storage("DB lock unavailable".to_string()));
-        }
-        if let Ok(mut guard) = s.active_pack_cache.write() {
-            *guard = Some(installed.clone());
-        }
+        storage::save_patch_pack_hwm(&conn, &installed.issued_at)?;
+        *s.active_pack_cache.write() = Some(installed.clone());
         Ok(installed)
     })
     .await?;
@@ -77,10 +62,8 @@ pub async fn check_and_update_patch_pack(
 ) -> AppResult<patch_pack::RemotePatchPackSyncResult> {
     let shared = state.inner().clone();
     let hwm = run_blocking(&shared, |s| {
-        Ok(s.db
-            .lock()
-            .ok()
-            .and_then(|conn| storage::load_patch_pack_hwm(&conn).ok().flatten()))
+        let conn = s.db.lock();
+        storage::load_patch_pack_hwm(&conn)
     })
     .await?;
 
@@ -95,17 +78,32 @@ pub async fn check_and_update_patch_pack(
 
     if result.updated {
         let status_save = result.status.clone();
-        let _ = run_blocking(&shared, move |s| {
-            if let Ok(conn) = s.db.lock() {
-                let _ = storage::save_patch_pack_hwm(&conn, &status_save.issued_at);
+        let persisted = run_blocking(&shared, move |s| {
+            let conn = s.db.lock();
+            let current_hwm = storage::load_patch_pack_hwm(&conn)?;
+            if let Some(ref cur) = current_hwm {
+                // Re-check HWM atomically under the write lock before advancing HWM/cache.
+                let cur_dt = chrono::DateTime::parse_from_rfc3339(cur.trim()).map_err(|_| {
+                    AppError::SecurityPolicy("Stored patch pack HWM is invalid".to_string())
+                })?;
+                let new_dt = chrono::DateTime::parse_from_rfc3339(status_save.issued_at.trim())
+                    .map_err(|_| {
+                        AppError::SecurityPolicy(
+                            "Fetched patch pack issuedAt is invalid".to_string(),
+                        )
+                    })?;
+                if new_dt <= cur_dt {
+                    return Err(AppError::SecurityPolicy(
+                        "Concurrent patch pack update already advanced HWM".to_string(),
+                    ));
+                }
             }
-            if let Ok(mut guard) = s.active_pack_cache.write() {
-                *guard = Some(status_save);
-            }
-            Ok(())
+            storage::save_patch_pack_hwm(&conn, &status_save.issued_at)?;
+            *s.active_pack_cache.write() = Some(status_save.clone());
+            Ok(status_save)
         })
-        .await;
-        emit_patch_pack_updated(&app, &result.status);
+        .await?;
+        emit_patch_pack_updated(&app, &persisted);
     }
     Ok(result)
 }

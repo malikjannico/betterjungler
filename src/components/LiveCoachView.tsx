@@ -37,7 +37,7 @@ import { evaluatePracticeTrial } from '../domain/practiceTrials';
 import type { LivePlayedRole } from '../domain/sessionContext';
 import { evaluateObjectiveAudioCallouts } from '../services/audioCalloutService';
 import { getItemIconUrl } from '../services/ddragonService';
-import { listFocusCheckins, listIfThenPlans } from '../services/tauriBridge';
+import { isTauriEnvironment, listFocusCheckins, listIfThenPlans } from '../services/tauriBridge';
 import type {
   AdaptiveBuildPlan,
   AudioCalloutsMode,
@@ -147,6 +147,8 @@ export function LiveCoachView({
 
   useEffect(() => {
     if (phase !== 'in_game' || !liveData) return;
+    // In Tauri desktop mode, HudApp owns objective audio callouts so both windows never double-fire.
+    if (isTauriEnvironment()) return;
     evaluateObjectiveAudioCallouts(
       objectives,
       { enabled: audioCalloutsEnabled, mode: audioCalloutsMode },
@@ -202,7 +204,9 @@ export function LiveCoachView({
   const focusScaffold = computeFocusGoalScaffoldState(
     focusCheckins,
     focusGoalTitle,
-    hudFocusFadeStreak
+    hudFocusFadeStreak,
+    undefined,
+    effectiveRole === 'bottom' ? 'bottom' : 'jungle'
   );
 
   return (

@@ -122,6 +122,7 @@ const HUD_PRESET_OPTIONS: ReadonlyArray<{ value: HudLayoutPreset; label: string 
   { value: 'left_stack', label: 'Left Stack' },
   { value: 'minimal', label: 'Minimal' },
   { value: 'focus', label: 'Focus (2-Slot)' },
+  { value: 'glance', label: 'Glance (3-Number)' },
 ];
 
 const RECOMMENDED_LOL_HUD: Array<{ setting: string; value: string; why: string }> = [

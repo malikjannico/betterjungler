@@ -54,9 +54,10 @@ export function generateWinConditionPlan(input: WinConditionInput): WinCondition
   const botScore =
     scoreLanePlayability(input.allyRoles.bottom, input.enemyRoles.bottom) +
     scoreLanePlayability(input.allyRoles.utility, input.enemyRoles.utility) * 0.9;
+  const normalizedBotScore = botScore / 1.9;
   const topScore = scoreLanePlayability(input.allyRoles.top, input.enemyRoles.top);
 
-  const strongSide: 'top' | 'bot' = botScore >= topScore ? 'bot' : 'top';
+  const strongSide: 'top' | 'bot' = normalizedBotScore >= topScore ? 'bot' : 'top';
   const weakSide: 'top' | 'bot' = strongSide === 'bot' ? 'top' : 'bot';
 
   const strongSideReason =
@@ -84,10 +85,10 @@ export function generateWinConditionPlan(input: WinConditionInput): WinCondition
   const enemyJgName =
     enemyJgProfile?.name ??
     (input.enemyRoles.jungle ? getChampionMeta(input.enemyRoles.jungle).name : 'Enemy Jungler');
-  const enemyBotFocus =
+  const enemyBotScore =
     scoreLanePlayability(input.enemyRoles.bottom, input.allyRoles.bottom) +
-      scoreLanePlayability(input.enemyRoles.utility, input.allyRoles.utility) * 0.9 >=
-    scoreLanePlayability(input.enemyRoles.top, input.allyRoles.top);
+    scoreLanePlayability(input.enemyRoles.utility, input.allyRoles.utility) * 0.9;
+  const enemyBotFocus = enemyBotScore / 1.9 >= scoreLanePlayability(input.enemyRoles.top, input.allyRoles.top);
   const earlyAggressive =
     enemyJgProfile?.preferredFirstClear === 'three_camp_gank' ||
     enemyJgProfile?.powerSpike === 'early';
@@ -152,7 +153,7 @@ export function generateWinConditionPlan(input: WinConditionInput): WinCondition
       verdict: strongSide === 'top' ? 'Strong Side' : topScore >= 5 ? 'Playable' : 'Weak Side',
       tip:
         strongSide === 'top'
-          ? 'Snowball early melee trades & convert into 6:00 Voidgrubs.'
+          ? 'Snowball early melee trades & convert into 8:00 Voidgrubs.'
           : 'Avoid low-odds dives; help break freezes only on Top quadrant cycles.',
     },
     {

@@ -919,6 +919,8 @@ pub fn build_ai_client() -> AppResult<Client> {
 
 const MAX_AI_CONTEXT_BYTES: usize = 64 * 1024;
 const MAX_AI_RESPONSE_BYTES: usize = 128 * 1024;
+const MAX_AI_MODELS_RESPONSE_BYTES: usize = 512 * 1024;
+const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
 pub fn validate_ollama_endpoint(endpoint: &str) -> AppResult<Url> {
     let parsed = Url::parse(endpoint.trim())
@@ -1122,11 +1124,16 @@ async fn read_capped_error_body(mut res: reqwest::Response) -> String {
     String::from_utf8_lossy(&buf).to_string()
 }
 
-async fn read_capped_json_body(mut res: reqwest::Response, provider: &str) -> AppResult<Value> {
+async fn read_capped_json_body_with_limit(
+    mut res: reqwest::Response,
+    provider: &str,
+    max_bytes: usize,
+) -> AppResult<Value> {
     if let Some(len) = res.content_length() {
-        if len > MAX_AI_RESPONSE_BYTES as u64 {
+        if len > max_bytes as u64 {
             return Err(AppError::AiCoach(format!(
-                "{provider} response exceeded the 128 KB safety limit."
+                "{provider} response exceeded the {} KB safety limit.",
+                max_bytes / 1024
             )));
         }
     }
@@ -1136,14 +1143,94 @@ async fn read_capped_json_body(mut res: reqwest::Response, provider: &str) -> Ap
         .await
         .map_err(|e| AppError::AiCoach(format!("Failed reading {provider} response: {e}")))?
     {
-        if buf.len().saturating_add(chunk.len()) > MAX_AI_RESPONSE_BYTES {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
             return Err(AppError::AiCoach(format!(
-                "{provider} response exceeded the 128 KB safety limit."
+                "{provider} response exceeded the {} KB safety limit.",
+                max_bytes / 1024
             )));
         }
         buf.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&buf).map_err(|e| AppError::AiCoach(e.to_string()))
+}
+
+async fn read_capped_json_body(res: reqwest::Response, provider: &str) -> AppResult<Value> {
+    read_capped_json_body_with_limit(res, provider, MAX_AI_RESPONSE_BYTES).await
+}
+
+fn parse_anthropic_message_text(body: &Value) -> Option<String> {
+    let blocks = body.get("content")?.as_array()?;
+    let parts: Vec<&str> = blocks
+        .iter()
+        .filter_map(|b| {
+            let kind = b.get("type").and_then(|v| v.as_str());
+            if kind.is_none() || kind == Some("text") {
+                b.get("text").and_then(|v| v.as_str()).map(str::trim)
+            } else {
+                None
+            }
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
+}
+
+fn extract_model_ids_for_provider(provider: &str, body: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = match provider {
+        "gemini" => body
+            .get("models")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let supports_gen = item
+                    .get("supportedGenerationMethods")
+                    .and_then(|m| m.as_array())
+                    .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some("generateContent")));
+                if !supports_gen {
+                    return None;
+                }
+                let raw = item.get("name")?.as_str()?;
+                Some(raw.strip_prefix("models/").unwrap_or(raw).to_string())
+            })
+            .collect(),
+        "openai" => body
+            .get("data")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get("id")?.as_str().map(ToString::to_string))
+            .filter(|id| {
+                id.starts_with("gpt-")
+                    || id.starts_with("o1")
+                    || id.starts_with("o3")
+                    || id.starts_with("o4")
+            })
+            .collect(),
+        "anthropic" => body
+            .get("data")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get("id")?.as_str().map(ToString::to_string))
+            .collect(),
+        "ollama" => body
+            .get("models")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get("name")?.as_str().map(ToString::to_string))
+            .collect(),
+        _ => Vec::new(),
+    };
+    ids.retain(|id| validate_model_name(id, id).is_ok());
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 fn validate_model_name(model: &str, default_model: &str) -> AppResult<String> {
@@ -1362,6 +1449,68 @@ async fn call_ai_provider(
                 "OpenAI rate limit exceeded after retries.".to_string(),
             ))
         }
+        "anthropic" => {
+            let key = api_key.ok_or_else(|| {
+                AppError::Credential("Save your Anthropic API key in Settings first.".to_string())
+            })?;
+            let model = validate_model_name(&config.model, "claude-sonnet-4-5")?;
+            let payload = json!({
+                "model": model,
+                "max_tokens": max_tokens.unwrap_or(1024),
+                "system": system_prompt,
+                "messages": [
+                    { "role": "user", "content": user_prompt }
+                ]
+            });
+
+            for attempt in 1u64..=3 {
+                let res = client
+                    .post("https://api.anthropic.com/v1/messages")
+                    .header("x-api-key", &key)
+                    .header("anthropic-version", ANTHROPIC_API_VERSION)
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| AppError::AiCoach(format!("Anthropic request failed: {e}")))?;
+
+                if res.status().is_success() {
+                    let body = read_capped_json_body(res, "Anthropic").await?;
+                    let text = parse_anthropic_message_text(&body).ok_or_else(|| {
+                        AppError::AiCoach(
+                            "Anthropic returned an empty coaching response.".to_string(),
+                        )
+                    })?;
+                    return Ok((model, text));
+                }
+
+                let status = res.status();
+                let retry_after = res
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let body_text = read_capped_error_body(res).await;
+                let diag = classify_provider_http_error(
+                    "anthropic",
+                    &model,
+                    status,
+                    retry_after.as_deref(),
+                    &body_text,
+                );
+                if diag.retryable && attempt < 3 {
+                    let delay_ms = diag
+                        .retry_after_ms
+                        .unwrap_or_else(|| 1_000 * attempt)
+                        .min(5_000);
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    continue;
+                }
+                return Err(AppError::AiCoach(diag.message));
+            }
+            Err(AppError::AiCoach(
+                "Anthropic rate limit exceeded after retries.".to_string(),
+            ))
+        }
         "ollama" => {
             let base = validate_ollama_endpoint(&config.endpoint)?;
             let url = base
@@ -1502,12 +1651,14 @@ pub async fn test_ai_connection(
 ) -> AppResult<String> {
     if config.provider == "off" {
         return Err(AppError::AiCoach(
-            "Select an AI provider (Google Gemini, OpenAI, or Local Ollama) first.".to_string(),
+            "Select an AI provider (Google Gemini, OpenAI, Anthropic, or Local Ollama) first."
+                .to_string(),
         ));
     }
     let provider_label = match config.provider.as_str() {
         "gemini" => "Google Gemini",
         "openai" => "OpenAI",
+        "anthropic" => "Anthropic Claude",
         "ollama" => "Local Ollama",
         other => other,
     };
@@ -1523,6 +1674,83 @@ pub async fn test_ai_connection(
     Ok(format!(
         "Connected to {provider_label} ({resolved_model}) — ready for coaching debriefs."
     ))
+}
+
+pub async fn list_ai_models(
+    client: &Client,
+    provider: &str,
+    api_key: Option<String>,
+    endpoint: &str,
+) -> AppResult<Vec<String>> {
+    let norm = provider.trim().to_ascii_lowercase();
+    let res = match norm.as_str() {
+        "gemini" => {
+            let key = api_key.ok_or_else(|| {
+                AppError::Credential("Save your Gemini API key in Settings first.".to_string())
+            })?;
+            client
+                .get("https://generativelanguage.googleapis.com/v1beta/models")
+                .header("x-goog-api-key", &key)
+                .send()
+                .await
+                .map_err(|e| AppError::AiCoach(format!("Gemini model listing failed: {e}")))?
+        }
+        "openai" => {
+            let key = api_key.ok_or_else(|| {
+                AppError::Credential("Save your OpenAI API key in Settings first.".to_string())
+            })?;
+            client
+                .get("https://api.openai.com/v1/models")
+                .bearer_auth(&key)
+                .send()
+                .await
+                .map_err(|e| AppError::AiCoach(format!("OpenAI model listing failed: {e}")))?
+        }
+        "anthropic" => {
+            let key = api_key.ok_or_else(|| {
+                AppError::Credential("Save your Anthropic API key in Settings first.".to_string())
+            })?;
+            client
+                .get("https://api.anthropic.com/v1/models")
+                .header("x-api-key", &key)
+                .header("anthropic-version", ANTHROPIC_API_VERSION)
+                .send()
+                .await
+                .map_err(|e| AppError::AiCoach(format!("Anthropic model listing failed: {e}")))?
+        }
+        "ollama" => {
+            let base = validate_ollama_endpoint(endpoint)?;
+            let url = base
+                .join("api/tags")
+                .map_err(|e| AppError::AiCoach(e.to_string()))?;
+            client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| AppError::AiCoach(format!("Ollama model listing failed: {e}")))?
+        }
+        _ => {
+            return Err(AppError::AiCoach(
+                "Select an active AI provider before listing live models.".to_string(),
+            ))
+        }
+    };
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let retry_after = res
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body_text = read_capped_error_body(res).await;
+        let diag =
+            classify_provider_http_error(&norm, "", status, retry_after.as_deref(), &body_text);
+        return Err(AppError::AiCoach(diag.message));
+    }
+
+    let body = read_capped_json_body_with_limit(res, &norm, MAX_AI_MODELS_RESPONSE_BYTES).await?;
+    Ok(extract_model_ids_for_provider(&norm, &body))
 }
 
 #[cfg(test)]
@@ -1869,6 +2097,66 @@ __4.__ Past S14 / patch16.23, 1:02:15 (total 1,234,567) keeps vision near 3.2.";
         assert_eq!(
             validate_model_name("gpt-5.4-nano", "gpt-5.4-nano").unwrap(),
             "gpt-5.4-nano"
+        );
+    }
+
+    #[test]
+    fn parses_anthropic_response_and_extracts_live_model_catalogs() {
+        let anthropic_msg = json!({
+            "content": [
+                { "type": "text", "text": "  First coaching note. " },
+                { "type": "tool_use", "id": "ignore" },
+                { "type": "text", "text": "Second coaching note." }
+            ]
+        });
+        assert_eq!(
+            parse_anthropic_message_text(&anthropic_msg).as_deref(),
+            Some("First coaching note.\nSecond coaching note.")
+        );
+
+        let gemini_models = json!({
+            "models": [
+                { "name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"] }
+            ]
+        });
+        assert_eq!(
+            extract_model_ids_for_provider("gemini", &gemini_models),
+            vec!["gemini-3.8-flash".to_string()]
+        );
+
+        let openai_models = json!({
+            "data": [
+                { "id": "gpt-4.1-mini" },
+                { "id": "text-embedding-3-small" },
+                { "id": "o3-mini" }
+            ]
+        });
+        assert_eq!(
+            extract_model_ids_for_provider("openai", &openai_models),
+            vec!["gpt-4.1-mini".to_string(), "o3-mini".to_string()]
+        );
+
+        let anthropic_models = json!({
+            "data": [
+                { "id": "claude-sonnet-4-5" },
+                { "id": "../bad-model" }
+            ]
+        });
+        assert_eq!(
+            extract_model_ids_for_provider("anthropic", &anthropic_models),
+            vec!["claude-sonnet-4-5".to_string()]
+        );
+
+        let ollama_tags = json!({
+            "models": [
+                { "name": "llama3.1:8b" },
+                { "name": "qwen2.5:7b" }
+            ]
+        });
+        assert_eq!(
+            extract_model_ids_for_provider("ollama", &ollama_tags),
+            vec!["llama3.1:8b".to_string(), "qwen2.5:7b".to_string()]
         );
     }
 }

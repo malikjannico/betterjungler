@@ -1253,7 +1253,7 @@ export function ClimbLadderView({
         const dueCount = countDueLessonCards(roleLessons);
         const dueCard = roleLessons.find((c) => isLessonCardDue(c)) ?? roleLessons[0] ?? null;
         const baselineDrifts = detectBaselineDrift(personalLearning);
-        const weeklyDigest = buildWeeklyReviewDigest(roleMatches, personalLearning, puzzleAttempts);
+        const weeklyDigest = buildWeeklyReviewDigest(roleMatches, personalLearning, puzzleAttempts, { role });
 
         return (
           <div className="grid gap-4 lg:grid-cols-3">

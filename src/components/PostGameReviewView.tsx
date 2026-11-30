@@ -67,7 +67,8 @@ import type {
 import type { MatchV5Detail } from '../types/riot';
 import { EmptyState } from './EmptyState';
 import { GoldXpDiffChart } from './GoldXpDiffChart';
-import { M3Button, M3Card, M3Chip, M3SegmentedButton, cx } from './m3';
+import { DeathReplayCards } from './DeathReplayCards';
+import { GradeBadge, M3Button, M3Card, M3Chip, M3SegmentedButton, cx } from './m3';
 import { RecordingPlayerCard, type CuratedWatchMoment } from './RecordingPlayerCard';
 import { RiftMap } from './RiftMap';
 
@@ -145,21 +146,6 @@ function matchRoleKind(match: MatchV5Detail): MatchRoleKind {
   if (isJungleMatch(match)) return 'jungle';
   if (isAdcMatch(match)) return 'adc';
   return 'off_role';
-}
-
-function gradeClasses(grade: Grade): string {
-  switch (grade) {
-    case 'S':
-      return 'bg-[color:var(--md-ext-warning-container)] text-[color:var(--md-ext-on-warning-container)]';
-    case 'A':
-      return 'bg-[color:var(--md-ext-success-container)] text-[color:var(--md-ext-on-success-container)]';
-    case 'B':
-      return 'bg-[color:var(--md-sys-color-secondary-container)] text-[color:var(--md-sys-color-on-secondary-container)]';
-    case 'N/A':
-      return 'bg-[color:var(--md-sys-color-surface-container-highest)] text-[color:var(--md-sys-color-on-surface)]';
-    default:
-      return 'bg-[color:var(--md-sys-color-error-container)] text-[color:var(--md-sys-color-on-error-container)]';
-  }
 }
 
 function formatPlayedAt(playedAt: string): string {
@@ -922,7 +908,7 @@ export function PostGameReviewView({
     const focusVerdict = selectedSummary.focus;
 
     return (
-      <div className="space-y-4">
+      <div data-role={selectedKind === 'adc' ? 'bottom' : 'jungle'} className="space-y-4">
         {/* Sticky sub-header flush to top scroll edge with zero gap */}
         <div
           ref={detailTopRef}
@@ -1408,6 +1394,11 @@ export function PostGameReviewView({
               />
             );
           })()}
+          <DeathReplayCards
+            match={selectedMatch}
+            isTauri={Boolean(isTauri)}
+            onSelectSecond={setCursor}
+          />
         </section>
 
         {/* Key-Moment Decision Puzzles (Active Recall & Promotion to Lessons / If-Then) */}
@@ -1871,21 +1862,6 @@ function RoleChips({ summary }: { summary: MatchSummary }) {
       </M3Chip>
       <M3Chip size="sm">Off-Role</M3Chip>
     </>
-  );
-}
-
-function GradeBadge({ grade, kind }: { grade: Grade; kind: MatchRoleKind }) {
-  return (
-    <span
-      title={kind === 'off_role' ? 'Scoreboard only · no grade for off-role games' : 'Match grade'}
-      aria-label={kind === 'off_role' ? 'Grade N/A (scoreboard only)' : `Grade ${grade}`}
-      className={cx(
-        'm3-title-s grid h-9 min-w-9 shrink-0 place-items-center rounded-[var(--md-sys-shape-corner-medium)] px-1.5 font-extrabold',
-        gradeClasses(grade)
-      )}
-    >
-      {grade}
-    </span>
   );
 }
 

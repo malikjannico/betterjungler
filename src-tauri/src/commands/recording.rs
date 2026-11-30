@@ -65,12 +65,9 @@ pub(crate) fn stop_and_finalize_active_recording(shared: &SharedState) {
     let Some(stopped) = shared.recorder.stop_recording() else {
         return;
     };
-    let rec_settings = shared
-        .recording_settings
-        .read()
-        .map(|s| s.clone())
-        .unwrap_or_default();
-    if let Ok(conn) = shared.db.lock() {
+    let rec_settings = shared.recording_settings.read().clone();
+    {
+        let conn = shared.db.lock();
         let _ = storage::finalize_recording(
             &conn,
             &stopped.recording_id,
@@ -106,11 +103,9 @@ pub async fn probe_hardware_encoder(
 ) -> AppResult<HardwareEncoderStatus> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let install_path = s.install_path.read().map(|p| p.clone()).unwrap_or_default();
+        let install_path = s.get_cached_settings().lol_install_path;
         let status = recorder::probe_hardware_encoder(&install_path);
-        if let Ok(mut cache) = s.hardware_probe_cache.lock() {
-            *cache = Some(status.clone());
-        }
+        *s.hardware_probe_cache.lock() = Some(status.clone());
         Ok(status)
     })
     .await
@@ -122,25 +117,19 @@ pub async fn get_recording_status(
 ) -> AppResult<RecordingRuntimeStatus> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let preset = s
-            .recording_settings
-            .read()
-            .map(|r| r.preset.clone())
-            .unwrap_or_else(|_| "720p30".to_string());
+        let preset = s.recording_settings.read().preset.clone();
         let cached_hw = s
             .hardware_probe_cache
             .lock()
-            .ok()
-            .and_then(|c| c.as_ref().map(|st| st.hardware_available));
+            .as_ref()
+            .map(|st| st.hardware_available);
         let hw_ok = match cached_hw {
             Some(avail) => avail,
             None => {
-                let install_path = s.install_path.read().map(|p| p.clone()).unwrap_or_default();
+                let install_path = s.get_cached_settings().lol_install_path;
                 let probed = recorder::probe_hardware_encoder(&install_path);
                 let avail = probed.hardware_available;
-                if let Ok(mut cache) = s.hardware_probe_cache.lock() {
-                    *cache = Some(probed);
-                }
+                *s.hardware_probe_cache.lock() = Some(probed);
                 avail
             }
         };
@@ -155,10 +144,7 @@ pub async fn list_recordings(
 ) -> AppResult<Vec<RecordingRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::list_recordings(&conn, 50)
     })
     .await
@@ -172,10 +158,7 @@ pub async fn get_match_recording(
     let shared = state.inner().clone();
     let mid_clone = match_id.clone();
     let (recording, clips) = run_blocking(&shared, move |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         let mut rec = storage::get_recording_for_match(&conn, &mid_clone)?;
         if rec.is_none() {
             if let Ok(played_at) = conn.query_row(
@@ -184,7 +167,7 @@ pub async fn get_match_recording(
                 |row| row.get::<_, String>(0),
             ) {
                 drop(conn);
-                let write_conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+                let write_conn = s.db.lock();
                 rec =
                     storage::bind_unlinked_recording_to_match(&write_conn, &mid_clone, &played_at)?;
                 let clips = match &rec {
@@ -202,11 +185,7 @@ pub async fn get_match_recording(
     })
     .await?;
 
-    let install_path = state
-        .install_path
-        .read()
-        .map(|p| p.clone())
-        .unwrap_or_default();
+    let install_path = state.get_cached_settings().lol_install_path;
     let mid_rofl = match_id.clone();
     let (cfg, rofl) = run_blocking(&shared, move |_s| {
         Ok((
@@ -234,7 +213,7 @@ pub async fn toggle_recording_pin(
 ) -> AppResult<Option<RecordingRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::set_recording_pinned(&conn, &recording_id, pinned)
     })
     .await
@@ -252,7 +231,7 @@ pub async fn delete_recording(
                 "Cannot delete a recording while it is actively capturing.".to_string(),
             ));
         }
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         if let Some(existing) = storage::get_recording_by_id(&conn, &recording_id)? {
             let candidate = PathBuf::from(&existing.file_path);
             if candidate.exists()
@@ -288,7 +267,7 @@ pub async fn save_recording_clip(
 ) -> AppResult<RecordingClipRecord> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         if storage::get_recording_by_id(&conn, &recording_id)?.is_none() {
             return Err(AppError::Storage(format!(
                 "Recording not found for clip: {recording_id}"
@@ -344,7 +323,7 @@ pub async fn update_recording_clip(
 ) -> AppResult<RecordingClipRecord> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::update_recording_clip(&conn, &clip_id, &label, &notes, &tags, pinned)
     })
     .await
@@ -357,7 +336,7 @@ pub async fn delete_recording_clip(
 ) -> AppResult<()> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::delete_recording_clip(&conn, &clip_id)
     })
     .await
@@ -371,11 +350,12 @@ pub(crate) fn record_live_bookmark_sync(
     let live_sec = game_time_sec
         .filter(|t| t.is_finite() && *t >= 0.0)
         .or_else(|| {
-            shared.runtime.lock().ok().and_then(|rt| {
-                rt.live_game
-                    .as_ref()
-                    .and_then(|g| g.pointer("/gameData/gameTime").and_then(|v| v.as_f64()))
-            })
+            shared
+                .runtime
+                .lock()
+                .live_game
+                .as_ref()
+                .and_then(|g| g.pointer("/gameData/gameTime").and_then(|v| v.as_f64()))
         })
         .unwrap_or(0.0);
     let mins = (live_sec.floor() as i64) / 60;
@@ -389,32 +369,31 @@ pub(crate) fn record_live_bookmark_sync(
         .unwrap_or_else(|| format!("Bookmark @ {formatted_clock}"));
 
     if let Some((rec_id, _elapsed)) = shared.recorder.current_elapsed_sec() {
-        if let Ok(conn) = shared.db.lock() {
-            let now = chrono::Utc::now();
-            let seq = shared.clip_seq.fetch_add(1, Ordering::Relaxed);
-            let clip = RecordingClipRecord {
-                id: format!("clip-{}-{seq}", now.timestamp_millis()),
-                recording_id: rec_id,
-                match_id: None,
-                label: clean_label.clone(),
-                kind: "bookmark".to_string(),
-                game_time_sec: live_sec,
-                start_sec: (live_sec - 12.0).max(0.0),
-                end_sec: live_sec + 6.0,
-                pinned: true,
-                created_at: now.to_rfc3339(),
-                notes: "Live bookmark hotkey".to_string(),
-                tags: vec!["live-bookmark".to_string()],
-            };
-            if storage::upsert_recording_clip(&conn, &clip).is_ok() {
-                return serde_json::json!({
-                    "label": clip.label,
-                    "gameTimeSec": clip.game_time_sec,
-                    "savedToClip": true,
-                    "clipId": clip.id,
-                    "createdAt": clip.created_at,
-                });
-            }
+        let conn = shared.db.lock();
+        let now = chrono::Utc::now();
+        let seq = shared.clip_seq.fetch_add(1, Ordering::Relaxed);
+        let clip = RecordingClipRecord {
+            id: format!("clip-{}-{seq}", now.timestamp_millis()),
+            recording_id: rec_id,
+            match_id: None,
+            label: clean_label.clone(),
+            kind: "bookmark".to_string(),
+            game_time_sec: live_sec,
+            start_sec: (live_sec - 12.0).max(0.0),
+            end_sec: live_sec + 6.0,
+            pinned: true,
+            created_at: now.to_rfc3339(),
+            notes: "Live bookmark hotkey".to_string(),
+            tags: vec!["live-bookmark".to_string()],
+        };
+        if storage::upsert_recording_clip(&conn, &clip).is_ok() {
+            return serde_json::json!({
+                "label": clip.label,
+                "gameTimeSec": clip.game_time_sec,
+                "savedToClip": true,
+                "clipId": clip.id,
+                "createdAt": clip.created_at,
+            });
         }
     }
 
@@ -460,7 +439,11 @@ pub async fn open_recordings_folder(state: State<'_, Arc<SharedState>>) -> AppRe
         std::fs::create_dir_all(&s.recordings_dir).map_err(|e| AppError::Storage(e.to_string()))?;
         #[cfg(target_os = "windows")]
         {
-            std::process::Command::new("explorer")
+            let explorer_path = std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                .join("explorer.exe");
+            std::process::Command::new(explorer_path)
                 .arg(&s.recordings_dir)
                 .spawn()
                 .map_err(|e| AppError::Overlay(e.to_string()))?;
@@ -483,7 +466,7 @@ pub async fn inspect_replay_config(
 ) -> AppResult<GameCfgReplayStatus> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let install_path = s.install_path.read().map(|p| p.clone()).unwrap_or_default();
+        let install_path = s.get_cached_settings().lol_install_path;
         Ok(replay_api::inspect_game_cfg(&install_path))
     })
     .await
@@ -496,9 +479,10 @@ pub async fn set_replay_api_enabled(
 ) -> AppResult<GameCfgReplayStatus> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let install_path = s.install_path.read().map(|p| p.clone()).unwrap_or_default();
+        let install_path = s.get_cached_settings().lol_install_path;
         let cfg_status = replay_api::set_game_cfg_replay_api(&install_path, enable)?;
-        if let Ok(conn) = s.db.lock() {
+        {
+            let conn = s.db.lock();
             if let Ok(mut settings) = storage::load_settings(&conn) {
                 settings.recording.replay_api_enabled = cfg_status.replay_api_enabled;
                 let _ = storage::save_settings(&conn, &settings);
@@ -522,15 +506,17 @@ pub async fn seek_riot_replay(
     } else {
         0.0
     };
-    let install_path = state
-        .install_path
-        .read()
-        .map(|p| p.clone())
-        .unwrap_or_default();
+    let install_path = state.get_cached_settings().lol_install_path;
     let shared = state.inner().clone();
     let mid_rofl = match_id.clone();
-    let rofl = run_blocking(&shared, move |_s| {
-        Ok(replay_api::discover_rofl_for_match(&mid_rofl, None))
+    let (rofl, discovered_creds) = run_blocking(&shared, move |s| {
+        let install_for_lockfile = s.get_cached_settings().lol_install_path;
+        let creds = if launch_if_closed {
+            lcu::discover_lockfile(&install_for_lockfile)
+        } else {
+            None
+        };
+        Ok((replay_api::discover_rofl_for_match(&mid_rofl, None), creds))
     })
     .await?;
 
@@ -548,7 +534,7 @@ pub async fn seek_riot_replay(
     }
 
     if launch_if_closed {
-        if let Some(creds) = lcu::discover_lockfile(&install_path) {
+        if let Some(creds) = discovered_creds {
             if replay_api::launch_lcu_replay(&state.loopback_client, &creds, &match_id)
                 .await
                 .is_ok()

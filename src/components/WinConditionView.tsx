@@ -2,22 +2,32 @@ import {
   ArrowRightLeft,
   BadgeCheck,
   Castle,
+  Check,
+  Copy,
   Crosshair,
   Eye,
   Flag,
   Flame,
   HeartHandshake,
   Map as MapIcon,
+  Share2,
   ShieldAlert,
   Sparkles,
   Timer,
   TreePine,
   TriangleAlert,
+  Upload,
   Waves,
+  X,
   Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode, type SyntheticEvent } from 'react';
 import type { AdcWinConditionPlan, InferredEnemyBotLane, MacroPhasePlan } from '../domain/adc/types';
+import {
+  decodeDuoPlanCode,
+  encodeDuoPlanCode,
+  type SharedDuoPlanPayload,
+} from '../domain/duoPlanSync';
 import { synthesizeDemoWinConBrief } from '../domain/aiCoachFallback';
 import { validateGroundedAiResponse } from '../domain/aiFactValidator';
 import { getCachedAiResponse, hashAiContext, setCachedAiResponse } from '../domain/aiResponseCache';
@@ -382,6 +392,11 @@ export function WinConditionView({
   const [matchupNotes, setMatchupNotes] = useState<MatchupNoteRecord[]>([]);
   const [matchupNoteDraft, setMatchupNoteDraft] = useState('');
   const [matchupNoteSaved, setMatchupNoteSaved] = useState(false);
+  const [duoModalOpen, setDuoModalOpen] = useState(false);
+  const [duoCopied, setDuoCopied] = useState(false);
+  const [duoImportInput, setDuoImportInput] = useState('');
+  const [duoImportError, setDuoImportError] = useState<string | null>(null);
+  const [importedDuoPlan, setImportedDuoPlan] = useState<SharedDuoPlanPayload | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -532,6 +547,43 @@ export function WinConditionView({
     setMatchupNoteSaved(false);
   }, [activeSavedMatchupNote?.id, activeSavedMatchupNote?.note]);
 
+  const duoShareCode = useMemo(() => {
+    const safeSide: MapSide = mapSide === 'red' ? 'red' : 'blue';
+    if (isAdcMode && adcPlan) {
+      return encodeDuoPlanCode({
+        v: 1,
+        patch: patchVersion,
+        role: 'bottom',
+        mapSide: safeSide,
+        championName: adcPlan.championName,
+        strongSide: adcPlan.dragonPriority.priority === 'high' ? 'bot' : 'even',
+        openingPlan: adcPlan.wavePlan.level2Rule,
+        dragonPriority: adcPlan.dragonPriority.priority,
+        primaryWinCondition: adcPlan.primaryWinCondition,
+        keyRules: adcPlan.keyRules,
+      });
+    }
+    if (plan) {
+      const opening = plan.routes[0]?.descriptor ?? 'Standard Opening Clear';
+      return encodeDuoPlanCode({
+        v: 1,
+        patch: patchVersion,
+        role: 'jungle',
+        mapSide: safeSide,
+        championName: formatChampionName(championName ?? 'Jungler', undefined),
+        strongSide: plan.strongSide === 'mid' ? 'even' : plan.strongSide,
+        openingPlan: opening,
+        dragonPriority: plan.strongSide === 'bot' ? 'high' : 'medium',
+        primaryWinCondition: plan.primaryWinCondition,
+        keyRules: [
+          plan.phasePlaybook.early,
+          `Deny: ${plan.enemyWinConditionToDeny}`,
+        ],
+      });
+    }
+    return '';
+  }, [isAdcMode, adcPlan, plan, mapSide, patchVersion, championName]);
+
   if (!activePlan || !mapSide || !championName) {
     const isDrafting = emptyReason === 'draft_in_progress' && draftProgress;
     const wantsAdc = role === 'bottom';
@@ -665,6 +717,124 @@ export function WinConditionView({
     />
   );
 
+  async function handleCopyDuoCode() {
+    if (!duoShareCode || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(duoShareCode);
+      setDuoCopied(true);
+      window.setTimeout(() => setDuoCopied(false), 2000);
+    } catch {
+      // Clipboard blocked in non-focused context; code remains selectable in textarea.
+    }
+  }
+
+  function handleImportDuoCode() {
+    try {
+      const parsed = decodeDuoPlanCode(duoImportInput);
+      setImportedDuoPlan(parsed);
+      setDuoImportError(null);
+    } catch (err) {
+      setImportedDuoPlan(null);
+      setDuoImportError(err instanceof Error ? err.message : 'Invalid duo plan code.');
+    }
+  }
+
+  const duoSyncModal = duoModalOpen ? (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Share or Import Duo Plan"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+    >
+      <M3Card variant="hero" className="w-full max-w-lg space-y-4 shadow-2xl">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Share2 size={18} aria-hidden className="text-[var(--md-sys-color-primary)]" />
+            <h3 className="m3-title-m text-[var(--md-sys-color-on-surface)]">Duo Plan Sync (BJDUO1)</h3>
+          </div>
+          <button
+            type="button"
+            aria-label="Close Duo Sync modal"
+            onClick={() => setDuoModalOpen(false)}
+            className="m3-icon-btn"
+          >
+            <X aria-hidden />
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="m3-label-m text-[var(--md-sys-color-on-surface)]">Your Share Code</span>
+            <M3Button
+              size="sm"
+              variant="tonal"
+              icon={duoCopied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
+              onClick={() => void handleCopyDuoCode()}
+            >
+              {duoCopied ? 'Copied!' : 'Copy Code'}
+            </M3Button>
+          </div>
+          <textarea
+            readOnly
+            rows={2}
+            aria-label="Your shareable BJDUO1 code"
+            value={duoShareCode}
+            className="w-full rounded-[var(--md-sys-shape-corner-small)] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] p-2 font-mono text-xs text-[var(--md-sys-color-on-surface)]"
+          />
+        </div>
+
+        <div className="space-y-2 border-t border-[var(--md-sys-color-outline-variant)] pt-3">
+          <label
+            htmlFor="bj-duo-import-input"
+            className="m3-label-m block text-[var(--md-sys-color-on-surface)]"
+          >
+            Import Partner’s Duo Code
+          </label>
+          <textarea
+            id="bj-duo-import-input"
+            rows={2}
+            value={duoImportInput}
+            onChange={(e) => setDuoImportInput(e.target.value)}
+            placeholder="Paste partner BJDUO1:... code here"
+            className="w-full rounded-[var(--md-sys-shape-corner-small)] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] p-2 font-mono text-xs text-[var(--md-sys-color-on-surface)]"
+          />
+          {duoImportError && (
+            <p role="alert" className="m3-body-s text-[var(--md-sys-color-error)]">
+              {duoImportError}
+            </p>
+          )}
+          <div className="flex justify-end">
+            <M3Button
+              size="sm"
+              variant="filled"
+              icon={<Upload size={14} aria-hidden />}
+              onClick={handleImportDuoCode}
+            >
+              Decode Partner Plan
+            </M3Button>
+          </div>
+        </div>
+
+        {importedDuoPlan && (
+          <div className="space-y-1.5 rounded-[var(--md-sys-shape-corner-medium)] border border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-surface-container-low)] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="m3-title-s text-[var(--md-sys-color-on-surface)]">
+                Partner: {importedDuoPlan.championName} ({importedDuoPlan.role.toUpperCase()} · {importedDuoPlan.mapSide.toUpperCase()})
+              </span>
+              <M3Chip size="sm" tone={DRAGON_TONE[importedDuoPlan.dragonPriority]}>
+                Dragon {importedDuoPlan.dragonPriority.toUpperCase()} · Strong {importedDuoPlan.strongSide.toUpperCase()}
+              </M3Chip>
+            </div>
+            <p className="m3-body-s text-[var(--md-sys-color-on-surface)]">{importedDuoPlan.primaryWinCondition}</p>
+            {importedDuoPlan.openingPlan && (
+              <p className={cx('m3-body-s', MUTED)}>Opening: {importedDuoPlan.openingPlan}</p>
+            )}
+          </div>
+        )}
+      </M3Card>
+    </div>
+  ) : null;
+
   const header = (
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
@@ -685,6 +855,14 @@ export function WinConditionView({
             </span>
           </M3Chip>
         )}
+        <M3Button
+          size="sm"
+          variant="outlined"
+          icon={<Share2 size={14} aria-hidden />}
+          onClick={() => setDuoModalOpen(true)}
+        >
+          Duo Sync
+        </M3Button>
         <M3SegmentedButton<CoachedRole>
           ariaLabel="Coached role"
           size="sm"
@@ -731,7 +909,8 @@ export function WinConditionView({
       : undefined;
 
     return (
-      <div className="space-y-4 pt-2">
+      <div data-role="bottom" className="space-y-4 pt-2">
+        {duoSyncModal}
         {header}
         <ObjectiveTrack marks={adcMarks} highlight={highlight} />
 
@@ -1078,7 +1257,8 @@ export function WinConditionView({
   const invadeRisk = jp.enemyJunglePlaybook.invadeRisk;
 
   return (
-    <div className="space-y-4 pt-2">
+    <div data-role="jungle" className="space-y-4 pt-2">
+      {duoSyncModal}
       {header}
       <ObjectiveTrack marks={baseMarks} highlight={[CAMP_SPAWN_SEC, scuttleSec]} />
 

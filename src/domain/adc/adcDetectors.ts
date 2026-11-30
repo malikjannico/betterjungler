@@ -55,7 +55,7 @@ export const ADC_ISOLATION_DISTANCE = 2500;
 /** Distance past the river diagonal (x + y = 14870) that counts as "in enemy half". */
 const RIVER_MARGIN = 1000;
 /** Ally frame must be within this many seconds of the death to be trusted. */
-const ALLY_FRAME_MAX_GAP_SEC = 60;
+const ALLY_FRAME_MAX_GAP_SEC = 15;
 
 interface AdcDetectorMeta {
   label: string;
@@ -70,7 +70,7 @@ export const ADC_DETECTOR_CATALOG: Record<AdcMistakeDetectorId, AdcDetectorMeta>
     label: 'CS@10 Below Division Floor',
     category: 'farming',
     metric: 'csAt10',
-    baseRate: NULL_BASE_RATE,
+    baseRate: 0.18,
     drill: 'Last-hit drill: 10 minutes in Practice Tool, then never skip a cannon wave before 10:00.',
   },
   adc_lane_death_pre_14: {
@@ -84,7 +84,7 @@ export const ADC_DETECTOR_CATALOG: Record<AdcMistakeDetectorId, AdcDetectorMeta>
     label: 'Low Team Damage Share (<23%)',
     category: 'fighting',
     metric: 'damageSharePct',
-    baseRate: NULL_BASE_RATE,
+    baseRate: 0.18,
     drill: 'In fights, hit the closest safe target every auto window instead of waiting for the carry.',
   },
   adc_pre_obj_death: {
@@ -148,7 +148,7 @@ export function hasAllyPositionData(match: MatchV5Detail): boolean {
 
 /**
  * Deaths after 14:00 in the enemy half of the map where the closest ally (from the nearest
- * timeline frame, ≤60s away) was more than `ADC_ISOLATION_DISTANCE` units away.
+ * timeline frame, <=15s away) was more than `ADC_ISOLATION_DISTANCE` units away.
  * Returns `[]` when the timeline carries no ally positions — never guesses.
  */
 export function findAdcIsolatedDeaths(match: MatchV5Detail): number[] {

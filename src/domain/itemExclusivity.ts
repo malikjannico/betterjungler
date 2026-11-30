@@ -62,7 +62,7 @@ const COMPONENT_UPGRADE_PARENTS: Readonly<Record<number, ReadonlySet<number>>> =
   4632: new Set([3102]), // Verdant Barrier -> Banshee's Veil (NOT Edge of Night 3814)
   1001: TIER2_OR_3_BOOT_ITEM_IDS, // Boots -> Tier 2/3 boots
   2422: TIER2_OR_3_BOOT_ITEM_IDS, // Slightly Magical Footwear -> Tier 2/3 boots
-  // Tier-2 -> Season 2026 Tier-3 Feats of Strength upgrades
+  // Tier-2 -> Season 2026 Role-Quest Tier-3 upgrades
   3006: new Set([3172]), // Berserker's Greaves -> Gunmetal Greaves
   3008: new Set([3168]), // Gluttonous Greaves -> Immortal Path
   3009: new Set([3170]), // Boots of Swiftness -> Swiftmarch

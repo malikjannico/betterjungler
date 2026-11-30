@@ -15,3 +15,7 @@ export { M3NavRail, M3NavRailStatus } from './M3NavRail';
 export type { M3NavRailItem, M3NavRailProps } from './M3NavRail';
 export { M3TopAppBar } from './M3TopAppBar';
 export type { M3TopAppBarProps } from './M3TopAppBar';
+export { GradeBadge } from './GradeBadge';
+export type { GradeBadgeProps, BadgeGrade } from './GradeBadge';
+export { StatTile } from './StatTile';
+export type { StatTileProps, StatTileTone } from './StatTile';

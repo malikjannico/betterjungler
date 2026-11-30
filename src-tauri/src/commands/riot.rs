@@ -37,7 +37,8 @@ pub(crate) fn resolve_riot_auth(state: &SharedState) -> AppResult<riot_api::Riot
 }
 
 pub(crate) fn resolve_candidate_riot_id(state: &SharedState) -> Option<String> {
-    if let Ok(rt) = state.runtime.lock() {
+    {
+        let rt = state.runtime.lock();
         if let Some(ref prof) = rt.summoner_profile {
             let trimmed = prof.riot_id.trim();
             if riot_api::is_valid_riot_id_format(trimmed) {
@@ -54,10 +55,9 @@ pub(crate) fn resolve_candidate_riot_id(state: &SharedState) -> Option<String> {
 }
 
 fn update_runtime_profile_puuid(state: &SharedState, encrypted_puuid: &str) {
-    if let Ok(mut rt) = state.runtime.lock() {
-        if let Some(ref mut prof) = rt.summoner_profile {
-            prof.puuid = encrypted_puuid.to_string();
-        }
+    let mut rt = state.runtime.lock();
+    if let Some(ref mut prof) = rt.summoner_profile {
+        prof.puuid = encrypted_puuid.to_string();
     }
 }
 
@@ -118,19 +118,13 @@ fn emit_goals_updated(app: &AppHandle) {
 
 #[tauri::command]
 pub fn get_app_state(state: State<'_, Arc<SharedState>>) -> AppResult<AppRuntimeState> {
-    state
-        .runtime
-        .lock()
-        .map(|s| s.clone())
-        .map_err(|e| AppError::Storage(e.to_string()))
+    Ok(state.runtime.lock().clone())
 }
 
 #[tauri::command]
 pub async fn sync_ddragon(state: State<'_, Arc<SharedState>>) -> AppResult<String> {
     let patch = riot_api::fetch_latest_ddragon_patch(&state.riot_web_client).await?;
-    if let Ok(mut rt) = state.runtime.lock() {
-        rt.patch_version = patch.clone();
-    }
+    state.runtime.lock().patch_version = patch.clone();
     Ok(patch)
 }
 
@@ -155,16 +149,13 @@ pub async fn fetch_summoner_profile(
     let shared = state.inner().clone();
     let prof_for_db = profile.clone();
     let _ = run_blocking(&shared, move |s| {
-        if let Ok(conn) = s.db.lock() {
-            record_lp_if_changed(&conn, &prof_for_db, recent_win, match_id);
-        }
+        let conn = s.db.lock();
+        record_lp_if_changed(&conn, &prof_for_db, recent_win, match_id);
         Ok(())
     })
     .await;
 
-    if let Ok(mut rt) = state.runtime.lock() {
-        rt.summoner_profile = Some(profile.clone());
-    }
+    state.runtime.lock().summoner_profile = Some(profile.clone());
     Ok(profile)
 }
 
@@ -173,27 +164,23 @@ pub async fn get_lcu_profile(
     state: State<'_, Arc<SharedState>>,
     region: String,
 ) -> AppResult<SummonerProfileSummary> {
-    let install_path = state
-        .install_path
-        .read()
-        .map(|p| p.clone())
-        .unwrap_or_default();
-    let creds = lcu::discover_lockfile(&install_path).ok_or_else(|| {
-        AppError::Lcu("League Client not detected. Open League of Legends first.".to_string())
-    })?;
-    let profile = lcu::fetch_lcu_profile(&state.loopback_client, &creds, &region).await?;
     let shared = state.inner().clone();
+    let creds = run_blocking(&shared, |s| {
+        let install_path = s.get_cached_settings().lol_install_path;
+        lcu::discover_lockfile(&install_path).ok_or_else(|| {
+            AppError::Lcu("League Client not detected. Open League of Legends first.".to_string())
+        })
+    })
+    .await?;
+    let profile = lcu::fetch_lcu_profile(&state.loopback_client, &creds, &region).await?;
     let prof_for_db = profile.clone();
     let _ = run_blocking(&shared, move |s| {
-        if let Ok(conn) = s.db.lock() {
-            record_lp_if_changed(&conn, &prof_for_db, None, None);
-        }
+        let conn = s.db.lock();
+        record_lp_if_changed(&conn, &prof_for_db, None, None);
         Ok(())
     })
     .await;
-    if let Ok(mut rt) = state.runtime.lock() {
-        rt.summoner_profile = Some(profile.clone());
-    }
+    state.runtime.lock().summoner_profile = Some(profile.clone());
     Ok(profile)
 }
 
@@ -204,15 +191,14 @@ pub async fn apply_runes_and_spells(
     spell1_id: u32,
     spell2_id: u32,
 ) -> AppResult<ApplyActionResult> {
-    let install_path = state
-        .install_path
-        .read()
-        .map(|p| p.clone())
-        .unwrap_or_default();
-
-    let creds = lcu::discover_lockfile(&install_path).ok_or_else(|| {
-        AppError::Lcu("League Client not detected. Open League of Legends first.".to_string())
-    })?;
+    let shared = state.inner().clone();
+    let creds = run_blocking(&shared, |s| {
+        let install_path = s.get_cached_settings().lol_install_path;
+        lcu::discover_lockfile(&install_path).ok_or_else(|| {
+            AppError::Lcu("League Client not detected. Open League of Legends first.".to_string())
+        })
+    })
+    .await?;
 
     let message =
         lcu::apply_runes_and_spells(&state.loopback_client, &creds, &runes, spell1_id, spell2_id)
@@ -305,7 +291,7 @@ pub async fn sync_recent_matches(
         let mid_check = match_id.clone();
         let p_check = effective_puuid.clone();
         let cached = run_blocking(&shared, move |s| {
-            let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+            let conn = s.db.lock();
             let found = storage::get_cached_match_detail(&conn, &mid_check, &p_check)?;
             if let Some(ref detail) = found {
                 if detail
@@ -375,10 +361,10 @@ pub async fn sync_recent_matches(
         let active_timings = state
             .active_pack_cache
             .read()
-            .ok()
-            .and_then(|g| g.as_ref().map(|p| p.payload.objective_timings.clone()));
+            .as_ref()
+            .map(|p| p.payload.objective_timings.clone());
         run_blocking(&shared, move |s| {
-            let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+            let conn = s.db.lock();
             storage::cache_match_record_with_timings(
                 &conn,
                 &mid_save,
@@ -406,10 +392,7 @@ pub async fn get_cached_matches(
 ) -> AppResult<Vec<Value>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         let (_summaries, details) = storage::list_cached_matches(&conn, puuid.as_deref(), 30)?;
         if details.is_empty() {
             if let Some(ref p) = puuid {
@@ -430,10 +413,7 @@ pub async fn get_climb_goals(
 ) -> AppResult<Vec<ClimbGoalRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::list_climb_goals(&conn)
     })
     .await
@@ -447,7 +427,7 @@ pub async fn upsert_climb_goal(
 ) -> AppResult<()> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::upsert_climb_goal(&conn, &goal)
     })
     .await?;
@@ -463,7 +443,7 @@ pub async fn delete_climb_goal(
 ) -> AppResult<()> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::delete_climb_goal(&conn, &goal_id)
     })
     .await?;
@@ -479,7 +459,7 @@ pub async fn set_focus_goal(
 ) -> AppResult<Vec<ClimbGoalRecord>> {
     let shared = state.inner().clone();
     let goals = run_blocking(&shared, move |s| {
-        let mut conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let mut conn = s.db.lock();
         storage::set_focus_goal(&mut conn, &goal_id)
     })
     .await?;
@@ -495,18 +475,20 @@ pub async fn refresh_high_elo_meta(
     patch: Option<String>,
 ) -> AppResult<Value> {
     let auth = resolve_riot_auth(&state)?;
-    let cached_pack = state.active_pack_cache.read().ok().and_then(|g| g.clone());
+    let cached_pack = state.active_pack_cache.read().clone();
     let pack_patch = cached_pack.map(|p| p.patch).or_else(|| {
         patch_pack::load_active_patch_pack(&state.pack_dir)
             .ok()
             .map(|p| p.patch)
     });
-    let runtime_patch = state
-        .runtime
-        .lock()
-        .ok()
-        .map(|r| r.patch_version.clone())
-        .filter(|p| !p.trim().is_empty());
+    let runtime_patch = {
+        let patch_str = state.runtime.lock().patch_version.clone();
+        if patch_str.trim().is_empty() {
+            None
+        } else {
+            Some(patch_str)
+        }
+    };
     let active_patch = patch
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
@@ -520,7 +502,7 @@ pub async fn refresh_high_elo_meta(
     let patch_for_samples = active_patch.clone();
     let region_for_samples = region.clone();
     let existing_samples = run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::load_high_elo_match_samples(&conn, &patch_for_samples, &region_for_samples)
     })
     .await?;
@@ -538,7 +520,7 @@ pub async fn refresh_high_elo_meta(
     let val = serde_json::to_value(&snap).map_err(|e| AppError::Storage(e.to_string()))?;
     let val_save = val.clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         if !new_samples.is_empty() {
             storage::save_high_elo_match_samples(&conn, &region, &new_samples)?;
         }
@@ -557,10 +539,7 @@ pub async fn get_cached_meta_snapshot(
 ) -> AppResult<Option<Value>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::load_meta_snapshot_for(&conn, patch.as_deref(), region.as_deref())
     })
     .await
@@ -570,10 +549,7 @@ pub async fn get_cached_meta_snapshot(
 pub async fn get_lp_history(state: State<'_, Arc<SharedState>>) -> AppResult<Vec<LpHistoryRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::list_lp_history(&conn, 20)
     })
     .await
@@ -587,10 +563,7 @@ pub async fn get_personal_learning_snapshot(
 ) -> AppResult<storage::PersonalLearningSummary> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         let effective_puuid = puuid
             .as_deref()
             .map(str::trim)
@@ -608,7 +581,7 @@ pub async fn save_focus_checkin(
 ) -> AppResult<()> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::save_focus_checkin(&conn, &checkin)
     })
     .await
@@ -622,10 +595,7 @@ pub async fn list_focus_checkins(
 ) -> AppResult<Vec<FocusCheckinRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::list_focus_checkins(&conn, role.as_deref(), limit.unwrap_or(20))
     })
     .await
@@ -639,10 +609,7 @@ pub async fn list_matchup_notes(
 ) -> AppResult<Vec<MatchupNoteRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::list_matchup_notes(&conn, role.as_deref(), my_champion.as_deref())
     })
     .await
@@ -658,7 +625,7 @@ pub async fn upsert_matchup_note(
 ) -> AppResult<MatchupNoteRecord> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::upsert_matchup_note(&conn, &role, &my_champion, &enemy_champion, &note)
     })
     .await
@@ -668,7 +635,7 @@ pub async fn upsert_matchup_note(
 pub async fn delete_matchup_note(state: State<'_, Arc<SharedState>>, id: String) -> AppResult<()> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::delete_matchup_note(&conn, &id)
     })
     .await

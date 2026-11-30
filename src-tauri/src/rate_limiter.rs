@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use reqwest::header::HeaderMap;
@@ -11,19 +11,39 @@ struct BucketState {
     last_request_at: Option<Instant>,
 }
 
-/// Shared rate-limit coordinator for official Riot Web API routes.
-/// Honors HTTP 429 `Retry-After` headers and enforces conservative global/bucket pacing.
 #[derive(Debug, Default)]
+struct LimiterInner {
+    buckets: HashMap<String, BucketState>,
+    window_timestamps: VecDeque<Instant>,
+}
+
+/// Shared rate-limit coordinator for official Riot Web API routes.
+/// Honors HTTP 429 `Retry-After` headers and enforces conservative global, bucket, and 120s sliding-window pacing.
+#[derive(Debug)]
 pub struct RiotRateLimiter {
-    buckets: Mutex<HashMap<String, BucketState>>,
+    inner: Mutex<LimiterInner>,
     min_spacing: Duration,
+    window: Duration,
+    max_requests: usize,
+}
+
+impl Default for RiotRateLimiter {
+    fn default() -> Self {
+        Self::with_default_pacing()
+    }
 }
 
 impl RiotRateLimiter {
     pub fn new(min_spacing: Duration) -> Self {
+        Self::new_with_window(min_spacing, Duration::from_secs(120), 95)
+    }
+
+    pub fn new_with_window(min_spacing: Duration, window: Duration, max_requests: usize) -> Self {
         Self {
-            buckets: Mutex::new(HashMap::new()),
+            inner: Mutex::new(LimiterInner::default()),
             min_spacing,
+            window,
+            max_requests,
         }
     }
 
@@ -31,13 +51,31 @@ impl RiotRateLimiter {
         Self::new(Duration::from_millis(65))
     }
 
-    /// Waits for any active cooldown or minimum spacing window on global and bucket limits.
+    /// Waits for any active cooldown, minimum spacing, or sliding-window cap on global and bucket limits.
     pub async fn acquire(&self, bucket: &str) {
         loop {
             let wait_duration = {
-                let mut map = self.buckets.lock().await;
+                let mut state = self.inner.lock().await;
                 let now = Instant::now();
-                let global_state = map.get("global");
+                while state
+                    .window_timestamps
+                    .front()
+                    .is_some_and(|t| now.saturating_duration_since(*t) >= self.window)
+                {
+                    state.window_timestamps.pop_front();
+                }
+                let window_wait = if self.max_requests > 0
+                    && state.window_timestamps.len() >= self.max_requests
+                {
+                    state
+                        .window_timestamps
+                        .front()
+                        .and_then(|oldest| (*oldest + self.window).checked_duration_since(now))
+                } else {
+                    None
+                };
+
+                let global_state = state.buckets.get("global");
                 let global_wait = global_state
                     .and_then(|s| s.blocked_until)
                     .and_then(|until| until.checked_duration_since(now));
@@ -46,24 +84,41 @@ impl RiotRateLimiter {
                     .map(|last| last + self.min_spacing)
                     .and_then(|until| until.checked_duration_since(now));
 
-                let entry = map.entry(bucket.to_string()).or_default();
-                let bucket_wait = entry
-                    .blocked_until
+                let bucket_wait = state
+                    .buckets
+                    .get(bucket)
+                    .and_then(|s| s.blocked_until)
                     .and_then(|until| until.checked_duration_since(now));
-                let spacing_wait = entry
-                    .last_request_at
+                let spacing_wait = state
+                    .buckets
+                    .get(bucket)
+                    .and_then(|s| s.last_request_at)
                     .map(|last| last + self.min_spacing)
                     .and_then(|until| until.checked_duration_since(now));
 
-                let next_wait = [global_wait, global_spacing, bucket_wait, spacing_wait]
-                    .into_iter()
-                    .flatten()
-                    .max();
+                let next_wait = [
+                    global_wait,
+                    global_spacing,
+                    bucket_wait,
+                    spacing_wait,
+                    window_wait,
+                ]
+                .into_iter()
+                .flatten()
+                .max();
 
                 if next_wait.is_none() {
-                    entry.last_request_at = Some(now);
-                    let global_mut = map.entry("global".to_string()).or_default();
-                    global_mut.last_request_at = Some(now);
+                    state
+                        .buckets
+                        .entry(bucket.to_string())
+                        .or_default()
+                        .last_request_at = Some(now);
+                    state
+                        .buckets
+                        .entry("global".to_string())
+                        .or_default()
+                        .last_request_at = Some(now);
+                    state.window_timestamps.push_back(now);
                     None
                 } else {
                     next_wait
@@ -81,11 +136,11 @@ impl RiotRateLimiter {
     pub async fn record_rate_limit(&self, bucket: &str, retry_after_secs: u64, is_app_limit: bool) {
         let clamped = retry_after_secs.clamp(1, 120);
         let until = Instant::now() + Duration::from_secs(clamped);
-        let mut map = self.buckets.lock().await;
-        let entry = map.entry(bucket.to_string()).or_default();
+        let mut state = self.inner.lock().await;
+        let entry = state.buckets.entry(bucket.to_string()).or_default();
         entry.blocked_until = Some(until);
         if is_app_limit {
-            let global = map.entry("global".to_string()).or_default();
+            let global = state.buckets.entry("global".to_string()).or_default();
             global.blocked_until = Some(until);
         }
     }
@@ -97,8 +152,8 @@ impl RiotRateLimiter {
         {
             let cooldown = proportional_backoff_duration(window_secs, true);
             let until = Instant::now() + cooldown;
-            let mut map = self.buckets.lock().await;
-            let global = map.entry("global".to_string()).or_default();
+            let mut state = self.inner.lock().await;
+            let global = state.buckets.entry("global".to_string()).or_default();
             if global.blocked_until.is_none_or(|prev| prev < until) {
                 global.blocked_until = Some(until);
             }
@@ -107,8 +162,8 @@ impl RiotRateLimiter {
         {
             let cooldown = proportional_backoff_duration(window_secs, false);
             let until = Instant::now() + cooldown;
-            let mut map = self.buckets.lock().await;
-            let entry = map.entry(bucket.to_string()).or_default();
+            let mut state = self.inner.lock().await;
+            let entry = state.buckets.entry(bucket.to_string()).or_default();
             if entry.blocked_until.is_none_or(|prev| prev < until) {
                 entry.blocked_until = Some(until);
             }
@@ -212,5 +267,20 @@ mod tests {
         let start = Instant::now();
         limiter.acquire("match-v5").await;
         assert!(start.elapsed() >= Duration::from_millis(900));
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_enforces_sliding_window_cap() {
+        let limiter = RiotRateLimiter::new_with_window(
+            Duration::from_millis(1),
+            Duration::from_millis(90),
+            3,
+        );
+        let start = Instant::now();
+        limiter.acquire("summoner-v4").await;
+        limiter.acquire("summoner-v4").await;
+        limiter.acquire("summoner-v4").await;
+        limiter.acquire("summoner-v4").await;
+        assert!(start.elapsed() >= Duration::from_millis(80));
     }
 }

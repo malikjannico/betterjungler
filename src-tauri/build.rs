@@ -21,6 +21,7 @@ fn main() {
             "save_ai_api_key",
             "generate_ai_debrief",
             "test_ai_connection",
+            "list_ai_models",
             "validate_ai_response",
             "submit_ai_feedback",
             "update_overlay_preferences",

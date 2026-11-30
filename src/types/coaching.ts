@@ -57,6 +57,17 @@ export interface JungleRoute {
   steps: JungleRouteStep[];
 }
 
+export interface JungleFormVariant {
+  id: 'rhaast' | 'shadow_assassin';
+  label: string;
+  damageProfile: DamageProfile;
+  championClass: ChampionClass;
+  recommendedRunes: RunePageSpec;
+  coreItemIds: number[];
+  situationalItemIds: number[];
+  bootItemId: number;
+}
+
 export interface JungleChampionProfile {
   championId: number;
   key: string;
@@ -75,12 +86,14 @@ export interface JungleChampionProfile {
   weakIntoIds: number[];
   synergizesWithIds: number[];
   recommendedSpells: [number, number]; // [spell1Id, spell2Id]
+  recommendedJunglePet?: 1101 | 1102 | 1103;
   recommendedRunes: RunePageSpec;
   coreItemIds: number[];
   situationalItemIds: number[];
   bootItemId: number;
   fullBuildBootReplacementId: number;
   preferredFirstClear: 'full_clear' | 'three_camp_gank';
+  formVariants?: JungleFormVariant[];
 }
 
 export interface ChampionMetaEntry {
@@ -254,6 +267,10 @@ export interface AdaptiveBuildPlan {
   threats: ThreatAssessment;
   nextItem: ItemRecommendation | null;
   upcomingQueue: ItemRecommendation[];
+  junglePetAdvice?: {
+    item: ItemMetadata;
+    reason: string;
+  } | null;
   trinketAdvice: {
     item: ItemMetadata;
     reason: string;
@@ -423,7 +440,7 @@ export type DemoScenarioId =
   | 'in_game_mid'
   | 'in_game_full_build';
 
-export type AiProvider = 'off' | 'gemini' | 'openai' | 'ollama';
+export type AiProvider = 'off' | 'gemini' | 'openai' | 'anthropic' | 'ollama';
 
 export type HudCorner =
   | 'beside-minimap'
@@ -554,7 +571,7 @@ export interface MatchRecordingBundle {
   replayApiEnabled: boolean;
 }
 
-export type HudLayoutPreset = 'minimap_cluster' | 'left_stack' | 'minimal' | 'focus';
+export type HudLayoutPreset = 'minimap_cluster' | 'left_stack' | 'minimal' | 'focus' | 'glance';
 export type AppThemeMode = 'dark' | 'high-contrast' | 'light' | 'system';
 export type ColorblindMode = 'none' | 'deuteranopia' | 'protanopia' | 'tritanopia';
 
@@ -586,6 +603,7 @@ export interface AiCoachConfig {
   hasApiKey: boolean;
   hasGeminiKey?: boolean;
   hasOpenaiKey?: boolean;
+  hasAnthropicKey?: boolean;
 }
 
 export interface UserSettings {
@@ -964,6 +982,7 @@ export interface MistakeSignatureInsight {
   hitRatePct: number;
   wilsonLowerBoundPct: number;
   baseRatePct: number;
+  confidencePct?: number;
   drill: string;
   recentTimestamps: number[];
 }

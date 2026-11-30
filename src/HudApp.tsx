@@ -2,7 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
 import { computeAdcPersonalLearningSnapshot } from './domain/adc/adcDetectors';
 import { applyAppearancePreferencesToDocument } from './domain/hudModel';
-import { deriveLiveCoachingPipeline } from './domain/livePipeline';
+import {
+  computeSlowPlanSignature,
+  deriveLiveCoachingPipeline,
+  deriveSlowLivePlans,
+  type SlowLivePlans,
+} from './domain/livePipeline';
 import { resolveSelfPlayer } from './domain/liveCoachEngine';
 import { computePersonalLearningSnapshot } from './domain/personalLearningEngine';
 import { setActiveKnowledgePackPayload } from './domain/patchKnowledgeEngine';
@@ -31,6 +36,7 @@ import {
 import type {
   ActivePatchPackStatus,
   AudioCalloutsMode,
+  HudLayoutPreset,
   HudSafeZone,
   HudScalePercent,
   HudWidgetMap,
@@ -71,6 +77,7 @@ export function HudApp() {
   const [hotkey, setHotkey] = useState('Alt+J');
   const [hudLocked, setHudLockedState] = useState(true);
   const [hudWidgets, setHudWidgets] = useState<HudWidgetMap>(DEFAULT_HUD_WIDGETS);
+  const [hudLayoutPreset, setHudLayoutPreset] = useState<HudLayoutPreset>('minimap_cluster');
   const hudWidgetsRef = useRef<HudWidgetMap>(hudWidgets);
   hudWidgetsRef.current = hudWidgets;
   const [targetDivision, setTargetDivision] = useState('PLATINUM IV');
@@ -158,6 +165,7 @@ export function HudApp() {
         setAudioCalloutsMode(s.audioCalloutsMode ?? 'chime');
         setHudFocusFadeStreak(s.hudFocusFadeStreak ?? 3);
         setCustomSafeZones(s.customSafeZones ?? []);
+        if (s.hudLayoutPreset) setHudLayoutPreset(s.hudLayoutPreset);
         applyAppearancePreferencesToDocument({
           theme: s.theme,
           colorblindMode: s.colorblindMode,
@@ -208,6 +216,9 @@ export function HudApp() {
       if (prefs.hudWidgets) {
         hudWidgetsRef.current = prefs.hudWidgets;
         setHudWidgets(prefs.hudWidgets);
+      }
+      if (prefs.hudLayoutPreset) {
+        setHudLayoutPreset(prefs.hudLayoutPreset);
       }
       if (typeof prefs.showAdaptiveBuilds === 'boolean') {
         setShowAdaptiveBuilds(prefs.showAdaptiveBuilds);
@@ -329,11 +340,44 @@ export function HudApp() {
     [runtimeState.liveGame]
   );
 
+  const csAllyRoles = useMemo(
+    () => (runtimeState.champSelect ? extractRoleMap(runtimeState.champSelect.myTeam) : undefined),
+    [runtimeState.champSelect]
+  );
+  const csEnemyRoles = useMemo(
+    () => (runtimeState.champSelect ? extractRoleMap(runtimeState.champSelect.theirTeam) : undefined),
+    [runtimeState.champSelect]
+  );
+  const mapSide =
+    runtimeState.champSelect?.mapSide ?? (selfLivePlayer?.team === 'CHAOS' ? 'red' : 'blue');
+
+  const slowPlanSig = computeSlowPlanSignature({
+    phase: runtimeState.phase,
+    playedRole: livePlayedRole,
+    mapSide,
+    liveGame: runtimeState.liveGame,
+    allyRoles: csAllyRoles,
+    enemyRoles: csEnemyRoles,
+  });
+
+  const slowPlanCacheRef = useRef<SlowLivePlans | null>(null);
+  const slowPlans = useMemo(() => {
+    if (slowPlanCacheRef.current?.signature === slowPlanSig) {
+      return slowPlanCacheRef.current;
+    }
+    const next = deriveSlowLivePlans({
+      phase: runtimeState.phase,
+      playedRole: livePlayedRole,
+      mapSide,
+      liveGame: runtimeState.liveGame,
+      allyRoles: csAllyRoles,
+      enemyRoles: csEnemyRoles,
+    });
+    slowPlanCacheRef.current = next;
+    return next;
+  }, [slowPlanSig, runtimeState.phase, livePlayedRole, mapSide, runtimeState.liveGame, csAllyRoles, csEnemyRoles]);
+
   const pipeline = useMemo(() => {
-    const cs = runtimeState.champSelect;
-    const csAllyRoles = cs ? extractRoleMap(cs.myTeam) : undefined;
-    const csEnemyRoles = cs ? extractRoleMap(cs.theirTeam) : undefined;
-    const mapSide = cs?.mapSide ?? (selfLivePlayer?.team === 'CHAOS' ? 'red' : 'blue');
     return deriveLiveCoachingPipeline({
       phase: runtimeState.phase,
       liveGame: liveGameSynced,
@@ -341,6 +385,8 @@ export function HudApp() {
       mapSide,
       allyRoles: csAllyRoles,
       enemyRoles: csEnemyRoles,
+      existingWinPlan: slowPlans.winPlan,
+      existingAdcPlan: slowPlans.adcWinPlan,
       personalLearning,
       adcPersonalLearning,
       objectiveTimings: patchPackStatus?.payload.objectiveTimings,
@@ -349,20 +395,26 @@ export function HudApp() {
       targetDivision,
       hotkey,
       focusGoalTitle,
+      focusGoalHitsStreak,
+      hudFocusFadeStreak,
       showAdaptiveBuilds,
     });
   }, [
-    runtimeState.champSelect,
     runtimeState.phase,
     liveGameSynced,
     livePlayedRole,
-    selfLivePlayer?.team,
+    mapSide,
+    csAllyRoles,
+    csEnemyRoles,
+    slowPlans,
     personalLearning,
     adcPersonalLearning,
     patchPackStatus,
     targetDivision,
     hotkey,
     focusGoalTitle,
+    focusGoalHitsStreak,
+    hudFocusFadeStreak,
     showAdaptiveBuilds,
   ]);
 
@@ -468,6 +520,10 @@ export function HudApp() {
         customSafeZones={customSafeZones}
         showAdaptiveBuilds={showAdaptiveBuilds}
         bookmarkToast={bookmarkToast}
+        precomputedModel={
+          topHudCue === (macroCues[0] ?? null) ? pipeline.hudModel : null
+        }
+        hudLayoutPreset={hudLayoutPreset}
         onSaveWidgets={(next) => {
           hudWidgetsRef.current = next;
           setHudWidgets(next);

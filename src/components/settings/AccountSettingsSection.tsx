@@ -788,7 +788,7 @@ export function AccountSettingsSection({
       >
         <SettingsRow
           label="Delete All Local Data"
-          description="Resets BetterJungler to a clean slate. Recorded MP4 video files in AppData remain untouched unless deleted in VOD Review."
+          description="Resets BetterJungler to a clean slate, wiping SQLite caches, Credential Manager secrets, recorded MP4 files, cached patch packs, and local logs."
         >
           {!confirmResetAll ? (
             <M3Button

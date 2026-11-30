@@ -11,7 +11,7 @@ import type {
 import type { MatchSummaryRecord, MatchV5Detail } from '../types/riot';
 
 const RIOT_MAP_MAX = 14870;
-const KEY_SPAWN_SECONDS = [175, 300, 480, 900, 1200];
+const KEY_SPAWN_SECONDS = [300, 480, 900, 1200];
 
 export function isJungleMatch(match: { role?: string | null }): boolean {
   const normalized = (match.role ?? '').trim().toUpperCase();

@@ -34,9 +34,10 @@ pub fn validate_lol_install_path(raw: &str) -> AppResult<PathBuf> {
     if canon_str.starts_with(r"\\?\UNC\")
         || canon_str.starts_with(r"\\?\unc\")
         || canon_str.starts_with("//")
+        || !crate::lcu::is_local_fixed_drive_path(&canon)
     {
         return Err(AppError::SecurityPolicy(
-            "League install path cannot resolve to a network UNC share.".to_string(),
+            "League install path must point to a local fixed drive (network/removable drives rejected).".to_string(),
         ));
     }
     let has_client = canon.join("LeagueClient.exe").is_file();

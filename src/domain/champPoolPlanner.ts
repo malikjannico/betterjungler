@@ -144,7 +144,7 @@ export function buildChampionPoolPlan(
     toSlot(
       'Primary Carry',
       primary,
-      primary.games > 0
+      primary.games >= 3
         ? `Best shrunk impact (${primary.winRatePct}% across ${primary.games} ${role === 'bottom' ? 'ADC' : 'Jungle'} games).`
         : `High-ceiling ${primary.tier}-tier meta carry for consistent solo queue tempo.`
     ),

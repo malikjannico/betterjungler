@@ -58,7 +58,11 @@ export const DEFAULT_SMITE_THRESHOLDS: SmiteThresholdsConfig = {
 // Completed MR / Armor / Pen items (exclude components like Hexdrinker 3155 so finishing Maw 3156 still recommends)
 const MR_ITEM_IDS = new Set([3111, 3156, 2504, 8020, 6664, 3102]);
 const ARMOR_ITEM_IDS = new Set([3047, 3068, 3075, 3143, 3110, 6333, 3157, 3026, 3742]);
-const PEN_ITEM_IDS = new Set([3071, 3153, 6694, 3036, 3033, 3302, 3135, 3137, 8010, 6653]);
+const ARMOR_PEN_ITEM_IDS = new Set([3071, 6694, 3036, 3033, 3302]);
+const MAGIC_PEN_ITEM_IDS = new Set([3135, 3137, 8010]);
+const KAYN_ASSASSIN_ITEM_IDS = new Set([3142, 6697, 6698, 3814, 2520, 3134, 2020]);
+const KAYN_RHAAST_ITEM_IDS = new Set([6692, 6610, 3071, 3044]);
+const WARD_HOP_CHAMPION_IDS = new Set([64, 24]); // Lee Sin, Jax keep Stealth Ward for W/Q hops
 
 export function resolveSelfPlayer(liveData: LiveGameData): LivePlayer | null {
   const activeRiotId = (
@@ -577,9 +581,31 @@ export function computeAdaptiveBuild(
   // Build adaptive candidate queue
   const queueIds: Array<{ id: number; reason: string }> = [];
 
-  const resolvedProfileBuild = profile
+  let resolvedProfileBuild = profile
     ? resolveChampionBuildForProfile(profile.championId, profile, 'JUNGLE')
     : null;
+
+  // Select Kayn form variant (Shadow Assassin vs Rhaast) from live runes, items, or enemy comp
+  if (profile?.championId === 141 && profile.formVariants && profile.formVariants.length >= 2) {
+    const keystoneId = liveData.activePlayer.fullRunes?.keystone?.id;
+    const hasAssassinItems = [...ownedIds].some((id) => KAYN_ASSASSIN_ITEM_IDS.has(id));
+    const hasRhaastItems = [...ownedIds].some((id) => KAYN_RHAAST_ITEM_IDS.has(id));
+    const wantsAssassin =
+      keystoneId === 8128 ||
+      (hasAssassinItems && !hasRhaastItems) ||
+      (!hasRhaastItems && !threats.tankThreat && !threats.armorStackingThreat);
+    const chosenVariant = profile.formVariants.find((v) =>
+      wantsAssassin ? v.id === 'shadow_assassin' : v.id === 'rhaast'
+    );
+    if (chosenVariant) {
+      resolvedProfileBuild = {
+        coreItemIds: chosenVariant.coreItemIds,
+        situationalItemIds: chosenVariant.situationalItemIds,
+        bootItemId: chosenVariant.bootItemId,
+        filteredItemIds: resolvedProfileBuild?.filteredItemIds ?? [],
+      };
+    }
+  }
 
   if (resolvedProfileBuild) {
     // Core items first (filtered against active patch-pack overrides & live Data Dragon availability)
@@ -687,7 +713,9 @@ export function computeAdaptiveBuild(
     queueIds.push(...defensivePivots);
   }
 
-  const hasPen = [...ownedIds].some((id) => PEN_ITEM_IDS.has(id));
+  const hasPen = [...ownedIds].some((id) =>
+    isAp ? MAGIC_PEN_ITEM_IDS.has(id) : ARMOR_PEN_ITEM_IDS.has(id)
+  );
   if (!hasPen) {
     let penPivot: { id: number; reason: string } | null = null;
     if (isAp && threats.mrStackingThreat) {
@@ -762,21 +790,30 @@ export function computeAdaptiveBuild(
     .reduce((sum, p) => sum + p.scores.kills, 0);
   const enemyKills = enemies.reduce((sum, p) => sum + p.scores.kills, 0);
 
+  const keepsWardForHop = profile ? WARD_HOP_CHAMPION_IDS.has(profile.championId) : false;
+
   let trinketAdvice = {
     item: stealth,
-    reason: 'Keep Stealth Ward for 1:15 tracking & early river protection.',
+    reason: keepsWardForHop
+      ? 'Keep Stealth Ward for W/Q ward-hop mobility and escapes; clear vision with Control Wards.'
+      : 'Keep Stealth Ward for 1:15 tracking & early river protection.',
   };
-  if (gameTime >= 260 && ownedTrinketId !== 3364 && !(gameTime > 1500 && enemyKills - allyKills >= 8)) {
+  if (
+    !keepsWardForHop &&
+    gameTime >= 260 &&
+    ownedTrinketId !== 3364 &&
+    !(gameTime > 1500 && enemyKills - allyKills >= 8)
+  ) {
     trinketAdvice = {
       item: oracle,
       reason: 'Switch to Oracle Lens to sweep gank bushes and deny Dragon/Baron pit vision.',
     };
-  } else if (gameTime > 1500 && enemyKills - allyKills >= 8) {
+  } else if (!keepsWardForHop && gameTime > 1500 && enemyKills - allyKills >= 8) {
     trinketAdvice = {
       item: farsight,
       reason: 'Behind late-game: Farsight checks Baron/Elder safely without face-checking.',
     };
-  } else if (ownedTrinketId === 3364) {
+  } else if (!keepsWardForHop && ownedTrinketId === 3364) {
     trinketAdvice = {
       item: oracle,
       reason: 'Oracle Lens active — sweep before every objective and lane flank.',
@@ -861,10 +898,25 @@ export function computeAdaptiveBuild(
     }
   }
 
+  const recommendedPetItem =
+    profile?.recommendedJunglePet !== undefined
+      ? ITEM_CATALOG[profile.recommendedJunglePet]
+      : undefined;
+  const ownsPetItem = ownedIds.has(1101) || ownedIds.has(1102) || ownedIds.has(1103);
+  const junglePetAdvice = recommendedPetItem
+    ? {
+        item: recommendedPetItem,
+        reason: ownsPetItem
+          ? 'Jungle companion equipped — farm 40 treats for evolved Smite upgrade.'
+          : 'Recommended starter companion at 0:00 for optimal clear tempo & teamfights.',
+      }
+    : undefined;
+
   return {
     threats,
     nextItem: recommendations[0] ?? null,
     upcomingQueue: recommendations.slice(1, 4),
+    junglePetAdvice,
     trinketAdvice,
     consumableAdvice,
     isFullBuild,

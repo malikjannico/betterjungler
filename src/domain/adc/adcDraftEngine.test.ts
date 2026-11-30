@@ -39,6 +39,7 @@ const LUX = 99;
 
 const VERIFIED_ADC_IDS = [
   222, 145, 51, 81, 202, 22, 21, 236, 67, 119, 498, 18, 15, 110, 523, 221, 360, 96, 29, 901, 42, 804,
+  115, 147, 50, 30, 910,
 ];
 
 const VERIFIED_SUPPORT_IDS = [
@@ -154,7 +155,7 @@ describe('support synergy', () => {
       allyChampionIds: [LULU],
       enemyChampionIds: [],
       bannedChampionIds: [],
-      limit: 22,
+      limit: 30,
     });
     const rank = (recs: typeof withLulu, id: number) => recs.findIndex((r) => r.champion.championId === id);
     expect(rank(withLulu, JINX)).toBeLessThan(rank(withLulu, DRAVEN));
@@ -167,7 +168,7 @@ describe('support synergy', () => {
       allyChampionIds: [LEONA],
       enemyChampionIds: [],
       bannedChampionIds: [],
-      limit: 22,
+      limit: 30,
     });
     expect(rank(withLeona, DRAVEN)).toBeLessThan(rank(withLeona, KOGMAW));
     expect(withLeona.every((r) => r.supportSynergy?.supportId === LEONA)).toBe(true);
@@ -232,7 +233,7 @@ describe('2v2 bot matchup & Solo/Duo anonymity labelling', () => {
       allyChampionIds: [NAUTILUS],
       enemyChampionIds: [CAITLYN, LUX],
       bannedChampionIds: [],
-      limit: 22,
+      limit: 30,
     });
     for (const rec of recs) {
       expect(rec.botMatchup?.enemy.confidence).toBe('likely');
@@ -250,7 +251,7 @@ describe('recommendAdcPicks', () => {
       allyChampionIds: [64, CORKI, LULU],
       enemyChampionIds: [MISS_FORTUNE, LEONA],
       bannedChampionIds: [CAITLYN, KAISA, 0, -1],
-      limit: 22,
+      limit: 30,
     });
     const ids = recs.map((r) => r.champion.championId);
     for (const id of [CAITLYN, KAISA, CORKI, MISS_FORTUNE]) expect(ids).not.toContain(id);
@@ -298,7 +299,7 @@ describe('recommendAdcPicks', () => {
         champions: [],
         bottomChampions: [{ championId: VAYNE, games: 100, wins: 62, winRate: 62, topItemIds: [] }],
       },
-      limit: 22,
+      limit: 30,
     });
     const vayne = recs.find((r) => r.champion.championId === VAYNE);
     expect(vayne?.breakdown.meta).toBeGreaterThan(Math.round(((82 - 75) / 25) * 30));
@@ -316,7 +317,7 @@ describe('recommendAdcPicks', () => {
         [JINX]: { games: 10, wins: 3 },
         [CAITLYN]: { games: 10, wins: 5 },
       },
-      limit: 22,
+      limit: 30,
     });
     const vayne = recs.find((r) => r.champion.championId === VAYNE);
     const jinx = recs.find((r) => r.champion.championId === JINX);
@@ -327,7 +328,7 @@ describe('recommendAdcPicks', () => {
   });
 
   it('nudges picks that support the active match focus goal', () => {
-    const base = { allyChampionIds: [], enemyChampionIds: [], bannedChampionIds: [], limit: 22 };
+    const base = { allyChampionIds: [], enemyChampionIds: [], bannedChampionIds: [], limit: 30 };
     const neutral = recommendAdcPicks(base);
     const focused = recommendAdcPicks({ ...base, focusMetric: 'deathsPre14' });
     const mastery = (recs: typeof neutral, id: number) =>
@@ -352,7 +353,7 @@ describe('ADC team needs', () => {
       allyChampionIds: [876, 28, LULU],
       enemyChampionIds: [],
       bannedChampionIds: [],
-      limit: 22,
+      limit: 30,
     });
     expect(recs.find((r) => r.champion.championId === JINX)?.reasons).toContain(
       'Supplies the primary AD threat for an AP-heavy draft'
@@ -364,7 +365,7 @@ describe('ADC team needs', () => {
       allyChampionIds: [234, 64, 555],
       enemyChampionIds: [],
       bannedChampionIds: [],
-      limit: 22,
+      limit: 30,
     });
     const kaisa = recs.find((r) => r.champion.championId === KAISA);
     const caitlyn = recs.find((r) => r.champion.championId === CAITLYN);
@@ -380,7 +381,7 @@ describe('ADC team needs', () => {
       allyChampionIds: [],
       enemyChampionIds: [113, LEONA, NAUTILUS],
       bannedChampionIds: [],
-      limit: 22,
+      limit: 30,
     });
     expect(recs.find((r) => r.champion.championId === VAYNE)?.reasons).toContain(
       'Core build shreds the tanky enemy frontline'
@@ -408,7 +409,7 @@ describe('ADC team needs', () => {
         champions: [{ championId: 222, games: 20, wins: 2, winRate: 10.0, topItemIds: [] }],
         bottomChampions: [{ championId: 222, games: 20, wins: 16, winRate: 80.0, topItemIds: [3032] }],
       },
-      limit: 22,
+      limit: 30,
     });
     const jinxSame = samePatchWithBottom.find((r) => r.champion.championId === JINX);
     expect(jinxSame?.reasons.some((r) => r.includes('High-Elo Sample: 80% WR (20 games)'))).toBe(true);
@@ -426,7 +427,7 @@ describe('ADC team needs', () => {
         champions: [],
         bottomChampions: [{ championId: 222, games: 20, wins: 16, winRate: 80.0, topItemIds: [3032] }],
       },
-      limit: 22,
+      limit: 30,
     });
     const jinxStale = stalePatch.find((r) => r.champion.championId === JINX);
     expect(jinxStale?.reasons.some((r) => r.includes('High-Elo Sample'))).toBe(false);
@@ -437,7 +438,7 @@ describe('ADC team needs', () => {
       allyChampionIds: [86, 61],
       enemyChampionIds: [64, 89, 111], // Lee Sin + Leona + Nautilus = heavy dive
       bannedChampionIds: [],
-      limit: 22,
+      limit: 30,
     });
     const xayah = heavyDive.find((r) => r.champion.championId === 498);
     expect(xayah?.reasons).toContain('Self-peel & mobility hold up into heavy enemy dive');
@@ -447,7 +448,7 @@ describe('ADC team needs', () => {
       allyChampionIds: [86, 61],
       enemyChampionIds: [117], // Lulu only
       bannedChampionIds: [],
-      limit: 22,
+      limit: 30,
     });
     const xayahNoDive = calmerEnemy.find((r) => r.champion.championId === 498);
     expect(xayahNoDive?.reasons).not.toContain(

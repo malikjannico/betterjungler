@@ -1,7 +1,7 @@
 import type { InferredOwnedBoot, LiveGameData, LiveItem, LivePlayer } from '../types/riot';
 
 /**
- * Tier-2 and Season 2026 Tier-3 Feats of Strength upgraded boots on Summoner's Rift.
+ * Tier-2 and Season 2026 Role-Quest upgraded Tier-3 boots on Summoner's Rift.
  * Covers standard inventory slots (`0..5`) AND Season 2026 Role Quest / 7th-8th boot slots.
  */
 export const TIER2_OR_3_BOOT_ITEM_IDS: ReadonlySet<number> = new Set([

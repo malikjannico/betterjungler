@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use parking_lot::Mutex;
 
 use serde::Serialize;
 use tauri::AppHandle;
@@ -148,7 +148,8 @@ pub async fn stage_update_for_quit(
         .ok_or_else(|| AppError::Updater("BetterJungler is already up to date.".to_string()))?;
 
     let target_version = update.version.clone();
-    if let Ok(guard) = pending.lock() {
+    {
+        let guard = pending.lock();
         if guard.as_ref().map(|p| p.version.as_str()) == Some(target_version.as_str()) {
             return Ok(target_version);
         }
@@ -159,9 +160,7 @@ pub async fn stage_update_for_quit(
         .await
         .map_err(|e| AppError::Updater(format!("Update download failed: {e}")))?;
 
-    let mut guard = pending
-        .lock()
-        .map_err(|e| AppError::Updater(format!("Pending update lock failed: {e}")))?;
+    let mut guard = pending.lock();
     *guard = Some(PendingUpdate {
         version: target_version.clone(),
         update,
@@ -177,10 +176,7 @@ pub fn apply_staged_update_if_safe(
     if !is_safe {
         return Ok(false);
     }
-    let staged = pending
-        .lock()
-        .map_err(|e| AppError::Updater(format!("Pending update lock failed: {e}")))?
-        .take();
+    let staged = pending.lock().take();
     let Some(item) = staged else {
         return Ok(false);
     };

@@ -108,7 +108,7 @@ export function inferEnemyBotLane(
 // Team needs (self-contained; independent of winConditionEngine / champSelectEngine)
 // ---------------------------------------------------------------------------
 
-const PEEL_SUPPORT_IDS: ReadonlySet<number> = new Set([201, 412, 223]);
+const PEEL_SUPPORT_IDS: ReadonlySet<number> = new Set([201, 412, 223, 526, 44, 902, 888]);
 const SELF_PEEL_MOBILE_ADC_IDS: ReadonlySet<number> = new Set([
   81, // Ezreal
   498, // Xayah
@@ -132,8 +132,8 @@ function classifyChampion(id: number): ChampTraits | null {
   const adc = findAdcChampionById(id);
   if (adc) {
     return {
-      ad: 1,
-      ap: adc.damageProfile === 'hybrid' ? 1 : 0,
+      ad: adc.damageProfile === 'ad' || adc.damageProfile === 'hybrid' ? 1 : 0,
+      ap: adc.damageProfile === 'ap' || adc.damageProfile === 'hybrid' ? 1 : 0,
       frontline: false,
       peel: false,
       dive: false,
@@ -213,7 +213,10 @@ function scoreTeamNeeds(
     points += adc.damageProfile === 'ad' ? 5 : 3;
     reasons.push('Supplies the primary AD threat for an AP-heavy draft');
   } else if (needs.adThreats >= 3 && needs.apThreats === 0) {
-    if (adc.damageProfile === 'hybrid') {
+    if (adc.damageProfile === 'ap') {
+      points += 5;
+      reasons.push('Supplies primary AP damage to balance a full-AD draft');
+    } else if (adc.damageProfile === 'hybrid') {
       points += 4;
       reasons.push('Hybrid damage softens a full-AD draft');
     } else {

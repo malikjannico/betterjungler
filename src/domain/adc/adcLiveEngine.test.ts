@@ -202,15 +202,24 @@ describe('computeAdcAdaptiveBuild', () => {
     expect(merc.affordableComponents.map((c) => c.id)).toContain(ADC_ITEM_IDS.quicksilverSash);
   });
 
-  it('pivots into Immortal Shieldbow vs fed assassins / burst', () => {
-    const data = liveGame({
+  it('protects Core 2 against generic burst and slots Shieldbow right after Core 2 (or first at 2+ items)', () => {
+    const oneItemData = liveGame({
       selfItems: JINX_FIRST_ITEM,
       enemies: [player('Zed', 'CHAOS', { kills: 6 }), player('Pyke', 'CHAOS', { kills: 4 })],
     });
-    const build = computeAdcAdaptiveBuild(data, jinx);
-    expect(build.threats.burstThreat).toBe(true);
-    expect(build.threats.assassinCount).toBe(2);
-    expect(build.nextItem?.item.id).toBe(ADC_ITEM_IDS.immortalShieldbow);
+    const oneItemBuild = computeAdcAdaptiveBuild(oneItemData, jinx);
+    expect(oneItemBuild.threats.burstThreat).toBe(true);
+    expect(oneItemBuild.threats.assassinCount).toBe(2);
+    // Core Item 2 (Infinity Edge 3031) stays ahead of generic burst defensives
+    expect(oneItemBuild.nextItem?.item.id).toBe(3031);
+    expect(allRecommendedIds(oneItemBuild)).toContain(ADC_ITEM_IDS.immortalShieldbow);
+
+    const twoItemData = liveGame({
+      selfItems: [item(3032, 0, 3000), item(3031, 1, 3500)],
+      enemies: [player('Zed', 'CHAOS', { kills: 6 }), player('Pyke', 'CHAOS', { kills: 4 })],
+    });
+    const twoItemBuild = computeAdcAdaptiveBuild(twoItemData, jinx);
+    expect(twoItemBuild.nextItem?.item.id).toBe(ADC_ITEM_IDS.immortalShieldbow);
   });
 
   it('keeps the first core item first and recommends standard ADC boots', () => {

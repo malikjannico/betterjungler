@@ -69,8 +69,22 @@ export function M3TopAppBar({
   );
 
   return (
-    <header data-tauri-drag-region className={`m3-topbar ${className ?? ''}`}>
-      <div className="m3-topbar__title" data-tauri-drag-region>
+    <header
+      data-tauri-drag-region
+      onDoubleClick={(e) => {
+        if (showWindowControls && e.target === e.currentTarget) {
+          void withCurrentWindow('toggleMaximize');
+        }
+      }}
+      className={`m3-topbar ${className ?? ''}`}
+    >
+      <div
+        className="m3-topbar__title"
+        data-tauri-drag-region
+        onDoubleClick={() => {
+          if (showWindowControls) void withCurrentWindow('toggleMaximize');
+        }}
+      >
         <h1 className="m3-title-l truncate">{title}</h1>
         {championName && (
           <M3Chip

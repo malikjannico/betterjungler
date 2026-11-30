@@ -20,8 +20,10 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use parking_lot::{Mutex, RwLock};
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -57,7 +59,7 @@ pub struct AppRuntimeState {
     pub lcu_connected: bool,
     pub live_client_connected: bool,
     pub champ_select: Option<SanitizedChampSelectSession>,
-    pub live_game: Option<Value>,
+    pub live_game: Option<Arc<Value>>,
     pub summoner_profile: Option<SummonerProfileSummary>,
     pub patch_version: String,
     pub recording_status: String,
@@ -91,7 +93,6 @@ pub struct SharedState {
     pub(crate) riot_web_client: reqwest::Client,
     pub(crate) ai_client: reqwest::Client,
     pub(crate) riot_limiter: Arc<RiotRateLimiter>,
-    pub(crate) install_path: Arc<RwLock<String>>,
     pub(crate) recordings_dir: PathBuf,
     pub(crate) legacy_recordings_dir: PathBuf,
     pub(crate) recorder: Arc<recorder::RecorderManager>,
@@ -109,22 +110,12 @@ pub struct SharedState {
 
 impl SharedState {
     pub(crate) fn get_cached_settings(&self) -> UserSettings {
-        self.settings_cache
-            .read()
-            .map(|s| s.clone())
-            .unwrap_or_default()
+        self.settings_cache.read().clone()
     }
 
     pub(crate) fn update_settings_cache(&self, settings: &UserSettings) {
-        if let Ok(mut guard) = self.settings_cache.write() {
-            *guard = settings.clone();
-        }
-        if let Ok(mut path_guard) = self.install_path.write() {
-            *path_guard = settings.lol_install_path.clone();
-        }
-        if let Ok(mut rec_guard) = self.recording_settings.write() {
-            *rec_guard = settings.recording.clone();
-        }
+        *self.settings_cache.write() = settings.clone();
+        *self.recording_settings.write() = settings.recording.clone();
     }
 
     /// Atomically loads, mutates, saves, and cache-syncs settings under the write DB lock.
@@ -132,10 +123,7 @@ impl SharedState {
     where
         F: FnOnce(&mut UserSettings) -> crate::error::AppResult<()>,
     {
-        let conn = self
-            .db
-            .lock()
-            .map_err(|e| crate::error::AppError::Storage(e.to_string()))?;
+        let conn = self.db.lock();
         let mut current =
             storage::load_settings_with_options(&conn, true, Some(&self.keyring_flags))?;
         mutate(&mut current)?;
@@ -306,6 +294,7 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
     let mut last_phase = "idle".to_string();
     let mut last_fingerprint: Option<u64> = None;
     let mut last_emit_at = Instant::now();
+    let mut last_sync_point_at: Option<(String, Instant)> = None;
 
     loop {
         let cached_settings = shared.get_cached_settings();
@@ -342,11 +331,7 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
             (None, "None".to_string())
         };
 
-        let was_in_game_pre = shared
-            .runtime
-            .lock()
-            .map(|rt| rt.phase == "in_game")
-            .unwrap_or(false);
+        let was_in_game_pre = shared.runtime.lock().phase == "in_game";
         let live_result =
             if should_poll_live_client(lcu_connected, &gameflow_phase, was_in_game_pre) {
                 live_client::poll_live_client(&shared.loopback_client).await
@@ -355,77 +340,67 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
             };
 
         let has_session = shared.recorder.has_active_session();
-        let locked_result = {
-            if let Ok(mut rt) = shared.runtime.lock() {
-                rt.lcu_connected = lcu_connected;
-                rt.gameflow_phase = gameflow_phase.clone();
+        let (mut updated_snapshot, rec_action) = {
+            let mut rt = shared.runtime.lock();
+            rt.lcu_connected = lcu_connected;
+            rt.gameflow_phase = gameflow_phase.clone();
 
-                let next_misses = if matches!(live_result, LiveClientPollResult::NotInGame) {
-                    shared
-                        .live_miss_streak
-                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
-                            Some(prev.saturating_add(1))
-                        })
-                        .unwrap_or(255)
-                        .saturating_add(1)
-                } else {
-                    0
-                };
-
-                let tr = sm.evaluate_transition(
-                    &rt.phase,
-                    lcu_connected,
-                    &gameflow_phase,
-                    champ_select.as_ref(),
-                    &live_result,
-                    next_misses,
-                    rec_settings.enabled,
-                    has_session,
-                );
-
-                if tr.miss_streak_reset {
-                    shared.live_miss_streak.store(0, Ordering::SeqCst);
-                }
-                rt.phase = tr.phase;
-                rt.live_client_connected = tr.live_client_connected;
-                if let LiveClientPollResult::Active(mut payload) = live_result {
-                    boot_tracker.observe_and_annotate(&mut payload);
-                    rt.live_game = Some(payload);
-                } else {
-                    if matches!(live_result, LiveClientPollResult::Loading)
-                        || (tr.clear_live_game
-                            && !matches!(
-                                tr.recording_action,
-                                PollerRecordingAction::SyncOrStart(_)
-                            ))
-                    {
-                        boot_tracker.reset();
-                    }
-                    if tr.clear_live_game {
-                        rt.live_game = None;
-                    }
-                    if let Some(cs) = champ_select {
-                        rt.champ_select = Some(cs);
-                    } else if tr.clear_champ_select {
-                        rt.champ_select = None;
-                    }
-                }
-
-                let misses = shared.live_miss_streak.load(Ordering::SeqCst);
-                rt.can_install_update = updater::is_safe_to_install_update(
-                    &rt.phase,
-                    &rt.gameflow_phase,
-                    rt.live_client_connected,
-                    misses,
-                );
-                Some((rt.clone(), tr.recording_action))
+            let next_misses = if matches!(live_result, LiveClientPollResult::NotInGame) {
+                shared
+                    .live_miss_streak
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
+                        Some(prev.saturating_add(1))
+                    })
+                    .unwrap_or(255)
+                    .saturating_add(1)
             } else {
-                None
+                0
+            };
+
+            let tr = sm.evaluate_transition(
+                &rt.phase,
+                lcu_connected,
+                &gameflow_phase,
+                champ_select.as_ref(),
+                &live_result,
+                next_misses,
+                rec_settings.enabled,
+                has_session,
+            );
+
+            if tr.miss_streak_reset {
+                shared.live_miss_streak.store(0, Ordering::SeqCst);
             }
-        };
-        let Some((mut updated_snapshot, rec_action)) = locked_result else {
-            tokio::time::sleep(Duration::from_millis(1800)).await;
-            continue;
+            rt.phase = tr.phase;
+            rt.live_client_connected = tr.live_client_connected;
+            if let LiveClientPollResult::Active(mut payload) = live_result {
+                boot_tracker.observe_and_annotate(&mut payload);
+                rt.live_game = Some(Arc::new(payload));
+            } else {
+                if matches!(live_result, LiveClientPollResult::Loading)
+                    || (tr.clear_live_game
+                        && !matches!(tr.recording_action, PollerRecordingAction::SyncOrStart(_)))
+                {
+                    boot_tracker.reset();
+                }
+                if tr.clear_live_game {
+                    rt.live_game = None;
+                }
+                if let Some(cs) = champ_select {
+                    rt.champ_select = Some(cs);
+                } else if tr.clear_champ_select {
+                    rt.champ_select = None;
+                }
+            }
+
+            let misses = shared.live_miss_streak.load(Ordering::SeqCst);
+            rt.can_install_update = updater::is_safe_to_install_update(
+                &rt.phase,
+                &rt.gameflow_phase,
+                rt.live_client_connected,
+                misses,
+            );
+            (rt.clone(), tr.recording_action)
         };
 
         match rec_action {
@@ -433,9 +408,14 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
                 if let Some((rec_id, elapsed_sec)) =
                     pre_lcu_elapsed.or_else(|| shared.recorder.current_elapsed_sec())
                 {
-                    let shared_sync = Arc::clone(&shared);
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if let Ok(conn) = shared_sync.db.lock() {
+                    let sync_due = last_sync_point_at.as_ref().is_none_or(|(id, at)| {
+                        id != &rec_id || at.elapsed() >= Duration::from_secs(15)
+                    });
+                    if sync_due {
+                        last_sync_point_at = Some((rec_id.clone(), Instant::now()));
+                        let shared_sync = Arc::clone(&shared);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let conn = shared_sync.db.lock();
                             let now_str = chrono::Utc::now().to_rfc3339();
                             let _ = storage::insert_recording_sync_point(
                                 &conn,
@@ -444,11 +424,11 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
                                 elapsed_sec,
                                 &now_str,
                             );
-                        }
-                    })
-                    .await;
+                        })
+                        .await;
+                    }
                 } else {
-                    if shared.recorder.has_active_session() {
+                    if shared.recorder.has_pending_session() {
                         stop_and_finalize_active_recording_async(&shared).await;
                     }
                     if !sm.rec_attempted_for_match {
@@ -471,18 +451,15 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
                             let preset = rec_settings.preset.clone();
                             let install_path_clone = install_path.clone();
                             let start_res = tokio::task::spawn_blocking(move || {
-                                let cached_hw = shared_rec
-                                    .hardware_probe_cache
-                                    .lock()
-                                    .ok()
-                                    .and_then(|g| g.clone());
+                                let cached_hw = shared_rec.hardware_probe_cache.lock().clone();
                                 let started = shared_rec.recorder.start_recording_with_cache(
                                     &shared_rec.recordings_dir,
                                     &preset,
                                     &install_path_clone,
                                     cached_hw.as_ref(),
                                 )?;
-                                if let Ok(conn) = shared_rec.db.lock() {
+                                {
+                                    let conn = shared_rec.db.lock();
                                     let row = RecordingRecord {
                                         id: started.recording_id.clone(),
                                         match_id: None,
@@ -514,7 +491,12 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
                             })
                             .await;
                             match start_res {
-                                Ok(Ok(())) => {}
+                                Ok(Ok(())) => {
+                                    if let Some((rec_id, _)) = shared.recorder.current_elapsed_sec()
+                                    {
+                                        last_sync_point_at = Some((rec_id, Instant::now()));
+                                    }
+                                }
                                 Ok(Err(err)) => {
                                     tracing::warn!(
                                         error = %err,
@@ -533,7 +515,8 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
                 }
             }
             PollerRecordingAction::Stop => {
-                if shared.recorder.has_active_session() {
+                last_sync_point_at = None;
+                if shared.recorder.has_pending_session() {
                     stop_and_finalize_active_recording_async(&shared).await;
                 }
             }
@@ -547,7 +530,8 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
             updated_snapshot.recording_status = "idle".to_string();
             updated_snapshot.recording_elapsed_sec = 0.0;
         }
-        if let Ok(mut rt) = shared.runtime.lock() {
+        {
+            let mut rt = shared.runtime.lock();
             rt.recording_status = updated_snapshot.recording_status.clone();
             rt.recording_elapsed_sec = updated_snapshot.recording_elapsed_sec;
         }
@@ -627,10 +611,7 @@ struct RotatingLogWriter {
 
 impl Write for RotatingLogWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| std::io::Error::other("log mutex poisoned"))?;
+        let mut guard = self.inner.lock();
         if guard.bytes_written.saturating_add(buf.len() as u64) >= MAX_LOG_FILE_BYTES {
             let _ = guard.file.flush();
             rotate_log_file_if_needed(&guard.log_dir, &guard.base_name);
@@ -646,10 +627,7 @@ impl Write for RotatingLogWriter {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| std::io::Error::other("log mutex poisoned"))?;
+        let mut guard = self.inner.lock();
         guard.file.flush()
     }
 }
@@ -873,7 +851,6 @@ pub fn run() {
                 riot_web_client,
                 ai_client,
                 riot_limiter: Arc::new(RiotRateLimiter::with_default_pacing()),
-                install_path: Arc::new(RwLock::new(initial_settings.lol_install_path.clone())),
                 recordings_dir,
                 legacy_recordings_dir,
                 recorder: Arc::new(recorder::RecorderManager::default()),
@@ -891,7 +868,7 @@ pub fn run() {
 
             let quit_shared = shared.clone();
             let on_quit: Arc<dyn Fn(&AppHandle) + Send + Sync> = Arc::new(move |handle| {
-                if quit_shared.recorder.has_active_session() {
+                if quit_shared.recorder.has_pending_session() {
                     let (tx, rx) = std::sync::mpsc::sync_channel(1);
                     let rec_shared = Arc::clone(&quit_shared);
                     std::thread::spawn(move || {
@@ -903,22 +880,20 @@ pub fn run() {
                     }
                 }
                 persist_main_window_bounds_sync(handle, &quit_shared);
-                if let Ok(conn) = quit_shared.db.lock() {
+                {
+                    let conn = quit_shared.db.lock();
                     let _ = conn.execute_batch("PRAGMA optimize;");
                 }
-                let is_safe = quit_shared
-                    .runtime
-                    .lock()
-                    .map(|rt| {
-                        let misses = quit_shared.live_miss_streak.load(Ordering::SeqCst);
-                        updater::is_safe_to_install_update(
-                            &rt.phase,
-                            &rt.gameflow_phase,
-                            rt.live_client_connected,
-                            misses,
-                        )
-                    })
-                    .unwrap_or(false);
+                let is_safe = {
+                    let rt = quit_shared.runtime.lock();
+                    let misses = quit_shared.live_miss_streak.load(Ordering::SeqCst);
+                    updater::is_safe_to_install_update(
+                        &rt.phase,
+                        &rt.gameflow_phase,
+                        rt.live_client_connected,
+                        misses,
+                    )
+                };
                 if let Err(err) =
                     updater::apply_staged_update_if_safe(&quit_shared.pending_update, is_safe)
                 {
@@ -985,6 +960,7 @@ pub fn run() {
             save_ai_api_key,
             generate_ai_debrief,
             test_ai_connection,
+            list_ai_models,
             validate_ai_response,
             submit_ai_feedback,
             update_overlay_preferences,

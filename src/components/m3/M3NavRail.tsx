@@ -46,8 +46,8 @@ export function M3NavRailStatus({
   liveClientConnected: boolean;
   className?: string;
 }) {
-  const lcuLabel = lcuConnected ? 'Ready' : 'Standby';
-  const liveLabel = liveClientConnected ? 'Active' : 'Standby';
+  const lcuLabel = lcuConnected ? 'Connected' : 'Not detected';
+  const liveLabel = liveClientConnected ? 'Active' : 'Not detected';
   return (
     <div
       data-expanded={collapsed ? 'false' : 'true'}
@@ -192,8 +192,9 @@ export function M3NavRail<T extends string>({
       <div
         className={cx('mb-2 flex items-center gap-2 m3-label-m m3-muted', expanded ? 'px-6' : 'justify-center')}
         title={`Phase: ${PHASE_LABELS[phase]}`}
+        aria-label={`Game phase: ${PHASE_LABELS[phase]}`}
       >
-        <span className={phaseDotClass(phase)} />
+        <span aria-hidden className={phaseDotClass(phase)} />
         {expanded && <span className="truncate">{PHASE_LABELS[phase]}</span>}
       </div>
 

@@ -1,6 +1,6 @@
 # BetterJungler
 
-[![Release v3.0.0](https://img.shields.io/github/v/release/malikjannico/betterjungler?label=release)](https://github.com/malikjannico/betterjungler/releases/latest)
+[![Release v3.1.0](https://img.shields.io/github/v/release/malikjannico/betterjungler?label=release)](https://github.com/malikjannico/betterjungler/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)](https://github.com/malikjannico/betterjungler/releases/latest)
 [![Stack](https://img.shields.io/badge/stack-Tauri%20v2%20%C2%B7%20React%2019%20%C2%B7%20Rust-10b981)](#architecture--tech-stack)
 [![Riot Compliant](https://img.shields.io/badge/Riot%20Policy-Compliant-1b2838)](docs/RIOT_COMPLIANCE.md)
@@ -26,7 +26,7 @@
 
 ### Option A: Windows Installer or In-App Update (Recommended)
 
-1. Download the latest per-user Windows NSIS installer (`BetterJungler_3.0.0_x64-setup.exe`) from [**GitHub Releases**](https://github.com/malikjannico/betterjungler/releases/latest).
+1. Download the latest per-user Windows NSIS installer (`BetterJungler_3.1.0_x64-setup.exe`) from [**GitHub Releases**](https://github.com/malikjannico/betterjungler/releases/latest).
 2. If you already have `v2.0.0+` installed, open **Settings → Updates & About → Check for Updates** to verify the Ed25519 signature and update cleanly while idle.
 3. For unsigned personal releases prior to Authenticode code signing, if Windows SmartScreen prompts, click **More info → Run anyway**.
 
@@ -73,9 +73,9 @@ All embedded timings and signed patch packs (`knowledge/16.23.1.json`, `knowledg
 
 BetterJungler uses a **two-window Tauri v2 desktop architecture**:
 
-1. **Core Companion Window (`index.html` → `src/App.tsx`)**: Styled with **Material Design 3 Expressive** tokens ([`m3-expressive.css`](src/styles/m3-expressive.css)), `@fontsource-variable/roboto-flex`, `M3NavRail`, `M3TopAppBar` with a `32px` Summoner Profile Pill, stacked master-detail Post-Game & Settings workflows, and optional BYOK AI Coach (`Gemini`, `OpenAI`, `Ollama`) gated by deterministic numeric and role fact validators ([`ai_coach.rs`](src-tauri/src/ai_coach.rs), [`aiFactValidator.ts`](src/domain/aiFactValidator.ts)).
-2. **Modular In-Game HUD Window (`hud.html` → `src/HudApp.tsx`)**: Strictly isolated CSS bundle (`Inter` + [`globals.css`](src/styles/globals.css) — zero M3/Roboto Flex leakage), frameless transparent full-monitor Windows overlay (`HudOverlayCanvas.tsx`) with 6 independently toggleable/draggable widgets, click-through locking (`set_ignore_cursor_events`), and zero-poll event push from Rust.
-3. **Rust Backend (`src-tauri/src/`)**: Async Tauri v2 host orchestrating loopback LCU/Live Client polling with pinned Riot root CA TLS (`riotgames.pem`), bucket-aware rate limiting (`rate_limiter.rs`), Windows Credential Manager secret storage + SQLite v10 persistence (`storage.rs`), Ed25519 patch-pack verification (`patch_pack.rs`), opt-in Windows Graphics Capture Media Foundation GPU recording (`recorder.rs`), local Riot `.rofl` Replay API control (`replay_api.rs`), rotating log writer, and signed NSIS self-updates (`updater.rs`).
+1. **Core Companion Window (`index.html` → `src/App.tsx`)**: Styled with **Material Design 3 Expressive** tokens ([`m3-expressive.css`](src/styles/m3-expressive.css)), `@fontsource-variable/roboto-flex`, `M3NavRail`, `M3TopAppBar` with a `32px` Summoner Profile Pill, stacked master-detail Post-Game & Settings workflows, and optional BYOK AI Coach (`Gemini`, `OpenAI`, `Anthropic Claude`, `Ollama`) gated by deterministic numeric and role fact validators ([`ai_coach.rs`](src-tauri/src/ai_coach.rs), [`aiFactValidator.ts`](src/domain/aiFactValidator.ts)).
+2. **Modular In-Game HUD Window (`hud.html` → `src/HudApp.tsx`)**: Strictly isolated CSS bundle (`@fontsource-variable/roboto-flex` + [`globals.css`](src/styles/globals.css) — zero M3 Expressive stylesheet leakage), frameless transparent full-monitor Windows overlay (`HudOverlayCanvas.tsx`) with 6 independently toggleable/draggable widgets + `Glance` 3-number strip, click-through locking (`set_ignore_cursor_events`), and zero-poll event push from Rust.
+3. **Rust Backend (`src-tauri/src/`)**: Async Tauri v2 host orchestrating loopback LCU/Live Client polling with pinned Riot root CA TLS (`riotgames.pem`), 120s sliding-window rate limiting (`rate_limiter.rs`), Windows Credential Manager secret storage + SQLite v10 persistence (`storage/`), Ed25519 patch-pack verification (`patch_pack.rs`), opt-in Windows Graphics Capture Media Foundation GPU recording (`recorder.rs`), local Riot `.rofl` Replay API control (`replay_api.rs`), rotating log writer, and signed NSIS self-updates (`updater.rs`).
 
 ---
 
@@ -143,7 +143,7 @@ node scripts/sign-patch-pack.mjs --write --key-file="$env:USERPROFILE\.betterjun
 | [`docs/RECORDER_AND_REPLAY_SPIKE.md`](docs/RECORDER_AND_REPLAY_SPIKE.md) | Windows Graphics Capture H.264 GPU pipeline & Riot `.rofl` Replay API implementation |
 | [`docs/adr/`](docs/adr/0001-tauri-v2-desktop-overlay.md) | Architecture Decision Records (`0001`–`0004`) |
 | [`proxy/README.md`](proxy/README.md) | Cloudflare Worker Riot API proxy setup & allowlist guarantees |
-| [`CHANGELOG.md`](CHANGELOG.md) | Versioned release notes (`v1.0.0` through `v3.0.0`) |
+| [`CHANGELOG.md`](CHANGELOG.md) | Versioned release notes (`v1.0.0` through `v3.1.0`) |
 
 ---
 

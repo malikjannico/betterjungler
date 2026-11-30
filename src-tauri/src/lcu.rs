@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use parking_lot::Mutex;
 use reqwest::{Certificate, Client};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 
@@ -12,6 +14,8 @@ use crate::error::{AppError, AppResult};
 use crate::riot_api::{parse_platform, SummonerProfileSummary};
 
 const RIOT_ROOT_PEM: &[u8] = include_bytes!("../certs/riotgames.pem");
+pub(crate) const MAX_LOOPBACK_JSON_BYTES: usize = 4 * 1024 * 1024;
+static CACHED_LOCKFILE_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -250,17 +254,102 @@ pub fn parse_lockfile(contents: &str) -> AppResult<LockfileCredentials> {
     })
 }
 
+pub(crate) async fn read_bounded_json<T: DeserializeOwned>(
+    mut res: reqwest::Response,
+    max_bytes: usize,
+) -> AppResult<T> {
+    if let Some(len) = res.content_length() {
+        if len > max_bytes as u64 {
+            return Err(AppError::Lcu(format!(
+                "Loopback JSON response exceeded {max_bytes} byte cap ({len} bytes)"
+            )));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|e| AppError::Lcu(e.to_string()))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AppError::Lcu(format!(
+                "Loopback JSON stream exceeded {max_bytes} byte cap"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|e| AppError::Lcu(e.to_string()))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn is_local_fixed_drive_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if raw.starts_with(r"\\?\UNC\")
+        || raw.starts_with(r"\\?\unc\")
+        || (!raw.starts_with(r"\\?\") && raw.starts_with(r"\\"))
+        || raw.starts_with("//")
+    {
+        return false;
+    }
+    let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 2 || bytes[1] != b':' || !bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let drive_root: Vec<u16> = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase())
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // DRIVE_FIXED == 3
+    let drive_type = unsafe {
+        windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(
+            drive_root.as_ptr(),
+        ))
+    };
+    drive_type == 3
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn is_local_fixed_drive_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    !(raw.starts_with(r"\\") || raw.starts_with("//"))
+}
+
+fn try_read_lockfile_candidate(path: &Path) -> Option<(PathBuf, LockfileCredentials)> {
+    let canon = std::fs::canonicalize(path).ok()?;
+    if !is_local_fixed_drive_path(&canon) {
+        return None;
+    }
+    let content = std::fs::read_to_string(&canon).ok()?;
+    let creds = parse_lockfile(&content).ok()?;
+    Some((canon, creds))
+}
+
 pub fn discover_lockfile(configured_install_dir: &str) -> Option<LockfileCredentials> {
+    let configured = configured_install_dir.trim();
+    if let Some(cached) = CACHED_LOCKFILE_PATH.lock().clone() {
+        let matches_configured = configured.is_empty()
+            || std::fs::canonicalize(configured)
+                .ok()
+                .is_some_and(|dir| cached.parent() == Some(dir.as_path()));
+        if matches_configured {
+            if let Some((_, creds)) = try_read_lockfile_candidate(&cached) {
+                return Some(creds);
+            }
+        }
+        *CACHED_LOCKFILE_PATH.lock() = None;
+    }
+
     let mut candidates = Vec::new();
-    if !configured_install_dir.trim().is_empty() {
-        candidates.push(Path::new(configured_install_dir).join("lockfile"));
+    if !configured.is_empty() {
+        candidates.push(Path::new(configured).join("lockfile"));
     }
     for drive in ["C", "D", "E", "F"] {
         candidates.push(PathBuf::from(format!(
             r"{drive}:\Riot Games\League of Legends\lockfile"
         )));
     }
-    if configured_install_dir.trim().is_empty() {
+    if configured.is_empty() {
         let detected = crate::storage::detect_lol_install_path();
         if !detected.is_empty() {
             let detected_lock = Path::new(&detected).join("lockfile");
@@ -271,10 +360,9 @@ pub fn discover_lockfile(configured_install_dir: &str) -> Option<LockfileCredent
     }
 
     for path in candidates {
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            if let Ok(creds) = parse_lockfile(&content) {
-                return Some(creds);
-            }
+        if let Some((canon, creds)) = try_read_lockfile_candidate(&path) {
+            *CACHED_LOCKFILE_PATH.lock() = Some(canon);
+            return Some(creds);
         }
     }
     None
@@ -506,7 +594,9 @@ async fn fetch_queue_id_and_party(
         )) {
             if let Ok(resp) = client.get(url).header("Authorization", auth).send().await {
                 if resp.status().is_success() {
-                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    if let Ok(val) =
+                        read_bounded_json::<serde_json::Value>(resp, MAX_LOOPBACK_JSON_BYTES).await
+                    {
                         if let Some(q) = val.pointer("/gameData/queue/id").and_then(|v| v.as_i64())
                         {
                             queue_id = q;
@@ -526,7 +616,9 @@ async fn fetch_queue_id_and_party(
         )) {
             if let Ok(resp) = client.get(url).header("Authorization", auth).send().await {
                 if resp.status().is_success() {
-                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    if let Ok(val) =
+                        read_bounded_json::<serde_json::Value>(resp, MAX_LOOPBACK_JSON_BYTES).await
+                    {
                         if let Some(members) = val.get("members").and_then(|m| m.as_array()) {
                             for m in members {
                                 if let Some(id) = m.get("summonerId").and_then(|v| v.as_i64()) {
@@ -562,7 +654,9 @@ pub async fn fetch_gameflow_queue_id(client: &Client, creds: &LockfileCredential
     if !resp.status().is_success() {
         return None;
     }
-    let val: serde_json::Value = resp.json().await.ok()?;
+    let val: serde_json::Value = read_bounded_json(resp, MAX_LOOPBACK_JSON_BYTES)
+        .await
+        .ok()?;
     val.pointer("/gameData/queue/id").and_then(|v| v.as_i64())
 }
 
@@ -602,7 +696,7 @@ async fn fetch_champ_select_session_inner(
         )));
     }
 
-    let raw: RawLcuSession = res.json().await.map_err(|e| AppError::Lcu(e.to_string()))?;
+    let raw: RawLcuSession = read_bounded_json(res, MAX_LOOPBACK_JSON_BYTES).await?;
     let (queue_id, party_ids) = if let Some(ref mut c) = cache {
         let fresh = c.last_pid == Some(creds.pid)
             && c.fetched_at
@@ -687,10 +781,7 @@ pub async fn fetch_lcu_profile(
             s_res.status()
         )));
     }
-    let s_val: serde_json::Value = s_res
-        .json()
-        .await
-        .map_err(|e| AppError::Lcu(e.to_string()))?;
+    let s_val: serde_json::Value = read_bounded_json(s_res, MAX_LOOPBACK_JSON_BYTES).await?;
 
     let game_name = s_val["gameName"]
         .as_str()
@@ -724,7 +815,9 @@ pub async fn fetch_lcu_profile(
         .await
     {
         if r_res.status().is_success() {
-            if let Ok(r_val) = r_res.json::<serde_json::Value>().await {
+            if let Ok(r_val) =
+                read_bounded_json::<serde_json::Value>(r_res, MAX_LOOPBACK_JSON_BYTES).await
+            {
                 let solo = &r_val["queueMap"]["RANKED_SOLO_5x5"];
                 if let Some(t) = solo["tier"]
                     .as_str()
@@ -848,10 +941,8 @@ pub async fn apply_runes_and_spells(
             list_resp.status()
         )));
     }
-    let pages: Vec<serde_json::Value> = list_resp
-        .json()
-        .await
-        .map_err(|e| AppError::Lcu(format!("Failed to parse LCU rune pages: {e}")))?;
+    let pages: Vec<serde_json::Value> =
+        read_bounded_json(list_resp, MAX_LOOPBACK_JSON_BYTES).await?;
     let (target_id, duplicate_ids) = partition_managed_rune_pages(&pages);
 
     for dup_id in duplicate_ids {

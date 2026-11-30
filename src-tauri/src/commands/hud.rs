@@ -80,6 +80,40 @@ pub async fn update_overlay_preferences(
     minimap_side: Option<String>,
     bookmark_hotkey: Option<String>,
 ) -> AppResult<()> {
+    let normalized_corner = hud_corner.trim();
+    if !matches!(
+        normalized_corner,
+        "top-left" | "top-right" | "bottom-left" | "bottom-right" | "beside-minimap"
+    ) {
+        return Err(AppError::SecurityPolicy(format!(
+            "Invalid HUD corner preference: {normalized_corner}"
+        )));
+    }
+    let normalized_monitor = match hud_monitor {
+        Some(m) => {
+            let trimmed = m.trim();
+            if !matches!(trimmed, "primary" | "active") {
+                return Err(AppError::SecurityPolicy(format!(
+                    "Invalid HUD monitor preference: {trimmed}"
+                )));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+    let normalized_minimap = match minimap_side {
+        Some(s) => {
+            let trimmed = s.trim();
+            if !matches!(trimmed, "left" | "right") {
+                return Err(AppError::SecurityPolicy(format!(
+                    "Invalid minimap side preference: {trimmed}"
+                )));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+
     let existing_hotkey = state.get_cached_settings().overlay_hotkey;
     let existing_bookmark_hotkey = state.get_cached_settings().bookmark_hotkey;
     let active_hotkey = state.overlay.active_hotkey();
@@ -116,7 +150,7 @@ pub async fn update_overlay_preferences(
     let bookmark_hotkey_clone = trimmed_bookmark.clone();
     let save_res = run_blocking(&shared, move |s| -> AppResult<UserSettings> {
         s.update_settings(|settings| {
-            settings.hud_corner = hud_corner;
+            settings.hud_corner = hud_corner.trim().to_string();
             settings.overlay_hotkey = overlay_hotkey_clone;
             if let Some(bm) = bookmark_hotkey_clone {
                 settings.bookmark_hotkey = bm;
@@ -127,10 +161,10 @@ pub async fn update_overlay_preferences(
             if let Some(sc) = hud_scale {
                 settings.hud_scale = overlay::normalize_hud_scale(sc);
             }
-            if let Some(mon) = hud_monitor {
+            if let Some(mon) = normalized_monitor {
                 settings.hud_monitor = mon;
             }
-            if let Some(side) = minimap_side {
+            if let Some(side) = normalized_minimap {
                 settings.minimap_side = side;
             }
             Ok(())

@@ -2,6 +2,20 @@
 
 All notable changes to **BetterJungler** are documented in this file.
 
+## [3.1.0] - 2026-11-30
+
+### Added
+- **Anthropic Claude BYOK & Live Model Discovery (`ai_coach.rs`, `commands/ai.rs`, `aiModelCatalog.ts`, `AiCoachSettingsSection.tsx`)**: Added Anthropic Claude Messages API support (`claude-sonnet-4-5`, `claude-haiku-4-5`) with Windows Credential Manager storage (`ai_api_key_anthropic`), plus live `list_ai_models` catalog fetching across Gemini, OpenAI, Anthropic, and local Ollama.
+- **Glance HUD Preset, Role Hero Tinting & Duo Plan Sync (`hudModel.ts`, `HudOverlayCanvas.tsx`, `tokens.css`, `duoPlanSync.ts`, `GradeBadge.tsx`, `DeathReplayCards.tsx`)**: Added the 3-number `'glance'` HUD preset, compliant `"Expected Enemy Gank Window"` early pill, role-tinted `[data-role]` hero surfaces, interactive `DeathReplayCards` & `GradeBadge` post-game summaries, and `BJDUO1:` Duo Plan Sync sharing in `WinConditionView`.
+- **Season 2026 APC Bot Carries & Calibrated Routing/Detectors (`adcKnowledgePack.ts`, `jungleKnowledgePack.ts`, `skillOrderEngine.ts`, `winConditionEngine.ts`, `jungleRoutingEngine.ts`, `patchTruth.test.ts`)**: Verified all 16.23.1 item IDs/costs/recipes (`2510` Dusk & Dawn, `2512` Fiendhunter Bolts, `2520` Bastionbreaker, `2523` Hexoptics C44, `1101/1102/1103` pets), added 5 APC bot carries, fixed Corki (`ad`), fixed Udyr 6-rank stances & innate-R champion level math, fixed 8:00 Voidgrubs / Bot pixel brush `(568, 568)` / Voidgrub cluster dedupe, and added `patchTruth.test.ts`.
+
+### Changed
+- **Backend Modularization & Zero-Poison Locking (`storage/`, `lib.rs`, `commands/*.rs`, `recorder.rs`, `rate_limiter.rs`)**: Split `storage.rs` into focused submodules (`schema.rs`, `keyring.rs`, `settings.rs`, `matches.rs`, `recordings.rs`, `coaching.rs`) with `MAX_KNOWN_SCHEMA_VERSION` downgrade protection, migrated `SharedState` & `updater.rs` to `parking_lot::{Mutex, RwLock}`, switched `live_game` to `Option<Arc<Value>>`, throttled poller `insert_recording_sync_point` writes to >= 15s intervals, and extracted `useUpdater` & `useRuntimeState` hooks from `src/App.tsx`.
+- **UX Polish & Performance (`CommandPalette.tsx`, `GoldXpDiffChart.tsx`, `SettingsView.tsx`, `livePipeline.ts`)**: Eliminated 1 Hz slow-plan recomputation and duplicate HUD card derivation, fixed `CommandPalette` ARIA listbox semantics & keyboard navigation, unified `GoldXpDiffChart` minute axes, added per-section Settings dirty tracking + `beforeunload` warning, and fixed `M3TopAppBar` / `M3NavRail` accessibility states.
+
+### Security
+- **Tauri ACL, Loopback/Drive Guards, Pack Replay & Worker Proxy (`capabilities/hud.json`, `lcu.rs`, `replay_api.rs`, `patch_pack.rs`, `commands/hud.rs`, `proxy/src/index.ts`, `.github/workflows/ci.yml`)**: Granted `allow-list-focus-checkins` on HUD ACL, redacted `matchId` in `exportAnonymizedCoachPacket`, added patch-pack monotonic `sequence` + equal-timestamp replay rejection under a single DB lock, added Windows `GetDriveTypeW` fixed-drive validation, cached validated lockfile paths, capped LCU/Live Client HTTP JSON bodies at 4 MB, enforced 120s sliding-window Riot rate limiting, validated HUD layout enums, resolved `%SystemRoot%\explorer.exe` explicitly, handled WGC capture resize & dead-session cleanup, removed `ALLOW_LEGACY_CLIENT_HEADER`, enforced bearer token TTL <= 90d & optional audience claims, persisted DO `seenNonces` in `quota_state`, tightened Cloudflare Worker route regexes, and enabled `cargo-deny` advisory checks in CI.
+
 ## [3.0.0] - 2026-11-30
 
 ### Added

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { formatChampionName } from '../domain/championNames';
 import { formatClock } from '../domain/liveCoachEngine';
 import { buildGoldXpSeries } from '../domain/trendAnalyticsEngine';
@@ -23,6 +23,10 @@ export function GoldXpDiffChart({
     Math.max(0, series.points.length - 1)
   );
 
+  useEffect(() => {
+    setInternalIdx(Math.max(0, series.points.length - 1));
+  }, [match.matchId, series.points.length]);
+
   if (series.points.length < 2) {
     return null;
   }
@@ -43,21 +47,25 @@ export function GoldXpDiffChart({
   }
 
   const width = 620;
-  const height = 148;
-  const padX = 32;
+  const height = 168;
+  const chartBottom = height - 28;
+  const padX = 34;
   const padY = 18;
 
   const values = series.points.map((p) => p[metric]);
   const peakMetricLead = Math.max(0, ...values);
   const maxAbs = Math.max(500, ...values.map((v) => Math.abs(v)));
-  const zeroY = height / 2;
+  const zeroY = (padY + (chartBottom - padY)) / 2;
+  const halfSpanY = (chartBottom - padY * 2) / 2;
+  const maxMinute = Math.max(1, series.points[series.points.length - 1]!.minute);
+  const myTeamId = match.mapSide === 'red' ? 200 : 100;
 
-  const coords = series.points.map((pt, idx) => {
-    const x =
-      padX +
-      (idx / Math.max(1, series.points.length - 1)) * (width - padX * 2);
+  const minuteToX = (minute: number) => padX + (Math.max(0, Math.min(maxMinute, minute)) / maxMinute) * (width - padX * 2);
+
+  const coords = series.points.map((pt) => {
+    const x = minuteToX(pt.minute);
     const val = pt[metric];
-    const y = zeroY - (val / maxAbs) * (height / 2 - padY);
+    const y = zeroY - (val / maxAbs) * halfSpanY;
     return { x, y, pt };
   });
 
@@ -75,7 +83,11 @@ export function GoldXpDiffChart({
       : 'Lane Opponent'
     : formatChampionName(match.enemyJunglerName, match.enemyJunglerChampionId);
 
-  const maxMinute = Math.max(1, series.points[series.points.length - 1]!.minute);
+  const ticks5m: number[] = [];
+  for (let m = 5; m <= maxMinute; m += 5) {
+    ticks5m.push(m);
+  }
+
   const eventPins = match.events
     .filter((ev) => {
       if (ev.type === 'CHAMPION_KILL') {
@@ -84,8 +96,8 @@ export function GoldXpDiffChart({
       return ev.type === 'ELITE_MONSTER_KILL';
     })
     .map((ev, idx) => {
-      const minuteFrac = Math.max(0, Math.min(maxMinute, ev.timestampSec / 60));
-      const x = padX + (minuteFrac / maxMinute) * (width - padX * 2);
+      const minuteFrac = ev.timestampSec / 60;
+      const x = minuteToX(minuteFrac);
       let color = 'var(--bj-warning)';
       let label = `Objective @ ${formatClock(ev.timestampSec)}`;
       if (ev.type === 'CHAMPION_KILL') {
@@ -96,8 +108,13 @@ export function GoldXpDiffChart({
           color = 'var(--bj-ally)';
           label = `Kill @ ${formatClock(ev.timestampSec)}`;
         }
-      } else if (ev.monsterType) {
-        label = `${ev.monsterType.replace(/_/g, ' ')} @ ${formatClock(ev.timestampSec)}`;
+      } else {
+        if (typeof ev.killerTeamId === 'number') {
+          color = ev.killerTeamId === myTeamId ? 'var(--bj-ally)' : 'var(--bj-enemy)';
+        }
+        if (ev.monsterType) {
+          label = `${ev.monsterType.replace(/_/g, ' ')} @ ${formatClock(ev.timestampSec)}`;
+        }
       }
       return {
         key: `${ev.type}-${ev.timestampSec}-${idx}`,
@@ -216,7 +233,7 @@ export function GoldXpDiffChart({
               <rect x={0} y={0} width={width} height={zeroY} />
             </clipPath>
             <clipPath id={clipNegId}>
-              <rect x={0} y={zeroY} width={width} height={height - zeroY} />
+              <rect x={0} y={zeroY} width={width} height={chartBottom - zeroY} />
             </clipPath>
           </defs>
 
@@ -229,15 +246,51 @@ export function GoldXpDiffChart({
             strokeDasharray="4 4"
             strokeWidth="1"
           />
+          <line
+            x1={padX}
+            y1={chartBottom}
+            x2={width - padX}
+            y2={chartBottom}
+            stroke="var(--md-sys-color-outline-variant)"
+            strokeWidth="1"
+            opacity="0.6"
+          />
           <text x={8} y={zeroY + 3} fill="var(--md-sys-color-on-surface-variant)" fontSize="10">
             0
           </text>
           <text x={6} y={14} fill="var(--bj-ally)" fontSize="10">
             +{maxAbs}
           </text>
-          <text x={6} y={height - 6} fill="var(--bj-enemy)" fontSize="10">
+          <text x={6} y={chartBottom - 4} fill="var(--bj-enemy)" fontSize="10">
             -{maxAbs}
           </text>
+
+          {ticks5m.map((m) => {
+            const tx = minuteToX(m);
+            return (
+              <g key={m}>
+                <line
+                  x1={tx}
+                  y1={padY / 2}
+                  x2={tx}
+                  y2={chartBottom}
+                  stroke="var(--md-sys-color-outline-variant)"
+                  strokeDasharray="2 4"
+                  strokeWidth="0.7"
+                  opacity="0.45"
+                />
+                <text
+                  x={tx}
+                  y={height - 3}
+                  textAnchor="middle"
+                  fill="var(--md-sys-color-on-surface-variant)"
+                  fontSize="9.5"
+                >
+                  {m}m
+                </text>
+              </g>
+            );
+          })}
 
           <polygon points={areaPolygon} fill="var(--bj-ally-fill)" clipPath={`url(#${clipPosId})`} />
           <polygon points={areaPolygon} fill="var(--bj-enemy-fill)" clipPath={`url(#${clipNegId})`} />
@@ -255,7 +308,7 @@ export function GoldXpDiffChart({
             x1={activeCoord.x}
             y1={padY / 2}
             x2={activeCoord.x}
-            y2={height - padY / 2}
+            y2={chartBottom}
             stroke="var(--md-sys-color-outline)"
             strokeDasharray="3 3"
             strokeWidth="1"
@@ -268,15 +321,47 @@ export function GoldXpDiffChart({
               className="cursor-pointer"
             >
               <title>{pin.label}</title>
-              <circle cx={pin.x} cy={height - 10} r="7" fill="transparent" />
+              <circle cx={pin.x} cy={height - 17} r="6.5" fill="transparent" />
               <polygon
-                points={`${pin.x},${height - 14} ${pin.x + 3.5},${height - 10} ${pin.x},${height - 6} ${pin.x - 3.5},${height - 10}`}
+                points={`${pin.x},${height - 21} ${pin.x + 3.5},${height - 17} ${pin.x},${height - 13} ${pin.x - 3.5},${height - 17}`}
                 fill={pin.color}
                 stroke="var(--md-sys-color-surface-container-lowest)"
                 strokeWidth="0.9"
               />
             </g>
           ))}
+
+          {/* Keyboard-synced SVG readout tooltip */}
+          {(() => {
+            const val = activeCoord.pt[metric];
+            const pillW = 86;
+            const px = Math.max(padX, Math.min(width - padX - pillW, activeCoord.x - pillW / 2));
+            const labelText = `${activeCoord.pt.minute}m ${val >= 0 ? '+' : ''}${val}${metric === 'goldDiff' ? 'g' : 'xp'}`;
+            return (
+              <g aria-hidden="true">
+                <rect
+                  x={px}
+                  y={3}
+                  width={pillW}
+                  height={16}
+                  rx={4}
+                  fill="var(--md-sys-color-surface-container-high)"
+                  stroke="var(--md-sys-color-outline-variant)"
+                  strokeWidth="0.8"
+                />
+                <text
+                  x={px + pillW / 2}
+                  y={14}
+                  textAnchor="middle"
+                  fill={val >= 0 ? 'var(--bj-ally)' : 'var(--bj-enemy)'}
+                  fontSize="9.5"
+                  fontWeight="700"
+                >
+                  {labelText}
+                </text>
+              </g>
+            );
+          })()}
 
           {coords.map((c, idx) => {
             const val = c.pt[metric];

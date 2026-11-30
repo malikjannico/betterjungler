@@ -18,6 +18,7 @@
     "allow-get-cached-matches",
     "allow-get-personal-learning-snapshot",
     "allow-get-climb-goals",
+    "allow-list-focus-checkins",
     "allow-save-live-bookmark"
   ]
 }

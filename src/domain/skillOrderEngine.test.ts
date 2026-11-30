@@ -121,4 +121,72 @@ describe('skillOrderEngine', () => {
       setActiveKnowledgePackPayload(null);
     }
   });
+
+  it('preserves Kindred Lv1 W, supports Udyr 6-rank stances, innate-R champs (Elise), and Aphelios stats', () => {
+    const kindred = computeSkillOrderAdvice('Kindred', 1, {
+      Q: { abilityLevel: 0 },
+      W: { abilityLevel: 0 },
+      E: { abilityLevel: 0 },
+      R: { abilityLevel: 0 },
+    });
+    expect(kindred.nextSkill).toBe('W');
+
+    const khazix = computeSkillOrderAdvice("Kha'Zix", 4, {
+      Q: { abilityLevel: 1 },
+      W: { abilityLevel: 1 },
+      E: { abilityLevel: 1 },
+      R: { abilityLevel: 0 },
+    });
+    expect(khazix.maxOrderLabel).toBe('R > Q > W > E');
+
+    const ekko = computeSkillOrderAdvice('Ekko', 1, {
+      Q: { abilityLevel: 0 },
+      W: { abilityLevel: 0 },
+      E: { abilityLevel: 0 },
+      R: { abilityLevel: 0 },
+    });
+    expect(ekko.nextSkill).toBe('Q');
+
+    const udyrLv1 = computeSkillOrderAdvice('Udyr', 1, {
+      Q: { abilityLevel: 0 },
+      W: { abilityLevel: 0 },
+      E: { abilityLevel: 0 },
+      R: { abilityLevel: 0 },
+    });
+    expect(udyrLv1.nextSkill).toBe('R');
+    const udyrLv11 = computeSkillOrderAdvice('Udyr', 11, {
+      Q: { abilityLevel: 1 },
+      W: { abilityLevel: 3 },
+      E: { abilityLevel: 1 },
+      R: { abilityLevel: 5 },
+    });
+    expect(udyrLv11.nextSkill).toBe('R');
+
+    const eliseLv1 = computeSkillOrderAdvice('Elise', 1, {
+      Q: { abilityLevel: 0 },
+      W: { abilityLevel: 0 },
+      E: { abilityLevel: 0 },
+      R: { abilityLevel: 1 },
+    });
+    expect(eliseLv1.unspentPoints).toBe(1);
+    expect(eliseLv1.nextSkill).toBe('W');
+
+    const eliseLv6 = computeSkillOrderAdvice('Elise', 6, {
+      Q: { abilityLevel: 3 },
+      W: { abilityLevel: 1 },
+      E: { abilityLevel: 1 },
+      R: { abilityLevel: 1 },
+    });
+    expect(eliseLv6.nextSkill).toBe('R');
+
+    const apheliosLv6 = computeSkillOrderAdvice('Aphelios', 6, {
+      Q: { abilityLevel: 5 },
+      W: { abilityLevel: 0 },
+      E: { abilityLevel: 0 },
+      R: { abilityLevel: 1 },
+    });
+    expect(apheliosLv6.unspentPoints).toBe(1);
+    expect(apheliosLv6.nextSkill).toBe('Q');
+    expect(apheliosLv6.maxOrderLabel).toContain('Q (AD)');
+  });
 });

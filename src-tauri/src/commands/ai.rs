@@ -4,7 +4,7 @@ use tauri::State;
 
 use crate::ai_coach;
 use crate::commands::run_blocking;
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::storage;
 use crate::SharedState;
 
@@ -26,7 +26,8 @@ pub async fn save_ai_api_key(
         };
         storage::save_ai_api_key_for_provider(target_opt, &api_key)?;
         s.keyring_flags.refresh_from_keyring();
-        if let Ok(conn) = s.db_read.lock() {
+        {
+            let conn = s.db_read.lock();
             if let Ok(loaded) =
                 storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))
             {
@@ -77,6 +78,21 @@ pub async fn test_ai_connection(
 }
 
 #[tauri::command]
+pub async fn list_ai_models(
+    state: State<'_, Arc<SharedState>>,
+    provider: String,
+    endpoint: String,
+) -> AppResult<Vec<String>> {
+    let norm_provider = provider.trim().to_ascii_lowercase();
+    let shared = state.inner().clone();
+    let api_key = run_blocking(&shared, move |_s| {
+        Ok(storage::load_ai_api_key_for_provider(&norm_provider).ok())
+    })
+    .await?;
+    ai_coach::list_ai_models(&state.ai_client, &provider, api_key, &endpoint).await
+}
+
+#[tauri::command]
 pub fn validate_ai_response(context: String, response: String) -> Vec<String> {
     match ai_coach::validate_grounded_ai_response(&context, &response) {
         Ok(()) => Vec::new(),
@@ -94,7 +110,7 @@ pub async fn submit_ai_feedback(
 ) -> AppResult<()> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::insert_ai_feedback(&conn, &match_id, &provider, &rating, &note)
     })
     .await

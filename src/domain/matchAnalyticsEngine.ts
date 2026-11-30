@@ -80,17 +80,33 @@ export function computeJungleTempoIndex(match: MatchV5Detail): JungleTempoIndexR
   };
 }
 
+function dedupeObjectiveEvents(events: MatchV5Detail['events']): MatchV5Detail['events'] {
+  const deduped: MatchV5Detail['events'] = [];
+  let lastGrubTs = -Infinity;
+  const sorted = [...events].sort((a, b) => a.timestampSec - b.timestampSec);
+  for (const e of sorted) {
+    if ((e.monsterType ?? '').toUpperCase() === 'HORDE') {
+      if (e.timestampSec - lastGrubTs <= 30) continue;
+      lastGrubTs = e.timestampSec;
+    }
+    deduped.push(e);
+  }
+  return deduped;
+}
+
 /**
  * Scores objective setup discipline from pre-objective death avoidance, river ward setup,
  * and neutral objective share across Dragon, Voidgrubs, Herald, and Baron windows.
  */
 export function computeObjectiveSetupScore(match: MatchV5Detail): ObjectiveSetupScoreResult {
-  const objectives = match.events.filter((e) => e.type === 'ELITE_MONSTER_KILL');
+  const objectives = dedupeObjectiveEvents(
+    match.events.filter((e) => e.type === 'ELITE_MONSTER_KILL')
+  );
   const myKills = match.events.filter(
     (e) => e.type === 'CHAMPION_KILL' && e.victimId === match.playerParticipantId
   );
   const myWards = match.events.filter(
-    (e) => e.type === 'WARD_PLACED' && (e.creatorId ?? match.playerParticipantId) === match.playerParticipantId
+    (e) => e.type === 'WARD_PLACED' && e.creatorId === match.playerParticipantId
   );
 
   let preObjDeaths = 0;
@@ -146,9 +162,13 @@ export function computeAdcRecallAudit(match: MatchV5Detail): AdcRecallAuditResul
   const playerDeaths = match.events.filter(
     (e) => e.type === 'CHAMPION_KILL' && e.victimId === match.playerParticipantId
   );
-  const purchases = match.events.filter((e) => e.type === 'ITEM_PURCHASED');
+  const purchases = match.events.filter(
+    (e) => e.type === 'ITEM_PURCHASED' && e.creatorId === match.playerParticipantId
+  );
 
-  const unspentSamples = match.frames
+  // Exclude late full-build elixir-banking frames (> 25:00) from lane/midgame recall audit
+  const auditableFrames = match.frames.filter((f) => f.minute <= 25);
+  const unspentSamples = auditableFrames
     .map((f) => f.currentGold)
     .filter((g): g is number => typeof g === 'number' && Number.isFinite(g));
 
@@ -156,7 +176,7 @@ export function computeAdcRecallAudit(match: MatchV5Detail): AdcRecallAuditResul
   let greedyRecallCount = 0;
 
   if (unspentSamples.length > 0) {
-    for (const frame of match.frames) {
+    for (const frame of auditableFrames) {
       const gold = frame.currentGold ?? 0;
       if (gold >= 1350) {
         highUnspentFrames += 1;
@@ -171,31 +191,36 @@ export function computeAdcRecallAudit(match: MatchV5Detail): AdcRecallAuditResul
         }
       }
     }
-  } else {
-    // Fallback when older cached Match-V5 rows lack `currentGold` per frame
-    const avgGoldPerMin = match.frames.length > 0
-      ? match.frames[match.frames.length - 1]!.totalGold / Math.max(1, match.frames.length)
+  } else if (purchases.length >= 3) {
+    const avgGoldPerMin = auditableFrames.length > 0
+      ? auditableFrames[auditableFrames.length - 1]!.totalGold / Math.max(1, auditableFrames.length)
       : 380;
-    highUnspentFrames = Math.max(0, Math.round((match.durationSeconds / 60 - purchases.length * 2.5) / 2));
+    highUnspentFrames = Math.max(
+      0,
+      Math.round((Math.min(1500, match.durationSeconds) / 60 - purchases.length * 2.5) / 2)
+    );
     greedyRecallCount = avgGoldPerMin > 430 && match.deaths >= 5 ? 1 : 0;
   }
 
+  const hasTelemetry = unspentSamples.length > 0 || purchases.length >= 3;
   const avgGoldBeforeBuy =
     unspentSamples.length > 0
       ? Math.round(unspentSamples.reduce((a, b) => a + b, 0) / unspentSamples.length)
-      : 780;
+      : 0;
 
   let score = 84;
   score -= greedyRecallCount * 18;
   score -= Math.max(0, highUnspentFrames - 2) * 5;
   score += Math.min(10, Math.floor(purchases.length / 2));
 
-  const clamped = clampScore(score);
+  const clamped = hasTelemetry ? clampScore(score) : 70;
   const grade = gradeFromScore(clamped);
   const detail =
     unspentSamples.length > 0
       ? `${highUnspentFrames} high-unspent frames (>=1350g) · ${greedyRecallCount} greedy stay (>1500g) before death · avg ${avgGoldBeforeBuy}g pocketed.`
-      : `${purchases.length} tracked buys across ${Math.round(match.durationSeconds / 60)}m · sync fresh Match-V5 timelines for exact per-minute unspent gold.`;
+      : purchases.length >= 3
+        ? `${purchases.length} tracked buys across ${Math.round(match.durationSeconds / 60)}m · avg unspent gold N/A (sync fresh timelines).`
+        : 'Recall telemetry N/A (<3 buys or missing frame gold samples) — sync recent matches.';
 
   return {
     score: clamped,

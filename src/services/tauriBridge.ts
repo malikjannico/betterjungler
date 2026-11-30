@@ -235,6 +235,7 @@ export interface HudPreferencesEvent {
   hudY?: number | null;
   hudLocked?: boolean;
   hudWidgets?: HudWidgetMap;
+  hudLayoutPreset?: HudLayoutPreset;
   theme?: AppThemeMode;
   colorblindMode?: ColorblindMode;
   textScalePct?: number;
@@ -539,6 +540,16 @@ export async function testAiConnection(
     return 'Demo Mode: AI Coach connection test runs inside the Windows desktop app.';
   }
   return invokeTauri<string>('test_ai_connection', { provider, model, endpoint });
+}
+
+export async function listAiModels(
+  provider: AiProvider,
+  endpoint: string
+): Promise<string[]> {
+  if (!isTauriEnvironment() || provider === 'off') {
+    return [];
+  }
+  return invokeTauri<string[]>('list_ai_models', { provider, endpoint });
 }
 
 export async function subscribeGameState(

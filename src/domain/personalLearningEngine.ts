@@ -42,28 +42,28 @@ export const DETECTOR_CATALOG: Record<MistakeDetectorId, DetectorMeta> = {
     label: 'Early Tempo Deaths (2+ Before 10:00)',
     category: 'fighting',
     metric: 'earlyDeaths',
-    baseRate: NULL_BASE_RATE,
-    drill: 'Verify adjacent lane priority before contesting 2:55 Scuttle or level-4 invades.',
+    baseRate: 0.15,
+    drill: 'Verify adjacent lane priority before contesting early river skirmishes or level-4 invades.',
   },
   midgame_farm_drop: {
-    label: 'Mid-Game Farm Drop (<5.7 CS/min)',
+    label: 'Mid-Game Farm Drop (< Division CS Floor)',
     category: 'farming',
     metric: 'csPerMin',
-    baseRate: NULL_BASE_RATE,
+    baseRate: 0.18,
     drill: 'Sequence your strong-side camp quadrant on respawn before hovering mid/bot waves.',
   },
   blind_river_vision: {
     label: 'Low Pit & River Vision (<2 Controls or <0.70/min)',
     category: 'vision',
     metric: 'visionPerMin',
-    baseRate: NULL_BASE_RATE,
+    baseRate: 0.2,
     drill: 'Purchase 1 Control Ward every objective reset and sweep river choke points at T-45s.',
   },
   early_gold_deficit_15: {
     label: 'Early Gold Deficit @15 (-400g+ Behind)',
     category: 'pathing',
     metric: 'goldDiffAt15',
-    baseRate: NULL_BASE_RATE,
+    baseRate: 0.18,
     drill: 'Trade opposite-side quadrant camps immediately whenever enemy jungler shows cross-map.',
   },
 };
@@ -177,6 +177,21 @@ export interface MatchMistakeHit {
   timestampSec: number;
 }
 
+function dedupeVoidgrubClusters(events: MatchV5Detail['events']): number[] {
+  const timestamps: number[] = [];
+  let lastGrubTs = -Infinity;
+  const sorted = [...events].sort((a, b) => a.timestampSec - b.timestampSec);
+  for (const e of sorted) {
+    const monster = (e.monsterType ?? '').toUpperCase();
+    if (monster === 'HORDE') {
+      if (e.timestampSec - lastGrubTs <= 30) continue;
+      lastGrubTs = e.timestampSec;
+    }
+    timestamps.push(e.timestampSec);
+  }
+  return timestamps;
+}
+
 /**
  * Evaluates all 5 deterministic mistake signatures for a single completed Jungle match.
  * Thresholds mirror `src-tauri/src/storage.rs::upsert_match_facts_inner`.
@@ -192,19 +207,18 @@ export function detectMatchMistakeSignatures(
   const report = precomputedReport ?? analyzePostGameMatch(match, targetDivision);
   const hits: MatchMistakeHit[] = [];
   const myTeamId = match.mapSide === 'red' ? 200 : 100;
-  const enemyMonsterTs = match.events
-    .filter(
-      (e) =>
-        e.type === 'ELITE_MONSTER_KILL' &&
-        typeof e.killerTeamId === 'number' &&
-        e.killerTeamId !== myTeamId
-    )
-    .map((e) => e.timestampSec);
+  const enemyMonsterEvents = match.events.filter(
+    (e) =>
+      e.type === 'ELITE_MONSTER_KILL' &&
+      typeof e.killerTeamId === 'number' &&
+      e.killerTeamId !== myTeamId
+  );
+  const enemyMonsterTs = dedupeVoidgrubClusters(enemyMonsterEvents);
   const playerDeathTs = match.events
     .filter((e) => e.type === 'CHAMPION_KILL' && e.victimId === match.playerParticipantId)
     .map((e) => e.timestampSec)
     .sort((a, b) => a - b);
-  const spawnWindows = [175, 300, 480, 900, 1200];
+  const spawnWindows = [300, 480, 900, 1200];
   const preObjDeathTs = playerDeathTs.filter(
     (dTs) =>
       enemyMonsterTs.some((oTs) => dTs <= oTs && oTs - dTs <= 55) ||
@@ -227,7 +241,9 @@ export function detectMatchMistakeSignatures(
     });
   }
 
-  if (match.durationSeconds >= 900 && report.kpis.csPerMin < 5.7) {
+  const tierBenchCs = DIVISION_BENCHMARKS[parseTargetTier(targetDivision)].csPerMin;
+  const csDropFloor = Math.max(4.4, Math.round((tierBenchCs - 0.9) * 10) / 10);
+  if (match.durationSeconds >= 900 && report.kpis.csPerMin < csDropFloor) {
     hits.push({
       detectorId: 'midgame_farm_drop',
       timestampSec: 900,
@@ -526,6 +542,7 @@ export function computePersonalLearningSnapshot(
       hitRatePct,
       wilsonLowerBoundPct: wilsonLowerPct,
       baseRatePct: Math.round(meta.baseRate * 100),
+      confidencePct: wilsonLowerPct,
       drill: meta.drill,
       recentTimestamps: timestamps,
     });

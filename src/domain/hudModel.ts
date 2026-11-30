@@ -81,6 +81,14 @@ export const HUD_LAYOUT_PRESETS: Record<HudLayoutPreset, HudWidgetMap> = {
     gamePlan: { enabled: false, xPct: 1.5, yPct: 14 },
     cue: { enabled: true, xPct: 35, yPct: 4.5 },
   },
+  glance: {
+    objectives: { enabled: true, xPct: 69, yPct: 79 },
+    build: { enabled: true, xPct: 69, yPct: 89 },
+    cs: { enabled: true, xPct: 69, yPct: 71.5 },
+    skillOrder: { enabled: false, xPct: 42.5, yPct: 75.5 },
+    gamePlan: { enabled: false, xPct: 1.5, yPct: 14 },
+    cue: { enabled: false, xPct: 35, yPct: 4.5 },
+  },
 };
 
 export interface OffRoleLiveFundamentals {
@@ -163,6 +171,13 @@ export interface HudGamePlanCard {
   focusGoalTitle?: string | null;
 }
 
+export interface HudEnemyGankWindow {
+  label: string;
+  windowText: string;
+  enemyJungler: string;
+  urgent: boolean;
+}
+
 export interface HudCardModel {
   statusChip: HudStatusChip;
   routeCard: HudRouteCard | null;
@@ -172,6 +187,7 @@ export interface HudCardModel {
   skillOrderCard: SkillOrderAdvice | null;
   gamePlanCard: HudGamePlanCard | null;
   cueCard: HudCueCard | null;
+  enemyGankWindow?: HudEnemyGankWindow | null;
   offRoleFundamentals?: OffRoleLiveFundamentals | null;
   focusGoalTitle?: string | null;
   focusGoalFaded?: boolean;
@@ -491,6 +507,34 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
         }
       : null;
 
+  // Compliant public-timing early gank window derived strictly from game clock + enemy jungler archetype
+  let enemyGankWindow: HudEnemyGankWindow | null = null;
+  if (input.phase === 'in_game' && input.gameTime >= 85 && input.gameTime <= 240 && !isOffRole) {
+    if (effectiveRole === 'bottom' && input.adcWinPlan?.enemyJunglerThreat) {
+      const threat = input.adcWinPlan.enemyJunglerThreat;
+      const isThreeCamp = threat.threatLevel === 'high';
+      enemyGankWindow = {
+        label: 'Expected Enemy Gank Window',
+        windowText: isThreeCamp ? '2:15–2:45' : '2:45–3:15',
+        enemyJungler: threat.enemyJunglerName,
+        urgent: isThreeCamp
+          ? input.gameTime >= 120 && input.gameTime <= 175
+          : input.gameTime >= 155 && input.gameTime <= 205,
+      };
+    } else if (effectiveRole === 'jungle' && input.winPlan?.enemyJunglePlaybook) {
+      const playbook = input.winPlan.enemyJunglePlaybook;
+      const isThreeCamp = playbook.invadeRisk === 'high';
+      enemyGankWindow = {
+        label: 'Expected Enemy Gank Window',
+        windowText: isThreeCamp ? '2:15–2:45' : '2:45–3:15',
+        enemyJungler: playbook.enemyChampionName,
+        urgent: isThreeCamp
+          ? input.gameTime >= 120 && input.gameTime <= 175
+          : input.gameTime >= 155 && input.gameTime <= 205,
+      };
+    }
+  }
+
   return {
     statusChip,
     routeCard,
@@ -500,6 +544,7 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
     skillOrderCard,
     gamePlanCard,
     cueCard,
+    enemyGankWindow,
     offRoleFundamentals,
     focusGoalTitle,
     focusGoalFaded,

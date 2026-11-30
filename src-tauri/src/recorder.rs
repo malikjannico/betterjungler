@@ -397,6 +397,17 @@ impl RecorderManager {
     pub fn has_active_session(&self) -> bool {
         self.inner
             .lock()
+            .map(|guard| {
+                guard
+                    .as_ref()
+                    .is_some_and(|s| s.is_alive.load(Ordering::SeqCst))
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn has_pending_session(&self) -> bool {
+        self.inner
+            .lock()
             .map(|guard| guard.is_some())
             .unwrap_or(false)
     }
@@ -569,6 +580,22 @@ fn spawn_wgc_capture_thread(output_path: &Path, preset: &str) -> AppResult<Spawn
         ) -> Result<(), Self::Error> {
             let fw = (frame.width() & !1).max(2);
             let fh = (frame.height() & !1).max(2);
+
+            if let Some((enc_w, enc_h)) = self.encoded_size {
+                if enc_w != fw || enc_h != fh {
+                    if let Some(enc) = self.encoder.take() {
+                        let _ = enc.finish();
+                    }
+                    if let Ok(mut guard) = self.flags.runtime_error.lock() {
+                        *guard = Some(format!(
+                            "Capture window resized from {enc_w}x{enc_h} to {fw}x{fh}; finalized current segment."
+                        ));
+                    }
+                    self.flags.is_alive.store(false, Ordering::SeqCst);
+                    capture_control.stop();
+                    return Ok(());
+                }
+            }
 
             if self.encoder.is_none() {
                 let video_settings = VideoSettingsBuilder::new(fw, fh)

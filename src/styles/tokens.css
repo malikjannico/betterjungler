@@ -58,6 +58,7 @@
 
   /* Colorblind-safe gameplay & telemetry tokens (blue/orange Okabe-Ito split) */
   --bj-text-scale: 1;
+  --bj-role-hero-tint: rgba(95, 216, 197, 0.08);
   --bj-ally: #38bdf8;
   --bj-ally-fill: rgba(56, 189, 248, 0.24);
   --bj-enemy: #fb923c;
@@ -277,4 +278,13 @@
     border: 1px solid CanvasText;
     forced-color-adjust: auto;
   }
+}
+
+/* Role-accent hero tinting (subtle ambient accent gradient without lowering text contrast) */
+[data-role='jungle'] {
+  --bj-role-hero-tint: rgba(95, 216, 197, 0.08);
+}
+
+[data-role='bottom'] {
+  --bj-role-hero-tint: rgba(167, 204, 224, 0.09);
 }

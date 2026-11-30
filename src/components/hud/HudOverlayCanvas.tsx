@@ -8,6 +8,7 @@ import { Bookmark, GripVertical, Lock, RotateCcw } from 'lucide-react';
 import {
   HUD_LAYOUT_PRESETS,
   deriveHudCards,
+  type HudCardModel,
   type ObjectiveBadgeKind,
 } from '../../domain/hudModel';
 import type { SkillOrderAdvice } from '../../domain/skillOrderEngine';
@@ -77,6 +78,8 @@ interface HudOverlayCanvasProps {
   customSafeZones?: HudSafeZone[];
   showAdaptiveBuilds?: boolean;
   bookmarkToast?: LiveBookmarkEvent | null;
+  precomputedModel?: HudCardModel | null;
+  hudLayoutPreset?: HudLayoutPreset;
   onSaveWidgets?: (widgets: HudWidgetMap) => void;
   onResetWidgets?: () => void;
   onLockHud?: () => void;
@@ -175,6 +178,7 @@ const PRESET_LABELS: ReadonlyArray<{ id: HudLayoutPreset; label: string }> = [
   { id: 'left_stack', label: 'Left Stack' },
   { id: 'minimal', label: 'Minimal' },
   { id: 'focus', label: 'Focus' },
+  { id: 'glance', label: 'Glance (3-Num)' },
 ];
 
 function SampleBadge() {
@@ -222,6 +226,8 @@ export function HudOverlayCanvas({
   customSafeZones = [],
   showAdaptiveBuilds = true,
   bookmarkToast = null,
+  precomputedModel = null,
+  hudLayoutPreset = 'minimap_cluster',
   onSaveWidgets,
   onResetWidgets,
   onLockHud,
@@ -232,29 +238,31 @@ export function HudOverlayCanvas({
   const scaleFactor = scalePercent / 100;
   const isLiveMatch = phase === 'in_game';
 
-  const model = deriveHudCards({
-    phase,
-    gameTime,
-    objectives,
-    buildPlan,
-    topCue,
-    openingRoute,
-    hotkey,
-    activeRole,
-    isOffRole,
-    creepScore,
-    currentGold,
-    targetCsPerMin,
-    targetDivisionLabel,
-    skillOrder,
-    winPlan,
-    adcWinPlan,
-    smiteStatus,
-    focusGoalTitle,
-    focusGoalHitsStreak,
-    hudFocusFadeStreak,
-    showAdaptiveBuilds,
-  });
+  const model =
+    precomputedModel ??
+    deriveHudCards({
+      phase,
+      gameTime,
+      objectives,
+      buildPlan,
+      topCue,
+      openingRoute,
+      hotkey,
+      activeRole,
+      isOffRole,
+      creepScore,
+      currentGold,
+      targetCsPerMin,
+      targetDivisionLabel,
+      skillOrder,
+      winPlan,
+      adcWinPlan,
+      smiteStatus,
+      focusGoalTitle,
+      focusGoalHitsStreak,
+      hudFocusFadeStreak,
+      showAdaptiveBuilds,
+    });
 
   const [dragState, setDragState] = useState<{
     id: HudWidgetId;
@@ -522,27 +530,40 @@ export function HudOverlayCanvas({
   const offRoleFundamentals = model.offRoleFundamentals;
 
   const isOffRoleMode = model.statusChip.activeRole === 'off_role';
+  const isGlanceLive = hudLayoutPreset === 'glance' && !isEditMode && isLiveMatch && !isOffRoleMode;
   const showObjectives =
+    !isGlanceLive &&
     hudWidgets.objectives.enabled &&
     (Boolean(objCard || routeCard || offRoleFundamentals) || isEditMode);
   const showBuild =
+    !isGlanceLive &&
     hudWidgets.build.enabled &&
     showAdaptiveBuilds &&
     !isOffRoleMode &&
     (Boolean(buyCard) || isEditMode);
   const showCs =
-    hudWidgets.cs.enabled && !isOffRoleMode && (Boolean(csCard) || isEditMode);
+    !isGlanceLive &&
+    hudWidgets.cs.enabled &&
+    !isOffRoleMode &&
+    (Boolean(csCard) || isEditMode);
   const showSkill =
-    hudWidgets.skillOrder.enabled && !isOffRoleMode && (Boolean(skillCard) || isEditMode);
+    !isGlanceLive &&
+    hudWidgets.skillOrder.enabled &&
+    !isOffRoleMode &&
+    (Boolean(skillCard) || isEditMode);
   const showGamePlan =
+    !isGlanceLive &&
     hudWidgets.gamePlan.enabled &&
     !isOffRoleMode &&
     (Boolean(gamePlanCard || model.focusGoalTitle) || isEditMode);
   const showCue =
-    hudWidgets.cue.enabled && !isOffRoleMode && (Boolean(cueCard) || isEditMode);
+    !isGlanceLive &&
+    hudWidgets.cue.enabled &&
+    !isOffRoleMode &&
+    (Boolean(cueCard) || isEditMode);
 
   const anyWidgetVisible =
-    showObjectives || showBuild || showCs || showSkill || showGamePlan || showCue || isEditMode;
+    isGlanceLive || showObjectives || showBuild || showCs || showSkill || showGamePlan || showCue || isEditMode;
 
   return (
     <div
@@ -662,6 +683,84 @@ export function HudOverlayCanvas({
           <HudCard pill className="flex items-center gap-2 border border-[var(--hud-accent)] px-3 py-1.5">
             <span className="text-xs font-semibold text-[var(--hud-accent)]">CAPTION</span>
             <span className="text-xs font-semibold text-[var(--hud-text-1)]">{liveCaption}</span>
+          </HudCard>
+        </div>
+      )}
+
+      {/* Compliant Expected Enemy Gank Window Early-Game Pill */}
+      {model.enemyGankWindow && (
+        <div
+          data-testid="hud-gank-window-pill"
+          className="pointer-events-none fixed top-14 right-4 z-30"
+        >
+          <HudCard
+            pill
+            urgent={model.enemyGankWindow.urgent}
+            className="flex items-center gap-2 border border-[var(--hud-border-subtle)] px-3 py-1"
+          >
+            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]">
+              {model.enemyGankWindow.label} ({model.enemyGankWindow.enemyJungler})
+            </span>
+            <span
+              style={CONDENSED_NUMERAL_STYLE}
+              className={`hud-numeral tabular-nums font-mono text-xs font-extrabold ${
+                model.enemyGankWindow.urgent
+                  ? 'text-[var(--hud-state-caution)]'
+                  : 'text-[var(--hud-text-1)]'
+              }`}
+            >
+              {model.enemyGankWindow.windowText}
+            </span>
+          </HudCard>
+        </div>
+      )}
+
+      {/* Zero-prose 3-number Glance Preset Bar */}
+      {hudLayoutPreset === 'glance' && !isEditMode && isLiveMatch && !isOffRoleMode && (
+        <div
+          data-testid="hud-glance-bar"
+          className="pointer-events-none fixed bottom-4 left-1/2 z-30 -translate-x-1/2"
+        >
+          <HudCard pill urgent={model.isUrgent} className="flex items-center gap-4 px-4 py-2">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-[var(--hud-text-2)]">
+                {objCard?.shortName ?? 'OBJ'}
+              </span>
+              <span
+                style={CONDENSED_NUMERAL_STYLE}
+                className={`hud-numeral tabular-nums font-mono text-base font-extrabold ${
+                  objCard?.isLive ? 'text-[var(--hud-state-ready)]' : 'text-[var(--hud-text-1)]'
+                }`}
+              >
+                {objCard?.timerText ?? '—'}
+              </span>
+            </div>
+            <div className="flex items-baseline gap-1.5 border-l border-[var(--hud-border-subtle)] pl-4">
+              <span className="text-xs font-bold uppercase tracking-wider text-[var(--hud-text-2)]">
+                CS/M
+              </span>
+              <span
+                style={CONDENSED_NUMERAL_STYLE}
+                className="hud-numeral tabular-nums font-mono text-base font-extrabold text-[var(--hud-text-1)]"
+              >
+                {csCard ? csCard.csPerMin.toFixed(1) : '—'}
+              </span>
+            </div>
+            {buyCard && (
+              <div className="flex items-baseline gap-1.5 border-l border-[var(--hud-border-subtle)] pl-4">
+                <span className="text-xs font-bold uppercase tracking-wider text-[var(--hud-text-2)]">
+                  GOLD
+                </span>
+                <span
+                  style={CONDENSED_NUMERAL_STYLE}
+                  className={`hud-numeral tabular-nums font-mono text-base font-extrabold ${
+                    buyCard.affordableNow ? 'text-[var(--hud-state-ready)]' : 'text-[var(--hud-state-caution)]'
+                  }`}
+                >
+                  {buyCard.goldStatusText}
+                </span>
+              </div>
+            )}
           </HudCard>
         </div>
       )}

@@ -12,7 +12,16 @@ describe('winConditionEngine', () => {
 
     expect(plan.primaryWinCondition.length).toBeGreaterThan(20);
     expect(plan.enemyWinConditionToDeny.length).toBeGreaterThan(20);
-    expect(plan.strongSide).toBe('bot');
+    // Volatile Renekton vs Aatrox top outscores normalized Kai'Sa/Naut bot
+    expect(plan.strongSide).toBe('top');
+    const botFocusedPlan = generateWinConditionPlan({
+      allyRoles: { top: 516, jungle: 234, middle: 61, bottom: 119, utility: 89 },
+      enemyRoles: { top: 54, jungle: 56, middle: 517, bottom: 222, utility: 16 },
+      playerChampionId: 234,
+      mapSide: 'blue',
+    });
+    expect(botFocusedPlan.strongSide).toBe('bot');
+    expect(botFocusedPlan.laneGankability[0]!.tip).not.toContain('6:00 Voidgrubs');
     expect(plan.routes).toHaveLength(4);
     expect(plan.routes[0]?.side).toBe('blue');
     for (const step of plan.routes[0]!.steps) {

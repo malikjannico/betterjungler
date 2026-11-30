@@ -62,6 +62,22 @@ export const AI_MODEL_PRESETS: Record<Exclude<AiProvider, 'off'>, AiModelPreset[
       note: 'Classic lightweight OpenAI model.',
     },
   ],
+  anthropic: [
+    {
+      id: 'claude-sonnet-4-5',
+      label: 'claude-sonnet-4-5 (Recommended · Balanced)',
+      tier: 'paid',
+      tierLabel: 'Paid Tier · Recommended',
+      note: 'Strong tactical reasoning and strict JSON formatting.',
+    },
+    {
+      id: 'claude-haiku-4-5',
+      label: 'claude-haiku-4-5 (Fast · Low Cost)',
+      tier: 'paid',
+      tierLabel: 'Paid Tier · Fast',
+      note: 'Fast, low-latency Anthropic model for post-game debriefs.',
+    },
+  ],
   ollama: [
     {
       id: 'llama3.1:8b',

@@ -285,20 +285,24 @@ pub async fn poll_live_client(client: &Client) -> LiveClientPollResult {
     };
 
     match client.get(url).send().await {
-        Ok(res) if res.status().is_success() => match res.json::<Value>().await {
-            Ok(payload) => {
-                let game_time = payload
-                    .pointer("/gameData/gameTime")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0);
-                if game_time <= 0.5 && payload.get("activePlayer").is_none() {
-                    LiveClientPollResult::Loading
-                } else {
-                    LiveClientPollResult::Active(payload)
+        Ok(res) if res.status().is_success() => {
+            match crate::lcu::read_bounded_json::<Value>(res, crate::lcu::MAX_LOOPBACK_JSON_BYTES)
+                .await
+            {
+                Ok(payload) => {
+                    let game_time = payload
+                        .pointer("/gameData/gameTime")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    if game_time <= 0.5 && payload.get("activePlayer").is_none() {
+                        LiveClientPollResult::Loading
+                    } else {
+                        LiveClientPollResult::Active(payload)
+                    }
                 }
+                Err(_) => LiveClientPollResult::Loading,
             }
-            Err(_) => LiveClientPollResult::Loading,
-        },
+        }
         Ok(res) if res.status().as_u16() == 404 => LiveClientPollResult::Loading,
         _ => LiveClientPollResult::NotInGame,
     }

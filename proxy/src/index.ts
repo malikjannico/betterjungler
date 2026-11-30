@@ -30,8 +30,8 @@ export interface Env {
   ALLOWED_CLIENT?: string;
   PROXY_HMAC_SECRET?: string;
   PROXY_TOKEN_SECRET?: string;
+  PROXY_TOKEN_AUDIENCE?: string;
   REVOKED_TOKENS?: string;
-  ALLOW_LEGACY_CLIENT_HEADER?: string;
   ALLOW_UNKNOWN_CLIENT_IP?: string;
   ALLOW_UNAUTHENTICATED_DEV?: string;
   RIOT_QUOTA_PER_SEC?: string;
@@ -94,6 +94,18 @@ export const ALLOWED_PATH_PREFIXES = [
   '/lol/status/v4/platform-data',
 ] as const;
 
+export const ALLOWED_ROUTE_PATTERNS: readonly RegExp[] = [
+  /^\/riot\/account\/v1\/accounts\/by-riot-id\/[^/?#]{1,64}\/[^/?#]{1,24}$/,
+  /^\/lol\/summoner\/v4\/summoners\/by-puuid\/[A-Za-z0-9_-]{4,128}$/,
+  /^\/lol\/league\/v4\/entries\/by-summoner\/[A-Za-z0-9_-]{4,128}$/,
+  /^\/lol\/league\/v4\/entries\/by-puuid\/[A-Za-z0-9_-]{4,128}$/,
+  /^\/lol\/league\/v4\/challengerleagues\/by-queue\/RANKED_SOLO_5x5$/,
+  /^\/lol\/champion-mastery\/v4\/champion-masteries\/by-puuid\/[A-Za-z0-9_-]{4,128}\/top$/,
+  /^\/lol\/match\/v5\/matches\/by-puuid\/[A-Za-z0-9_-]{4,128}\/ids$/,
+  /^\/lol\/match\/v5\/matches\/[A-Z0-9_-]{4,48}(?:\/timeline)?$/i,
+  /^\/lol\/status\/v4\/platform-data$/,
+];
+
 const ALLOWED_QUERY_PARAMS = new Set(['queue', 'start', 'count', 'type']);
 const FORWARDED_RATE_HEADERS = [
   'Retry-After',
@@ -112,6 +124,7 @@ const DEFAULT_RIOT_QUOTA_PER_SEC = 18;
 const DEFAULT_RIOT_QUOTA_PER_2MIN = 90;
 const TOKEN_PREFIX = 'bj1';
 const DEFAULT_INSTALL_TOKEN_TTL_SECS = 30 * 86_400;
+const MAX_INSTALL_TOKEN_TTL_SECS = 90 * 86_400;
 
 const sharedRateMap = new Map<string, RateLimitEntry>();
 const sharedNonceMap = new Map<string, number>();
@@ -284,13 +297,25 @@ export async function issueInstallToken(
   secret: string,
   installId: string,
   issuedAtSec: number,
-  expiresAtSec?: number
+  expiresAtSec?: number,
+  audience?: string
 ): Promise<string> {
   const cleanId = installId.trim();
   if (!/^[a-z0-9_-]{4,64}$/i.test(cleanId)) {
     throw new Error('installId must be 4-64 alphanumeric, hyphen, or underscore characters');
   }
   const resolvedExp = expiresAtSec ?? issuedAtSec + DEFAULT_INSTALL_TOKEN_TTL_SECS;
+  const cleanAud = audience?.trim();
+  if (cleanAud) {
+    if (!/^[a-z0-9_.:-]{1,64}$/i.test(cleanAud)) {
+      throw new Error('audience must be 1-64 URL-safe characters');
+    }
+    const sig = await hmacSha256Hex(
+      secret,
+      `${TOKEN_PREFIX}:${cleanId}:${issuedAtSec}:${resolvedExp}:${cleanAud}`
+    );
+    return `${TOKEN_PREFIX}.${cleanId}.${issuedAtSec}.${resolvedExp}.${cleanAud}.${sig}`;
+  }
   const sig = await hmacSha256Hex(
     secret,
     `${TOKEN_PREFIX}:${cleanId}:${issuedAtSec}:${resolvedExp}`
@@ -312,17 +337,30 @@ async function verifyInstallBearerToken(
   token: string,
   secret: string,
   revokedSet: Set<string>,
-  nowSec: number
+  nowSec: number,
+  expectedAudience?: string
 ): Promise<{ ok: true; installId: string } | { ok: false }> {
   const parts = token.trim().split('.');
-  if (parts.length !== 5 || parts[0] !== TOKEN_PREFIX) {
+  if ((parts.length !== 5 && parts.length !== 6) || parts[0] !== TOKEN_PREFIX) {
     return { ok: false };
   }
-  const [, installId, iatRaw, expRaw, sigHex] = parts;
+  const installId = parts[1];
+  const iatRaw = parts[2];
+  const expRaw = parts[3];
+  const tokenAud = parts.length === 6 ? parts[4] : undefined;
+  const sigHex = parts.length === 6 ? parts[5] : parts[4];
+
   if (!installId || !/^[a-z0-9_-]{4,64}$/i.test(installId)) {
     return { ok: false };
   }
   if (revokedSet.has(installId) || revokedSet.has(token.trim())) {
+    return { ok: false };
+  }
+  const requiredAud = expectedAudience?.trim();
+  if (requiredAud && tokenAud !== requiredAud) {
+    return { ok: false };
+  }
+  if (tokenAud !== undefined && !/^[a-z0-9_.:-]{1,64}$/i.test(tokenAud)) {
     return { ok: false };
   }
   const iatSec = Number(iatRaw);
@@ -332,20 +370,21 @@ async function verifyInstallBearerToken(
     iatSec < 0 ||
     iatSec > nowSec + 60 ||
     !Number.isInteger(expSec) ||
-    expSec < 0
+    expSec <= 0 ||
+    expSec <= iatSec ||
+    expSec - iatSec > MAX_INSTALL_TOKEN_TTL_SECS ||
+    nowSec > expSec
   ) {
-    return { ok: false };
-  }
-  if (expSec > 0 && nowSec > expSec) {
     return { ok: false };
   }
   if (!sigHex || sigHex.length !== 64) {
     return { ok: false };
   }
-  const expectedSig = await hmacSha256Hex(
-    secret,
-    `${TOKEN_PREFIX}:${installId}:${iatSec}:${expSec}`
-  );
+  const canonicalPayload =
+    tokenAud !== undefined
+      ? `${TOKEN_PREFIX}:${installId}:${iatSec}:${expSec}:${tokenAud}`
+      : `${TOKEN_PREFIX}:${installId}:${iatSec}:${expSec}`;
+  const expectedSig = await hmacSha256Hex(secret, canonicalPayload);
   if (!timingSafeHexEqual(sigHex, expectedSig)) {
     return { ok: false };
   }
@@ -383,7 +422,13 @@ async function authorizeRequest(
   if (tokenSecret && hasBearer) {
     const token = authHeader.slice(7).trim();
     const revoked = parseRevokedSet(env.REVOKED_TOKENS);
-    const verdict = await verifyInstallBearerToken(token, tokenSecret, revoked, nowSec);
+    const verdict = await verifyInstallBearerToken(
+      token,
+      tokenSecret,
+      revoked,
+      nowSec,
+      env.PROXY_TOKEN_AUDIENCE
+    );
     if (verdict.ok) {
       return { error: null, principalId: `install:${verdict.installId}`, nonceKey: null };
     }
@@ -426,14 +471,14 @@ async function authorizeRequest(
         return { error: null, principalId: null, nonceKey };
       }
     }
-    if (env.ALLOW_LEGACY_CLIENT_HEADER !== 'true') {
-      return {
-        error: jsonError(403, 'Forbidden: unauthorized'),
-        principalId: null,
-        nonceKey: null,
-      };
-    }
-  } else if (tokenSecret && env.ALLOW_LEGACY_CLIENT_HEADER !== 'true') {
+    return {
+      error: jsonError(403, 'Forbidden: unauthorized'),
+      principalId: null,
+      nonceKey: null,
+    };
+  }
+
+  if (tokenSecret) {
     return {
       error: jsonError(403, 'Forbidden: unauthorized'),
       principalId: null,
@@ -469,13 +514,38 @@ export class GlobalRiotQuotaLimiter {
     this.hydrated = true;
     const storage = this.state.storage;
     if (!storage) return;
-    const saved = await storage.get<{ sec?: number[]; twoMin?: number[] }>('quota_state');
+    const saved = await storage.get<{
+      sec?: number[];
+      twoMin?: number[];
+      nonces?: Array<[string, number]>;
+    }>('quota_state');
     if (saved?.sec?.length) {
       this.secTimestamps.push(...saved.sec);
     }
     if (saved?.twoMin?.length) {
       this.twoMinTimestamps.push(...saved.twoMin);
     }
+    if (saved?.nonces?.length) {
+      for (const [k, exp] of saved.nonces) {
+        if (typeof k === 'string' && typeof exp === 'number' && Number.isFinite(exp)) {
+          this.seenNonces.set(k, exp);
+        }
+      }
+    }
+  }
+
+  private async persistState(nowMs: number): Promise<void> {
+    if (!this.state.storage) return;
+    for (const [k, exp] of this.seenNonces) {
+      if (exp <= nowMs) {
+        this.seenNonces.delete(k);
+      }
+    }
+    await this.state.storage.put('quota_state', {
+      sec: this.secTimestamps,
+      twoMin: this.twoMinTimestamps,
+      nonces: Array.from(this.seenNonces.entries()),
+    });
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -509,6 +579,9 @@ export class GlobalRiotQuotaLimiter {
     }
 
     if (body.nonceOnly) {
+      if (body.nonceKey) {
+        await this.persistState(nowMs);
+      }
       return new Response(JSON.stringify({ allowed: true }), {
         status: 200,
         headers: {
@@ -541,12 +614,7 @@ export class GlobalRiotQuotaLimiter {
 
     this.secTimestamps.push(nowMs);
     this.twoMinTimestamps.push(nowMs);
-    if (this.state.storage) {
-      await this.state.storage.put('quota_state', {
-        sec: this.secTimestamps,
-        twoMin: this.twoMinTimestamps,
-      });
-    }
+    await this.persistState(nowMs);
     return new Response(JSON.stringify({ allowed: true }), {
       status: 200,
       headers: {
@@ -605,9 +673,7 @@ export async function handleRiotProxyRequest(
     return jsonError(403, 'Forbidden: unsupported Riot routing host');
   }
 
-  const pathAllowed = ALLOWED_PATH_PREFIXES.some((prefix) =>
-    prefix.endsWith('/') ? riotPath.startsWith(prefix) : riotPath === prefix
-  );
+  const pathAllowed = ALLOWED_ROUTE_PATTERNS.some((pattern) => pattern.test(riotPath));
   if (!pathAllowed) {
     return jsonError(403, 'Forbidden: Riot API path is not allowlisted');
   }

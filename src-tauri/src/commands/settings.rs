@@ -18,10 +18,7 @@ use crate::{commands, SharedState};
 pub async fn get_settings(state: State<'_, Arc<SharedState>>) -> AppResult<UserSettings> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))
     })
     .await
@@ -114,7 +111,8 @@ pub async fn save_riot_api_key(
     run_blocking(&shared, move |s| {
         storage::save_riot_api_key(&api_key)?;
         s.keyring_flags.refresh_from_keyring();
-        if let Ok(conn) = s.db_read.lock() {
+        {
+            let conn = s.db_read.lock();
             if let Ok(loaded) =
                 storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))
             {
@@ -135,7 +133,8 @@ pub async fn save_riot_proxy_token(
     run_blocking(&shared, move |s| {
         let configured = storage::save_riot_proxy_token(&token)?;
         s.keyring_flags.refresh_from_keyring();
-        if let Ok(conn) = s.db_read.lock() {
+        {
+            let conn = s.db_read.lock();
             if let Ok(loaded) =
                 storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))
             {
@@ -204,7 +203,11 @@ pub async fn open_logs_folder(state: State<'_, Arc<SharedState>>) -> AppResult<(
         std::fs::create_dir_all(&s.log_dir).map_err(|e| AppError::Storage(e.to_string()))?;
         #[cfg(target_os = "windows")]
         {
-            std::process::Command::new("explorer")
+            let explorer_path = std::env::var_os("SystemRoot")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+                .join("explorer.exe");
+            std::process::Command::new(explorer_path)
                 .arg(&s.log_dir)
                 .spawn()
                 .map_err(|e| AppError::Overlay(e.to_string()))?;
@@ -233,10 +236,7 @@ pub async fn install_update(
 ) -> AppResult<String> {
     let shared = state.inner().clone();
     updater::download_and_install_update(&app, move || {
-        let rt = shared
-            .runtime
-            .lock()
-            .map_err(|e| AppError::Updater(e.to_string()))?;
+        let rt = shared.runtime.lock();
         let misses = shared.live_miss_streak.load(Ordering::SeqCst);
         if !updater::is_safe_to_install_update(
             &rt.phase,
@@ -263,10 +263,7 @@ pub async fn stage_update(app: AppHandle, state: State<'_, Arc<SharedState>>) ->
 pub async fn get_ddragon_catalog(state: State<'_, Arc<SharedState>>) -> AppResult<Option<Value>> {
     let shared = state.inner().clone();
     run_blocking(&shared, |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::load_ddragon_catalog(&conn)
     })
     .await
@@ -287,7 +284,7 @@ pub async fn save_ddragon_catalog(
     }
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::save_ddragon_catalog(&conn, &patch_version, &payload)
     })
     .await
@@ -300,17 +297,61 @@ pub async fn delete_all_local_data(
 ) -> AppResult<()> {
     let shared = state.inner().clone();
     let defaults = run_blocking(&shared, |s| {
+        crate::commands::recording::stop_and_finalize_active_recording(s);
+        let defaults = {
+            let mut conn = s.db.lock();
+            storage::delete_all_local_data(&mut conn)?;
+            storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))?
+        };
+        // Only purge Credential Manager secrets once the SQLite wipe succeeded.
         storage::delete_all_keyring_secrets();
         s.keyring_flags.refresh_from_keyring();
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
-        storage::delete_all_local_data(&conn)?;
-        let defaults = storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))?;
+        let mut defaults = defaults;
+        let flags = s.keyring_flags.snapshot(&defaults.ai_coach.provider);
+        defaults.has_api_key = flags.has_api_key;
+        defaults.has_proxy_token = flags.has_proxy_token;
+        defaults.ai_coach.has_api_key = flags.has_ai_key;
+        defaults.ai_coach.has_gemini_key = flags.has_gemini_key;
+        defaults.ai_coach.has_openai_key = flags.has_openai_key;
+        defaults.ai_coach.has_anthropic_key = flags.has_anthropic_key;
         s.update_settings_cache(&defaults);
+
+        for rec_dir in [&s.recordings_dir, &s.legacy_recordings_dir] {
+            if let Ok(entries) = std::fs::read_dir(rec_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if crate::recorder::is_safe_recording_path(rec_dir, &path) {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(&s.pack_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+        *s.active_pack_cache.write() = None;
+        if let Ok(entries) = std::fs::read_dir(&s.log_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("log") {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+
         Ok(defaults)
     })
     .await?;
-    if let Ok(mut rt) = state.runtime.lock() {
+    {
+        let mut rt = state.runtime.lock();
         rt.summoner_profile = None;
+        rt.live_game = None;
+        rt.champ_select = None;
     }
     state
         .overlay
@@ -320,14 +361,16 @@ pub async fn delete_all_local_data(
 
 #[tauri::command]
 pub fn log_frontend_error(source: String, message: String, stack: Option<String>) {
-    let clean_source: String = source.trim().chars().take(64).collect();
-    let clean_msg: String = message.trim().chars().take(500).collect();
-    let clean_stack: String = stack
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .take(1200)
-        .collect();
+    let strip_newlines = |raw: &str, max_len: usize| -> String {
+        raw.trim()
+            .chars()
+            .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+            .take(max_len)
+            .collect()
+    };
+    let clean_source = strip_newlines(&source, 64);
+    let clean_msg = strip_newlines(&message, 500);
+    let clean_stack = strip_newlines(stack.as_deref().unwrap_or_default(), 1200);
     tracing::error!(
         frontend_source = %clean_source,
         error = %clean_msg,
@@ -344,10 +387,7 @@ pub async fn list_lesson_cards(
 ) -> AppResult<Vec<LessonCardRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::list_lesson_cards(&conn, role.as_deref(), limit.unwrap_or(100))
     })
     .await
@@ -365,7 +405,7 @@ pub async fn upsert_lesson_card(
 ) -> AppResult<LessonCardRecord> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::upsert_lesson_card(
             &conn,
             id.as_deref(),
@@ -387,7 +427,7 @@ pub async fn review_lesson_card(
 ) -> AppResult<LessonCardRecord> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::review_lesson_card(&conn, &id, remembered)
     })
     .await
@@ -397,7 +437,7 @@ pub async fn review_lesson_card(
 pub async fn delete_lesson_card(state: State<'_, Arc<SharedState>>, id: String) -> AppResult<()> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::delete_lesson_card(&conn, &id)
     })
     .await
@@ -411,7 +451,7 @@ pub async fn save_readiness_checkin(
 ) -> AppResult<ReadinessCheckinRecord> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::save_readiness_checkin(&conn, &mood, &note)
     })
     .await
@@ -424,10 +464,7 @@ pub async fn list_readiness_checkins(
 ) -> AppResult<Vec<ReadinessCheckinRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::list_readiness_checkins(&conn, limit.unwrap_or(20))
     })
     .await
@@ -443,7 +480,7 @@ pub async fn save_puzzle_attempt(
 ) -> AppResult<PuzzleAttemptRecord> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::save_puzzle_attempt(&conn, &match_id, &moment_key, chosen_index, correct)
     })
     .await
@@ -457,10 +494,7 @@ pub async fn list_puzzle_attempts(
 ) -> AppResult<Vec<PuzzleAttemptRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::list_puzzle_attempts(&conn, match_id.as_deref(), limit.unwrap_or(100))
     })
     .await
@@ -473,10 +507,7 @@ pub async fn list_if_then_plans(
 ) -> AppResult<Vec<IfThenPlanRecord>> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s
-            .db_read
-            .lock()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db_read.lock();
         storage::list_if_then_plans(&conn, role.as_deref())
     })
     .await
@@ -493,7 +524,7 @@ pub async fn upsert_if_then_plan(
 ) -> AppResult<IfThenPlanRecord> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::upsert_if_then_plan(
             &conn,
             id.as_deref(),
@@ -510,7 +541,7 @@ pub async fn upsert_if_then_plan(
 pub async fn delete_if_then_plan(state: State<'_, Arc<SharedState>>, id: String) -> AppResult<()> {
     let shared = state.inner().clone();
     run_blocking(&shared, move |s| {
-        let conn = s.db.lock().map_err(|e| AppError::Storage(e.to_string()))?;
+        let conn = s.db.lock();
         storage::delete_if_then_plan(&conn, &id)
     })
     .await

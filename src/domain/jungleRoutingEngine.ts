@@ -336,7 +336,7 @@ export function buildMultiClearRoutes(
                   makeStep(2, 'c2-2', isBlue ? 'Raptors' : 'Wolves', isBlue ? own.raptors : own.wolves, '4:00', 'Maintain tight camp sequencing'),
                   makeStep(3, 'c2-3', isBlue ? 'Wolves' : 'Raptors', isBlue ? own.wolves : own.raptors, '4:20', 'Hover Mid/Top if enemy overextends'),
                   makeStep(4, 'c2-4', isBlue ? 'Gromp' : 'Krugs', isBlue ? own.gromp : own.krugs, '4:40', 'Hit Level 5–6 ahead of objective rotation'),
-                  makeStep(5, 'c2-obj', 'Dragon / Top Setup', RIFT_NODES.river.dragon, '4:50', 'Reset, sweep river & prepare 5:00 Dragon'),
+                  makeStep(5, 'c2-obj', 'Top / Grubs Setup', RIFT_NODES.river.baronGrubs, '4:50', 'Reset, drop Control Ward & prepare Top river control'),
                 ],
         };
 
@@ -389,7 +389,7 @@ export function buildOfficialWardSpots(side: MapSide): WardSpot[] {
       phase: 'early',
       x: isBlue ? 530 : 470,
       y: isBlue ? 385 : 615,
-      timing: '0:45 – 0:55 (recall for Oracle Lens)',
+      timing: '0:45 – 0:55 (optional early ward before 0:55 buff spawn)',
       reason:
         'Spots enemy jungler on Raptors before 0:55 camp spawn so you track whether they path Top or Bot.',
     },
@@ -402,6 +402,16 @@ export function buildOfficialWardSpots(side: MapSide): WardSpot[] {
       y: 432,
       timing: '2:15 or 2:55 Scuttle check',
       reason: 'Covers Mid roams and early river transitions into your top quadrant.',
+    },
+    {
+      id: 'bot-pixel-river-ward',
+      label: 'Bot Pixel River Brush',
+      kind: 'stealth',
+      phase: 'early',
+      x: 568,
+      y: 568,
+      timing: '2:15 or 2:55 Scuttle check',
+      reason: 'Spots mid roams and enemy jungler crossings into Bot river without walking into pit.',
     },
     {
       id: 'dragon-pit-control',
@@ -448,8 +458,10 @@ export function selectLiveActiveRoute(
   objectives: ObjectiveWindow[],
   routes: JungleRoute[]
 ): JungleRoute {
-  if (gameTime < 200) {
-    return routes.find((r) => r.stage === 'clear_1') ?? routes[0]!;
+  const clear1 = routes.find((r) => r.stage === 'clear_1') ?? routes[0]!;
+  const clear1Cutoff = clear1?.style === 'three_camp_gank' ? 150 : 200;
+  if (gameTime < clear1Cutoff) {
+    return clear1;
   }
   if (gameTime < 325) {
     return routes.find((r) => r.stage === 'clear_2') ?? routes[0]!;
@@ -458,7 +470,10 @@ export function selectLiveActiveRoute(
   const nextObj = objectives[0];
   const side: MapSide = routes[0]?.side ?? 'blue';
   if (gameTime < 900) {
-    const desiredFocus: 'dragon' | 'grubs' = nextObj?.id === 'dragon' ? 'dragon' : 'grubs';
+    const grubsWindow = objectives.find((o) => o.id === 'voidgrubs');
+    const grubsActive = grubsWindow ? grubsWindow.status !== 'slain' : false;
+    const desiredFocus: 'dragon' | 'grubs' =
+      nextObj?.id === 'dragon' || !grubsActive ? 'dragon' : 'grubs';
     const matching = routes.find(
       (r) => r.stage === 'objective_sync' && r.objectiveFocus === desiredFocus
     );
