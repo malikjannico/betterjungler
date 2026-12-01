@@ -19,7 +19,7 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 keyring = { version = "3", features = ["windows-native"] }
 parking_lot = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "native-tls"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tauri = { version = "~2.13.0", features = ["tray-icon", "protocol-asset"] }
