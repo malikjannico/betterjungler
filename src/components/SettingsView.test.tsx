@@ -68,7 +68,8 @@ describe('SettingsView master-detail categories, rollback & roles', () => {
     // No horizontal tab strip — stacked category list with descriptions renders first
     expect(screen.queryAllByRole('tab')).toHaveLength(0);
     expect(screen.getByRole('button', { name: /^Account & Riot API/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Roles & Preferences/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Roles & Coaching/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Appearance & Accessibility/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Overlay & HUD/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Account & Riot API/ }));
@@ -146,7 +147,7 @@ describe('SettingsView master-detail categories, rollback & roles', () => {
     spyTestAi.mockRestore();
   });
 
-  it('saves Roles & Preferences immediately and supports deep-linking via initialSectionToken', async () => {
+  it('saves Roles & Coaching immediately and supports deep-linking via initialSectionToken', async () => {
     const spySave = vi.spyOn(tauriBridge, 'saveSettings').mockResolvedValue(undefined);
     const onSettingsChanged = vi.fn();
 
@@ -156,7 +157,7 @@ describe('SettingsView master-detail categories, rollback & roles', () => {
       onSettingsChanged,
     });
 
-    expect(screen.getByRole('heading', { name: 'Roles & Preferences' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Roles & Coaching' })).toBeInTheDocument();
 
     const autoDetectToggle = screen.getByRole('switch', {
       name: /Auto-detect role from Champ Select/i,

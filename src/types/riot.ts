@@ -1,4 +1,10 @@
-export type GamePhase = 'idle' | 'champ_select' | 'loading' | 'in_game' | 'post_game';
+export type GamePhase =
+  | 'idle'
+  | 'champ_select'
+  | 'loading'
+  | 'in_game'
+  | 'spectating'
+  | 'post_game';
 
 export type MapSide = 'blue' | 'red';
 
@@ -160,6 +166,7 @@ export interface SummonerProfileSummary {
 }
 
 export interface AppRuntimeState {
+  seq?: number;
   phase: GamePhase;
   gameflowPhase?: string;
   canInstallUpdate?: boolean;

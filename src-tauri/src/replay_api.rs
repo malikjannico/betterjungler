@@ -50,6 +50,14 @@ pub fn validate_lol_install_path(raw: &str) -> AppResult<PathBuf> {
     Ok(canon)
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LeagueHudConfig {
+    pub global_scale: Option<f64>,
+    pub minimap_scale: Option<f64>,
+    pub flip_minimap: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameCfgReplayStatus {
@@ -58,6 +66,8 @@ pub struct GameCfgReplayStatus {
     pub replay_api_enabled: bool,
     pub window_mode: String,
     pub preview_diff: String,
+    #[serde(default)]
+    pub hud_config: LeagueHudConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,12 +209,151 @@ pub fn rewrite_game_cfg_replay_api(contents: &str, enable: bool) -> String {
     out
 }
 
+pub fn parse_game_cfg_hud_config(contents: &str) -> LeagueHudConfig {
+    let mut in_hud = false;
+    let mut cfg = LeagueHudConfig::default();
+
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_hud = line.eq_ignore_ascii_case("[HUD]");
+            continue;
+        }
+        if !in_hud {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("GlobalScale") {
+                if let Ok(parsed) = val.parse::<f64>() {
+                    if parsed.is_finite() && (0.1..=3.0).contains(&parsed) {
+                        cfg.global_scale = Some(parsed);
+                    }
+                }
+            } else if key.eq_ignore_ascii_case("MinimapScale") {
+                if let Ok(parsed) = val.parse::<f64>() {
+                    if parsed.is_finite() && (0.1..=3.0).contains(&parsed) {
+                        cfg.minimap_scale = Some(parsed);
+                    }
+                }
+            } else if key.eq_ignore_ascii_case("FlipMiniMap") {
+                cfg.flip_minimap = Some(val == "1" || val.eq_ignore_ascii_case("true"));
+            }
+        }
+    }
+
+    cfg
+}
+
+pub fn parse_persisted_settings_hud_config(contents: &str) -> LeagueHudConfig {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(contents) else {
+        return LeagueHudConfig::default();
+    };
+    let mut cfg = LeagueHudConfig::default();
+    let Some(files) = root.get("files").and_then(|v| v.as_array()) else {
+        return cfg;
+    };
+    for file_entry in files {
+        let Some(sections) = file_entry.get("sections").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for section in sections {
+            let name = section.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if !name.eq_ignore_ascii_case("HUD") {
+                continue;
+            }
+            let Some(settings) = section.get("settings").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for item in settings {
+                let key = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let raw_val = item.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                if key.eq_ignore_ascii_case("GlobalScale") {
+                    if let Ok(parsed) = raw_val.parse::<f64>() {
+                        if parsed.is_finite() && (0.1..=3.0).contains(&parsed) {
+                            cfg.global_scale = Some(parsed);
+                        }
+                    }
+                } else if key.eq_ignore_ascii_case("MinimapScale") {
+                    if let Ok(parsed) = raw_val.parse::<f64>() {
+                        if parsed.is_finite() && (0.1..=3.0).contains(&parsed) {
+                            cfg.minimap_scale = Some(parsed);
+                        }
+                    }
+                } else if key.eq_ignore_ascii_case("FlipMiniMap") {
+                    cfg.flip_minimap = Some(raw_val == "1" || raw_val.eq_ignore_ascii_case("true"));
+                }
+            }
+        }
+    }
+    cfg
+}
+
+fn is_safe_local_install_root_for_inspect(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return None;
+    }
+    let root = PathBuf::from(trimmed);
+    if !root.is_absolute() || !crate::lcu::is_local_fixed_drive_path(&root) {
+        return None;
+    }
+    Some(root)
+}
+
+fn is_symlink_or_reparse(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
 pub fn inspect_game_cfg(lol_install_path: &str) -> GameCfgReplayStatus {
-    let cfg_path = resolve_game_cfg_path(lol_install_path);
+    let Some(safe_root) = is_safe_local_install_root_for_inspect(lol_install_path) else {
+        return GameCfgReplayStatus {
+            cfg_exists: false,
+            cfg_path: String::new(),
+            replay_api_enabled: false,
+            window_mode: "unknown".to_string(),
+            preview_diff: "[General]\nEnableReplayApi=1".to_string(),
+            hud_config: LeagueHudConfig::default(),
+        };
+    };
+    let config_dir = safe_root.join("Config");
+    let cfg_path = config_dir.join("game.cfg");
     let cfg_str = cfg_path.to_string_lossy().to_string();
+    if is_symlink_or_reparse(&config_dir) || is_symlink_or_reparse(&cfg_path) {
+        return GameCfgReplayStatus {
+            cfg_exists: false,
+            cfg_path: cfg_str,
+            replay_api_enabled: false,
+            window_mode: "unknown".to_string(),
+            preview_diff: "[General]\nEnableReplayApi=1".to_string(),
+            hud_config: LeagueHudConfig::default(),
+        };
+    }
+
+    let persisted_path = config_dir.join("PersistedSettings.json");
+    let persisted_hud = if !is_symlink_or_reparse(&persisted_path) {
+        std::fs::read_to_string(&persisted_path)
+            .map(|c| parse_persisted_settings_hud_config(&c))
+            .unwrap_or_default()
+    } else {
+        LeagueHudConfig::default()
+    };
+
     match std::fs::read_to_string(&cfg_path) {
         Ok(contents) => {
             let (replay_api_enabled, window_mode) = parse_game_cfg_status(&contents);
+            let cfg_hud = parse_game_cfg_hud_config(&contents);
+            let hud_config = LeagueHudConfig {
+                global_scale: persisted_hud.global_scale.or(cfg_hud.global_scale),
+                minimap_scale: persisted_hud.minimap_scale.or(cfg_hud.minimap_scale),
+                flip_minimap: persisted_hud.flip_minimap.or(cfg_hud.flip_minimap),
+            };
             let next_val = if replay_api_enabled { 0 } else { 1 };
             GameCfgReplayStatus {
                 cfg_exists: true,
@@ -212,6 +361,7 @@ pub fn inspect_game_cfg(lol_install_path: &str) -> GameCfgReplayStatus {
                 replay_api_enabled,
                 window_mode,
                 preview_diff: format!("[General]\nEnableReplayApi={next_val}"),
+                hud_config,
             }
         }
         Err(_) => GameCfgReplayStatus {
@@ -220,6 +370,7 @@ pub fn inspect_game_cfg(lol_install_path: &str) -> GameCfgReplayStatus {
             replay_api_enabled: false,
             window_mode: "unknown".to_string(),
             preview_diff: "[General]\nEnableReplayApi=1".to_string(),
+            hud_config: persisted_hud,
         },
     }
 }
@@ -229,7 +380,14 @@ pub fn set_game_cfg_replay_api(
     enable: bool,
 ) -> AppResult<GameCfgReplayStatus> {
     let install_root = validate_lol_install_path(lol_install_path)?;
-    let cfg_path = resolve_game_cfg_path(&strip_windows_verbatim_prefix(&install_root));
+    let clean_root = strip_windows_verbatim_prefix(&install_root);
+    let config_dir = PathBuf::from(&clean_root).join("Config");
+    let cfg_path = resolve_game_cfg_path(&clean_root);
+    if is_symlink_or_reparse(&config_dir) || is_symlink_or_reparse(&cfg_path) {
+        return Err(AppError::SecurityPolicy(
+            "Refusing to modify game.cfg through a symbolic link or junction.".to_string(),
+        ));
+    }
     if !cfg_path.is_file() {
         return Err(AppError::ReplayApi(format!(
             "League game.cfg not found at {}. Launch League of Legends once before toggling EnableReplayApi.",
@@ -541,6 +699,21 @@ mod tests {
         let disabled = rewrite_game_cfg_replay_api(&updated, false);
         let (enabled_off, _) = parse_game_cfg_status(&disabled);
         assert!(!enabled_off);
+
+        let hud = parse_game_cfg_hud_config(
+            "[HUD]\r\nGlobalScale=0.8000\r\nMinimapScale=1.2500\r\nFlipMiniMap=1\r\n",
+        );
+        assert_eq!(hud.global_scale, Some(0.8));
+        assert_eq!(hud.minimap_scale, Some(1.25));
+        assert_eq!(hud.flip_minimap, Some(true));
+
+        let persisted = r#"{"files":[{"name":"PersistedSettings.json","sections":[{"name":"HUD","settings":[{"name":"MinimapScale","value":"1.4000"},{"name":"FlipMiniMap","value":"0"}]}]}]}"#;
+        let p_hud = parse_persisted_settings_hud_config(persisted);
+        assert_eq!(p_hud.minimap_scale, Some(1.4));
+        assert_eq!(p_hud.flip_minimap, Some(false));
+
+        let unc = inspect_game_cfg(r"\\attacker\share\League");
+        assert!(!unc.cfg_exists);
     }
 
     #[test]

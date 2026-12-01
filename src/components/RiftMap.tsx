@@ -39,6 +39,70 @@ interface ReplayModeProps {
   roleLabel?: 'jungle' | 'bottom' | 'off_role';
 }
 
+type TimelineMarkerKind = TimelineMapMarker['kind'];
+
+function TimelineMarkerGlyph({
+  kind,
+  color,
+  sizeClass = 'h-3 w-3',
+}: {
+  kind: TimelineMarkerKind;
+  color: string;
+  sizeClass?: string;
+}) {
+  if (kind === 'kill') {
+    return (
+      <svg viewBox="0 0 16 16" aria-hidden="true" className={sizeClass}>
+        <polygon points="8,2 14,13 2,13" fill={color} />
+      </svg>
+    );
+  }
+  if (kind === 'death') {
+    return (
+      <svg viewBox="0 0 16 16" aria-hidden="true" className={sizeClass}>
+        <path
+          d="M4 4L12 12M12 4L4 12"
+          stroke={color}
+          strokeWidth="2.4"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  if (kind === 'pre_obj_death') {
+    return (
+      <svg viewBox="0 0 16 16" aria-hidden="true" className={sizeClass}>
+        <circle cx="8" cy="8" r="6.2" fill="none" stroke={color} strokeWidth="1.6" />
+        <path
+          d="M5.2 5.2L10.8 10.8M10.8 5.2L5.2 10.8"
+          stroke={color}
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  if (kind === 'objective') {
+    return (
+      <svg viewBox="0 0 16 16" aria-hidden="true" className={sizeClass}>
+        <polygon points="8,1.8 14.2,8 8,14.2 1.8,8" fill={color} />
+      </svg>
+    );
+  }
+  if (kind === 'control_ward') {
+    return (
+      <svg viewBox="0 0 16 16" aria-hidden="true" className={sizeClass}>
+        <rect x="3.2" y="3.2" width="9.6" height="9.6" rx="1.6" fill={color} />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true" className={sizeClass}>
+      <circle cx="8" cy="8" r="4.5" fill={color} />
+    </svg>
+  );
+}
+
 function isInFountain(pt: NormalizedMapPoint): boolean {
   return (pt.x <= 150 && pt.y >= 850) || (pt.x >= 850 && pt.y <= 150);
 }
@@ -822,18 +886,15 @@ function ReplayRiftMap({
                 <span
                   style={{
                     borderColor: color,
-                    backgroundColor: 'rgba(9,12,20,0.88)',
+                    backgroundColor: 'rgba(9,12,20,0.9)',
                   }}
-                  className={`flex h-4 w-4 items-center justify-center rounded-full border-2 transition motion-reduce:transition-none ${
+                  className={`flex h-5 w-5 items-center justify-center rounded-full border-2 transition motion-reduce:transition-none ${
                     marker.kind === 'pre_obj_death'
-                      ? 'ring-2 ring-rose-500/70 ring-offset-1 ring-offset-transparent'
+                      ? 'ring-2 ring-[var(--bj-danger)] ring-offset-1 ring-offset-transparent'
                       : ''
                   } ${isSelected ? 'scale-125' : 'group-hover:scale-110'}`}
                 >
-                  <span
-                    style={{ backgroundColor: color }}
-                    className="h-1.5 w-1.5 rounded-full"
-                  />
+                  <TimelineMarkerGlyph kind={marker.kind} color={color} sizeClass="h-3 w-3" />
                 </span>
               </button>
             );
@@ -886,16 +947,22 @@ function ReplayRiftMap({
 
           <div className="flex flex-wrap gap-3 text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-emerald-400" /> Kill
+              <TimelineMarkerGlyph kind="kill" color={TIMELINE_MARKER_COLORS.kill} sizeClass="h-3 w-3" /> Kill
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-rose-500" /> Pre-Obj Death
+              <TimelineMarkerGlyph kind="death" color={TIMELINE_MARKER_COLORS.death} sizeClass="h-3 w-3" /> Death
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-pink-400" /> Control Ward
+              <TimelineMarkerGlyph kind="pre_obj_death" color={TIMELINE_MARKER_COLORS.pre_obj_death} sizeClass="h-3 w-3" /> Pre-Obj Death
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-sky-400" /> Objective
+              <TimelineMarkerGlyph kind="control_ward" color={TIMELINE_MARKER_COLORS.control_ward} sizeClass="h-3 w-3" /> Control Ward
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <TimelineMarkerGlyph kind="ward" color={TIMELINE_MARKER_COLORS.ward} sizeClass="h-3 w-3" /> Ward
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <TimelineMarkerGlyph kind="objective" color={TIMELINE_MARKER_COLORS.objective} sizeClass="h-3 w-3" /> Objective
             </span>
             {isJungleReplay && (
               <span className="inline-flex items-center gap-1.5">

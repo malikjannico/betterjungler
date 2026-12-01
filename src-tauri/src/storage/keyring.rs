@@ -109,7 +109,7 @@ fn legacy_ai_key_matches_provider(provider: &str, key: &str) -> bool {
         return false;
     }
     match provider.trim().to_ascii_lowercase().as_str() {
-        "gemini" => !trimmed.starts_with("sk-"),
+        "gemini" => trimmed.starts_with("AIza"),
         "openai" => trimmed.starts_with("sk-") && !trimmed.starts_with("sk-ant-"),
         "anthropic" => trimmed.starts_with("sk-ant-"),
         _ => true,
@@ -121,6 +121,14 @@ pub fn save_ai_api_key_for_provider(provider: Option<&str>, api_key: &str) -> Ap
     if trimmed.is_empty() {
         return Err(AppError::Credential(
             "AI API key cannot be empty".to_string(),
+        ));
+    }
+    if trimmed.len() > 512
+        || !trimmed.is_ascii()
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(AppError::Credential(
+            "AI API key must be 1-512 printable non-whitespace ASCII characters".to_string(),
         ));
     }
     let account = provider
@@ -201,7 +209,8 @@ pub fn has_ai_api_key() -> bool {
             .unwrap_or(false)
 }
 
-pub fn delete_all_keyring_secrets() {
+pub fn delete_all_keyring_secrets() -> Vec<String> {
+    let mut errors = Vec::new();
     for account in [
         KEYRING_USER,
         KEYRING_PROXY_TOKEN_USER,
@@ -210,8 +219,16 @@ pub fn delete_all_keyring_secrets() {
         KEYRING_AI_OPENAI_USER,
         KEYRING_AI_ANTHROPIC_USER,
     ] {
-        if let Ok(entry) = Entry::new(KEYRING_SERVICE, account) {
-            let _ = entry.delete_credential();
+        match Entry::new(KEYRING_SERVICE, account) {
+            Ok(entry) => {
+                if let Err(err) = entry.delete_credential() {
+                    if !matches!(err, keyring::Error::NoEntry) {
+                        errors.push(format!("{account}: {err}"));
+                    }
+                }
+            }
+            Err(err) => errors.push(format!("{account}: {err}")),
         }
     }
+    errors
 }

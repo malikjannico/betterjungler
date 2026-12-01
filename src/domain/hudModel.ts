@@ -34,10 +34,15 @@ export function applyAppearancePreferencesToDocument(opts: {
   theme?: AppThemeMode;
   colorblindMode?: ColorblindMode;
   textScalePct?: number;
+  forceDarkForHud?: boolean;
 }): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  root.setAttribute('data-theme', resolveThemeMode(opts.theme));
+  let resolved = resolveThemeMode(opts.theme);
+  if (opts.forceDarkForHud && resolved === 'light') {
+    resolved = 'dark';
+  }
+  root.setAttribute('data-theme', resolved);
   const cb = opts.colorblindMode && opts.colorblindMode !== 'none' ? opts.colorblindMode : 'none';
   if (cb === 'none') {
     root.removeAttribute('data-colorblind');
@@ -216,6 +221,7 @@ export interface DeriveHudCardsInput {
   focusGoalHitsStreak?: number;
   hudFocusFadeStreak?: number;
   showAdaptiveBuilds?: boolean;
+  riotStrictHudMode?: boolean;
 }
 
 function inferObjectiveBadgeKind(obj: ObjectiveWindow): ObjectiveBadgeKind {
@@ -340,6 +346,7 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
     input.activeRole ?? (input.isOffRole ? 'off_role' : 'jungle');
   const isOffRole = effectiveRole === 'off_role';
   const showAdaptiveBuilds = input.showAdaptiveBuilds !== false;
+  const riotStrictHudMode = Boolean(input.riotStrictHudMode);
   const focusGoalTitle = input.focusGoalTitle?.trim() || null;
   const fadeThreshold = Math.max(0, input.hudFocusFadeStreak ?? 0);
   const focusGoalFaded = Boolean(
@@ -471,11 +478,11 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
           input.smiteStatus
         )
       : null;
-  const gamePlanCard: HudGamePlanCard | null = rawGamePlan
-    ? { ...rawGamePlan, focusGoalTitle }
-    : null;
+  const gamePlanCard: HudGamePlanCard | null =
+    !riotStrictHudMode && rawGamePlan ? { ...rawGamePlan, focusGoalTitle } : null;
 
   const cueCard: HudCueCard | null =
+    !riotStrictHudMode &&
     !isOffRole &&
     input.phase === 'in_game' &&
     input.topCue &&
@@ -509,7 +516,13 @@ export function deriveHudCards(input: DeriveHudCardsInput): HudCardModel {
 
   // Compliant public-timing early gank window derived strictly from game clock + enemy jungler archetype
   let enemyGankWindow: HudEnemyGankWindow | null = null;
-  if (input.phase === 'in_game' && input.gameTime >= 85 && input.gameTime <= 240 && !isOffRole) {
+  if (
+    !riotStrictHudMode &&
+    input.phase === 'in_game' &&
+    input.gameTime >= 85 &&
+    input.gameTime <= 240 &&
+    !isOffRole
+  ) {
     if (effectiveRole === 'bottom' && input.adcWinPlan?.enemyJunglerThreat) {
       const threat = input.adcWinPlan.enemyJunglerThreat;
       const isThreeCamp = threat.threatLevel === 'high';

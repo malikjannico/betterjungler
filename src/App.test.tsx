@@ -152,8 +152,8 @@ describe('BetterJungler App Integration', () => {
 
       fireEvent.click(screen.getByRole('button', { name: /^Back to Settings/ }));
       fireEvent.click(await screen.findByRole('button', { name: /^Overlay & HUD/ }));
-      fireEvent.click(await screen.findByRole('button', { name: '125%' }));
-      expect(screen.getByRole('button', { name: /Minimap Cluster/i })).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole('radio', { name: '125%' }));
+      expect(screen.getByRole('radio', { name: /Minimap Cluster/i })).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: /^Back to Settings/ }));
       fireEvent.click(await screen.findByRole('button', { name: /^Updates & About/ }));

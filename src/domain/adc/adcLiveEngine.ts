@@ -23,7 +23,7 @@ import {
   isBootItem,
   isCompletedBootItem,
 } from '../itemDetection';
-import { hasExclusiveConflict } from '../itemExclusivity';
+import { hasExclusiveConflict, hasSpellbladeConflict } from '../itemExclusivity';
 import { assessLiveThreats, formatClock, resolveSelfPlayer } from '../liveCoachEngine';
 import {
   analyzeLivePlayer,
@@ -53,6 +53,7 @@ import type { AdcWinConditionPlan } from './types';
 // ---------------------------------------------------------------------------
 
 export const ADC_ITEM_IDS = {
+  executionersCalling: 3123,
   mortalReminder: 3033,
   lordDominiks: 3036,
   mercurialScimitar: 3139,
@@ -62,6 +63,8 @@ export const ADC_ITEM_IDS = {
   bloodthirster: 3072,
   berserkersGreaves: 3006,
   bootsOfSwiftness: 3009,
+  platedSteelcaps: 3047,
+  mercurysTreads: 3111,
   stealthWard: 3340,
   farsightAlteration: 3363,
   controlWard: 2055,
@@ -326,6 +329,9 @@ export function computeAdcAdaptiveBuild(
         reactive.push({
           id: ADC_ITEM_IDS.mortalReminder,
           reason: ADC_ITEM_REACTIVE.healing.reason,
+          components: ownedIds.has(ADC_ITEM_IDS.executionersCalling)
+            ? []
+            : [ADC_ITEM_IDS.executionersCalling],
           urgentBeforeCore2: true,
         });
       }
@@ -411,7 +417,22 @@ export function computeAdcAdaptiveBuild(
     } else if (bootId !== ADC_ITEM_IDS.berserkersGreaves) {
       bootReason = ADC_ITEM_CATALOG[bootId]?.shortReason ?? 'Champion-specific boots';
     }
-    if (threats.ccThreat && bootId === ADC_ITEM_IDS.berserkersGreaves) {
+    if (
+      (threats.adThreat || threats.assassinCount >= 2) &&
+      bootId === ADC_ITEM_IDS.berserkersGreaves &&
+      isItemAvailableInLivePatch(ADC_ITEM_IDS.platedSteelcaps)
+    ) {
+      bootId = ADC_ITEM_IDS.platedSteelcaps;
+      bootReason = 'Fed AD dive / multiple assassins -> Plated Steelcaps for survival';
+    } else if (
+      threats.ccThreat &&
+      threats.apThreat &&
+      bootId === ADC_ITEM_IDS.berserkersGreaves &&
+      isItemAvailableInLivePatch(ADC_ITEM_IDS.mercurysTreads)
+    ) {
+      bootId = ADC_ITEM_IDS.mercurysTreads;
+      bootReason = "Heavy AP + hard CC threat -> Mercury's Treads for Tenacity & MR";
+    } else if (threats.ccThreat && bootId === ADC_ITEM_IDS.berserkersGreaves) {
       bootId = ADC_ITEM_IDS.bootsOfSwiftness;
       bootReason = 'Heavy slows/CC -> Boots of Swiftness fallback for slow resist & kiting';
     }
@@ -435,7 +456,9 @@ export function computeAdcAdaptiveBuild(
       seen.has(entry.id) ||
       ownedIds.has(entry.id) ||
       hasExclusiveConflict(entry.id, ownedIds, { allowComponentUpgrade: true }) ||
-      hasExclusiveConflict(entry.id, seen, { allowComponentUpgrade: false })
+      hasExclusiveConflict(entry.id, seen, { allowComponentUpgrade: false }) ||
+      hasSpellbladeConflict(entry.id, ownedIds, { allowComponentUpgrade: true }) ||
+      hasSpellbladeConflict(entry.id, seen, { allowComponentUpgrade: false })
     ) {
       continue;
     }

@@ -11,6 +11,8 @@ export interface TriggeredCallout {
 
 export interface CalloutEvaluationOptions {
   enabled: boolean;
+  playAudio?: boolean;
+  suppressInitialLive?: boolean;
   mode: AudioCalloutsMode;
   onCaption?: (callout: TriggeredCallout) => void;
 }
@@ -28,15 +30,28 @@ function resolveAlertBucket(win: ObjectiveWindow): CalloutAlertBucket | null {
   return null;
 }
 
-function playSubtleChime(bucket: CalloutAlertBucket): void {
-  if (typeof window === 'undefined') return;
+let sharedAudioCtx: AudioContext | null = null;
+
+function getOrCreateAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
+    if (sharedAudioCtx.state === 'suspended') {
+      void sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  }
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) return;
+  if (!AudioCtx) return null;
+  sharedAudioCtx = new AudioCtx();
+  return sharedAudioCtx;
+}
 
+function playSubtleChime(bucket: CalloutAlertBucket): void {
   try {
-    const ctx = new AudioCtx();
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) return;
     const now = ctx.currentTime;
     const tones = bucket === 'live' ? [587.33, 880] : bucket === '30s' ? [523.25, 783.99] : [440, 554.37];
     tones.forEach((freq, idx) => {
@@ -52,9 +67,6 @@ function playSubtleChime(bucket: CalloutAlertBucket): void {
       osc.start(now + idx * 0.11);
       osc.stop(now + idx * 0.11 + 0.24);
     });
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 600);
   } catch {
     // Ignore audio context blocks in strict headless or autoplay-locked environments
   }
@@ -94,16 +106,21 @@ export function evaluateObjectiveAudioCallouts(
     const dedupeKey = `${obj.id}:${spawnCycle}:${bucket}`;
     if (announcedTracker.has(dedupeKey)) continue;
     announcedTracker.add(dedupeKey);
+    if (options.suppressInitialLive && bucket === 'live') {
+      continue;
+    }
 
     const spokenText =
       bucket === 'live'
         ? `${obj.name} is spawning now`
         : `${obj.name} in ${bucket === '30s' ? '30' : '60'} seconds`;
 
-    if (options.mode === 'speech') {
-      speakCue(spokenText);
-    } else {
-      playSubtleChime(bucket);
+    if (options.playAudio !== false) {
+      if (options.mode === 'speech') {
+        speakCue(spokenText);
+      } else {
+        playSubtleChime(bucket);
+      }
     }
     const callout: TriggeredCallout = { dedupeKey, objectiveId: obj.id, bucket, spokenText };
     options.onCaption?.(callout);

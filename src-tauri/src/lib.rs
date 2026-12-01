@@ -15,6 +15,7 @@ mod storage;
 mod updater;
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
@@ -50,9 +51,20 @@ use crate::storage::{CachedKeyringFlags, RecordingRecord, RecordingSettings, Use
 
 const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
 
+pub(crate) enum RecorderTaskCommand {
+    SyncOrStart {
+        game_time: f64,
+        preset: String,
+        install_path: String,
+        skip_for_non_ranked: bool,
+    },
+    Stop,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppRuntimeState {
+    pub seq: u64,
     pub phase: String,
     pub gameflow_phase: String,
     pub can_install_update: bool,
@@ -69,6 +81,7 @@ pub struct AppRuntimeState {
 impl Default for AppRuntimeState {
     fn default() -> Self {
         Self {
+            seq: 0,
             phase: "idle".to_string(),
             gameflow_phase: "Unknown".to_string(),
             can_install_update: false,
@@ -88,6 +101,10 @@ pub struct SharedState {
     pub(crate) db: Mutex<Connection>,
     pub(crate) db_read: Mutex<Connection>,
     pub(crate) runtime: Mutex<AppRuntimeState>,
+    pub(crate) runtime_seq: AtomicU64,
+    pub(crate) bounds_persist_seq: AtomicU64,
+    pub(crate) sync_in_flight: Mutex<HashSet<String>>,
+    pub(crate) recorder_tx: tokio::sync::mpsc::Sender<RecorderTaskCommand>,
     pub(crate) overlay: OverlayController,
     pub(crate) loopback_client: reqwest::Client,
     pub(crate) riot_web_client: reqwest::Client,
@@ -176,17 +193,25 @@ pub fn persist_main_window_bounds(app: &AppHandle, shared: &Arc<SharedState>) {
         let w = f64::from(size.width) / scale;
         let h = f64::from(size.height) / scale;
         if w >= 960.0 && h >= 680.0 && pos.x > -10_000 && pos.y > -10_000 {
+            let seq = shared.bounds_persist_seq.fetch_add(1, Ordering::SeqCst) + 1;
             let shared_bg = Arc::clone(shared);
             let px = pos.x;
             let py = pos.y;
-            std::thread::spawn(move || {
-                let _ = shared_bg.update_settings(|s| {
-                    s.window_width = Some(w);
-                    s.window_height = Some(h);
-                    s.window_x = Some(px);
-                    s.window_y = Some(py);
-                    Ok(())
-                });
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                if shared_bg.bounds_persist_seq.load(Ordering::SeqCst) != seq {
+                    return;
+                }
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = shared_bg.update_settings(|s| {
+                        s.window_width = Some(w);
+                        s.window_height = Some(h);
+                        s.window_x = Some(px);
+                        s.window_y = Some(py);
+                        Ok(())
+                    });
+                })
+                .await;
             });
         }
     }
@@ -226,7 +251,7 @@ fn compute_runtime_fingerprint(state: &AppRuntimeState) -> u64 {
     if let Some(ref lg) = state.live_game {
         lg.pointer("/activePlayer/currentGold")
             .and_then(|v| v.as_f64())
-            .map(|g| g.round() as i64)
+            .map(|g| (g / 50.0).round() as i64)
             .unwrap_or(0)
             .hash(&mut hasher);
         lg.pointer("/activePlayer/level")
@@ -268,6 +293,133 @@ fn compute_runtime_fingerprint(state: &AppRuntimeState) -> u64 {
     hasher.finish()
 }
 
+fn spawn_recorder_worker(
+    shared: Arc<SharedState>,
+    mut rx: tokio::sync::mpsc::Receiver<RecorderTaskCommand>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut last_sync_point_at: Option<(String, Instant)> = None;
+        let mut attempted_for_match = false;
+        let mut resize_rollovers: u8 = 0;
+
+        while let Some(cmd) = rx.recv().await {
+            match cmd {
+                RecorderTaskCommand::SyncOrStart {
+                    game_time,
+                    preset,
+                    install_path,
+                    skip_for_non_ranked,
+                } => {
+                    if let Some((rec_id, elapsed_sec)) = shared.recorder.current_elapsed_sec() {
+                        let sync_due = last_sync_point_at.as_ref().is_none_or(|(id, at)| {
+                            id != &rec_id || at.elapsed() >= Duration::from_secs(15)
+                        });
+                        if sync_due {
+                            last_sync_point_at = Some((rec_id.clone(), Instant::now()));
+                            let shared_sync = Arc::clone(&shared);
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let conn = shared_sync.db.lock();
+                                let now_str = chrono::Utc::now().to_rfc3339();
+                                let _ = storage::insert_recording_sync_point(
+                                    &conn,
+                                    &rec_id,
+                                    game_time,
+                                    elapsed_sec,
+                                    &now_str,
+                                );
+                            })
+                            .await;
+                        }
+                    } else {
+                        let resized = shared.recorder.was_resized();
+                        if shared.recorder.has_pending_session() {
+                            stop_and_finalize_active_recording_async(&shared).await;
+                        }
+                        if skip_for_non_ranked {
+                            attempted_for_match = true;
+                        } else if !attempted_for_match || (resized && resize_rollovers < 3) {
+                            if resized {
+                                resize_rollovers = resize_rollovers.saturating_add(1);
+                                tracing::info!(
+                                    rollover = resize_rollovers,
+                                    "Rolling over WGC recording segment after window resize"
+                                );
+                            }
+                            attempted_for_match = true;
+                            let shared_rec = Arc::clone(&shared);
+                            let start_res = tokio::task::spawn_blocking(move || {
+                                let cached_hw = shared_rec.hardware_probe_cache.lock().clone();
+                                let started = shared_rec.recorder.start_recording_with_cache(
+                                    &shared_rec.recordings_dir,
+                                    &preset,
+                                    &install_path,
+                                    cached_hw.as_ref(),
+                                )?;
+                                {
+                                    let conn = shared_rec.db.lock();
+                                    let row = RecordingRecord {
+                                        id: started.recording_id.clone(),
+                                        match_id: None,
+                                        file_path: started.file_path.clone(),
+                                        started_at: started.started_at.clone(),
+                                        ended_at: None,
+                                        duration_sec: 0.0,
+                                        size_bytes: 0,
+                                        width: started.width,
+                                        height: started.height,
+                                        fps: started.fps,
+                                        preset: started.preset.clone(),
+                                        encoder_name: started.encoder_name.clone(),
+                                        sync_offset_sec: 0.0,
+                                        pinned: false,
+                                        status: "recording".to_string(),
+                                    };
+                                    let _ = storage::insert_recording_started(&conn, &row);
+                                    let now_str = chrono::Utc::now().to_rfc3339();
+                                    let _ = storage::insert_recording_sync_point(
+                                        &conn,
+                                        &started.recording_id,
+                                        game_time,
+                                        0.0,
+                                        &now_str,
+                                    );
+                                }
+                                Ok::<_, crate::error::AppError>(started.recording_id)
+                            })
+                            .await;
+                            match start_res {
+                                Ok(Ok(rec_id)) => {
+                                    last_sync_point_at = Some((rec_id, Instant::now()));
+                                }
+                                Ok(Err(err)) => {
+                                    tracing::warn!(
+                                        error = %err,
+                                        "Opt-in WGC recorder could not start"
+                                    );
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        error = %err,
+                                        "Blocking WGC recorder start panicked"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                RecorderTaskCommand::Stop => {
+                    last_sync_point_at = None;
+                    attempted_for_match = false;
+                    resize_rollovers = 0;
+                    if shared.recorder.has_pending_session() {
+                        stop_and_finalize_active_recording_async(&shared).await;
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn spawn_local_poller(app: AppHandle, shared: Arc<SharedState>) {
     tauri::async_runtime::spawn(async move {
         loop {
@@ -294,14 +446,13 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
     let mut last_phase = "idle".to_string();
     let mut last_fingerprint: Option<u64> = None;
     let mut last_emit_at = Instant::now();
-    let mut last_sync_point_at: Option<(String, Instant)> = None;
+    let mut recorder_session_dirty = false;
 
     loop {
         let cached_settings = shared.get_cached_settings();
         let install_path = cached_settings.lol_install_path.clone();
         let rec_settings = cached_settings.recording.clone();
 
-        let pre_lcu_elapsed = shared.recorder.current_elapsed_sec();
         let install_for_lockfile = install_path.clone();
         let lcu_creds =
             tokio::task::spawn_blocking(move || lcu::discover_lockfile(&install_for_lockfile))
@@ -345,7 +496,9 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
             rt.lcu_connected = lcu_connected;
             rt.gameflow_phase = gameflow_phase.clone();
 
-            let next_misses = if matches!(live_result, LiveClientPollResult::NotInGame) {
+            let count_as_miss = matches!(live_result, LiveClientPollResult::NotInGame)
+                || (rt.phase == "in_game" && matches!(live_result, LiveClientPollResult::Loading));
+            let next_misses = if count_as_miss {
                 shared
                     .live_miss_streak
                     .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
@@ -405,119 +558,35 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
 
         match rec_action {
             PollerRecordingAction::SyncOrStart(game_time) => {
-                if let Some((rec_id, elapsed_sec)) =
-                    pre_lcu_elapsed.or_else(|| shared.recorder.current_elapsed_sec())
+                if !sm.rec_attempted_for_match
+                    && rec_settings.auto_record_ranked
+                    && sm.last_queue_is_ranked.is_none()
                 {
-                    let sync_due = last_sync_point_at.as_ref().is_none_or(|(id, at)| {
-                        id != &rec_id || at.elapsed() >= Duration::from_secs(15)
-                    });
-                    if sync_due {
-                        last_sync_point_at = Some((rec_id.clone(), Instant::now()));
-                        let shared_sync = Arc::clone(&shared);
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let conn = shared_sync.db.lock();
-                            let now_str = chrono::Utc::now().to_rfc3339();
-                            let _ = storage::insert_recording_sync_point(
-                                &conn,
-                                &rec_id,
-                                game_time,
-                                elapsed_sec,
-                                &now_str,
-                            );
-                        })
-                        .await;
-                    }
-                } else {
-                    if shared.recorder.has_pending_session() {
-                        stop_and_finalize_active_recording_async(&shared).await;
-                    }
-                    if !sm.rec_attempted_for_match {
-                        if rec_settings.auto_record_ranked && sm.last_queue_is_ranked.is_none() {
-                            if let Some(ref creds) = lcu_creds {
-                                if let Some(queue_id) =
-                                    lcu::fetch_gameflow_queue_id(&shared.loopback_client, creds)
-                                        .await
-                                {
-                                    sm.last_queue_is_ranked =
-                                        Some(queue_id == 420 || queue_id == 440);
-                                }
-                            }
-                        }
-                        sm.rec_attempted_for_match = true;
-                        let skip_for_non_ranked = rec_settings.auto_record_ranked
-                            && sm.last_queue_is_ranked != Some(true);
-                        if !skip_for_non_ranked {
-                            let shared_rec = Arc::clone(&shared);
-                            let preset = rec_settings.preset.clone();
-                            let install_path_clone = install_path.clone();
-                            let start_res = tokio::task::spawn_blocking(move || {
-                                let cached_hw = shared_rec.hardware_probe_cache.lock().clone();
-                                let started = shared_rec.recorder.start_recording_with_cache(
-                                    &shared_rec.recordings_dir,
-                                    &preset,
-                                    &install_path_clone,
-                                    cached_hw.as_ref(),
-                                )?;
-                                {
-                                    let conn = shared_rec.db.lock();
-                                    let row = RecordingRecord {
-                                        id: started.recording_id.clone(),
-                                        match_id: None,
-                                        file_path: started.file_path.clone(),
-                                        started_at: started.started_at.clone(),
-                                        ended_at: None,
-                                        duration_sec: 0.0,
-                                        size_bytes: 0,
-                                        width: started.width,
-                                        height: started.height,
-                                        fps: started.fps,
-                                        preset: started.preset.clone(),
-                                        encoder_name: started.encoder_name.clone(),
-                                        sync_offset_sec: 0.0,
-                                        pinned: false,
-                                        status: "recording".to_string(),
-                                    };
-                                    let _ = storage::insert_recording_started(&conn, &row);
-                                    let now_str = chrono::Utc::now().to_rfc3339();
-                                    let _ = storage::insert_recording_sync_point(
-                                        &conn,
-                                        &started.recording_id,
-                                        game_time,
-                                        0.0,
-                                        &now_str,
-                                    );
-                                }
-                                Ok::<_, crate::error::AppError>(())
-                            })
-                            .await;
-                            match start_res {
-                                Ok(Ok(())) => {
-                                    if let Some((rec_id, _)) = shared.recorder.current_elapsed_sec()
-                                    {
-                                        last_sync_point_at = Some((rec_id, Instant::now()));
-                                    }
-                                }
-                                Ok(Err(err)) => {
-                                    tracing::warn!(
-                                        error = %err,
-                                        "Opt-in WGC recorder could not start"
-                                    );
-                                }
-                                Err(err) => {
-                                    tracing::warn!(
-                                        error = %err,
-                                        "Blocking WGC recorder start panicked"
-                                    );
-                                }
-                            }
+                    if let Some(ref creds) = lcu_creds {
+                        if let Some(queue_id) =
+                            lcu::fetch_gameflow_queue_id(&shared.loopback_client, creds).await
+                        {
+                            sm.last_queue_is_ranked = Some(queue_id == 420 || queue_id == 440);
                         }
                     }
                 }
+                sm.rec_attempted_for_match = true;
+                let skip_for_non_ranked =
+                    rec_settings.auto_record_ranked && sm.last_queue_is_ranked != Some(true);
+                recorder_session_dirty = true;
+                let _ = shared
+                    .recorder_tx
+                    .try_send(RecorderTaskCommand::SyncOrStart {
+                        game_time,
+                        preset: rec_settings.preset.clone(),
+                        install_path: install_path.clone(),
+                        skip_for_non_ranked,
+                    });
             }
             PollerRecordingAction::Stop => {
-                last_sync_point_at = None;
-                if shared.recorder.has_pending_session() {
-                    stop_and_finalize_active_recording_async(&shared).await;
+                if recorder_session_dirty || shared.recorder.has_pending_session() {
+                    recorder_session_dirty = false;
+                    let _ = shared.recorder_tx.try_send(RecorderTaskCommand::Stop);
                 }
             }
             PollerRecordingAction::None => {}
@@ -571,6 +640,9 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
         let phase_changed = updated_snapshot.phase != last_phase;
         let heartbeat_due = last_emit_at.elapsed() >= Duration::from_secs(30);
         if phase_changed || last_fingerprint != Some(fingerprint) || heartbeat_due {
+            let seq = shared.runtime_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            updated_snapshot.seq = seq;
+            shared.runtime.lock().seq = seq;
             let main_visible = app
                 .get_webview_window("main")
                 .and_then(|w| w.is_visible().ok())
@@ -588,7 +660,11 @@ async fn run_local_poller_loop(app: AppHandle, shared: Arc<SharedState>) {
         }
         last_phase = updated_snapshot.phase.clone();
 
-        let sleep_ms = poll_interval_ms(&updated_snapshot.phase, &updated_snapshot.gameflow_phase);
+        let sleep_ms = poll_interval_ms(
+            &updated_snapshot.phase,
+            &updated_snapshot.gameflow_phase,
+            updated_snapshot.lcu_connected,
+        );
         tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
     }
 }
@@ -842,10 +918,15 @@ pub fn run() {
 
             let initial_hotkey = initial_settings.overlay_hotkey.clone();
             let initial_bookmark_hotkey = initial_settings.bookmark_hotkey.clone();
+            let (recorder_tx, recorder_rx) = tokio::sync::mpsc::channel(8);
             let shared = Arc::new(SharedState {
                 db: Mutex::new(conn),
                 db_read: Mutex::new(read_conn),
                 runtime: Mutex::new(AppRuntimeState::default()),
+                runtime_seq: AtomicU64::new(0),
+                bounds_persist_seq: AtomicU64::new(0),
+                sync_in_flight: Mutex::new(HashSet::new()),
+                recorder_tx,
                 overlay: overlay_ctrl.clone(),
                 loopback_client,
                 riot_web_client,
@@ -936,6 +1017,7 @@ pub fn run() {
             }
 
             app.manage(shared.clone());
+            spawn_recorder_worker(shared.clone(), recorder_rx);
             spawn_local_poller(app.handle().clone(), shared);
             Ok(())
         })
@@ -1121,10 +1203,11 @@ mod tests {
 
     #[test]
     fn adaptive_poller_cadence_accelerates_champ_select_and_skips_dead_2999_probes() {
-        assert_eq!(poll_interval_ms("champ_select", "None"), 500);
-        assert_eq!(poll_interval_ms("idle", "ChampSelect"), 500);
-        assert_eq!(poll_interval_ms("in_game", "InProgress"), 1800);
-        assert_eq!(poll_interval_ms("idle", "Lobby"), 1800);
+        assert_eq!(poll_interval_ms("champ_select", "None", true), 500);
+        assert_eq!(poll_interval_ms("idle", "ChampSelect", true), 500);
+        assert_eq!(poll_interval_ms("in_game", "InProgress", true), 1800);
+        assert_eq!(poll_interval_ms("idle", "Lobby", true), 1800);
+        assert_eq!(poll_interval_ms("idle", "None", false), 5000);
 
         assert!(!should_poll_live_client(true, "ChampSelect", false));
         assert!(!should_poll_live_client(true, "Lobby", false));

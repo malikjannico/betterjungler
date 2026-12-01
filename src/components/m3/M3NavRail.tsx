@@ -95,6 +95,7 @@ const PHASE_LABELS: Record<GamePhase, string> = {
   champ_select: 'Champ Select',
   loading: 'Loading',
   in_game: 'In Game',
+  spectating: 'Spectating',
   post_game: 'Post-Game',
 };
 
@@ -139,7 +140,7 @@ export function M3NavRail<T extends string>({
       <button
         key={item.id}
         type="button"
-        aria-label={item.label}
+        aria-label={item.live ? `${item.label} (active match phase)` : item.label}
         title={collapsed ? item.label : undefined}
         aria-current={active ? 'page' : undefined}
         onClick={() => onSelect(item.id)}
@@ -153,7 +154,7 @@ export function M3NavRail<T extends string>({
           >
             {item.label}
           </span>
-          {item.live && <span title="Active match phase" className="m3-rail__live" />}
+          {item.live && <span aria-hidden="true" title="Active match phase" className="m3-rail__live" />}
         </span>
         <span aria-hidden={!collapsed} className="m3-rail__dest-label">
           {item.shortLabel ?? item.label}
@@ -190,6 +191,7 @@ export function M3NavRail<T extends string>({
       </div>
 
       <div
+        role="status"
         className={cx('mb-2 flex items-center gap-2 m3-label-m m3-muted', expanded ? 'px-6' : 'justify-center')}
         title={`Phase: ${PHASE_LABELS[phase]}`}
         aria-label={`Game phase: ${PHASE_LABELS[phase]}`}

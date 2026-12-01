@@ -16,7 +16,7 @@ export const TIER2_OR_3_BOOT_ITEM_IDS: ReadonlySet<number> = new Set([
   3117, // Mobility Boots
   3158, // Ionian Boots of Lucidity
   3168, // Immortal Path
-  // Season 2026 Tier-3 Feats of Strength upgrades
+  // Role-Quest / Tier-3 boot upgrades (or legacy pack upgrades)
   3170, // Swiftmarch
   3171, // Crimson Lucidity
   3172, // Gunmetal Greaves
@@ -70,7 +70,7 @@ const ADC_BASE_MOVESPEED: Record<string, number> = {
 
 function getItemPctMoveSpeed(itemId: number): number {
   if (itemId === 3046) return 0.1;
-  if ([3086, 6672, 3087, 3094, 3085, 6675, 3142, 6701, 3100, 3066, 3181].includes(itemId)) {
+  if ([3086, 6672, 3087, 3094, 3085, 6675, 2512, 3142, 6701, 3100, 3066, 3181].includes(itemId)) {
     return 0.04;
   }
   return 0;

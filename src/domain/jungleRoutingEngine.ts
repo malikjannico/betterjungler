@@ -1,3 +1,4 @@
+import { formatRuleClock, getSeasonRules } from './gameRules';
 import type {
   JungleChampionProfile,
   JungleRoute,
@@ -6,6 +7,52 @@ import type {
   WardSpot,
 } from '../types/coaching';
 import type { MapSide } from '../types/riot';
+
+export type JungleOpeningStartCamp = 'buff' | 'raptors' | 'wolves';
+
+export interface MultiClearRouteOptions {
+  clearSpeed?: JungleChampionProfile['clearSpeed'];
+  startCamp?: JungleOpeningStartCamp;
+  championId?: number;
+}
+
+/** AoE-heavy / multi-camp clear junglers that frequently start Raptors or Wolves at 0:55. */
+export const RAPTOR_START_CHAMPION_IDS: ReadonlySet<number> = new Set([
+  9, // Fiddlesticks
+  63, // Brand
+  68, // Rumble
+  77, // Udyr
+  120, // Hecarim
+  131, // Diana
+  141, // Kayn
+  143, // Zyra
+  163, // Taliyah
+  238, // Zed
+  876, // Lillia
+]);
+
+export const WOLF_START_CHAMPION_IDS: ReadonlySet<number> = new Set([
+  30, // Karthus
+  25, // Morgana
+]);
+
+function resolveStartCamp(options?: MultiClearRouteOptions): JungleOpeningStartCamp {
+  if (options?.startCamp) return options.startCamp;
+  if (options?.championId) {
+    if (RAPTOR_START_CHAMPION_IDS.has(options.championId)) return 'raptors';
+    if (WOLF_START_CHAMPION_IDS.has(options.championId)) return 'wolves';
+  }
+  return 'buff';
+}
+
+function scaledStepClock(
+  baseSpawnSec: number,
+  offsetSec: number,
+  clearSpeed: JungleChampionProfile['clearSpeed'] = 'medium'
+): string {
+  const factor = clearSpeed === 'fast' ? 0.88 : clearSpeed === 'slow' ? 1.07 : 1.0;
+  return formatRuleClock(baseSpawnSec + Math.round(offsetSec * factor));
+}
 
 /**
  * Exact official Riot Summoner's Rift (map11.png) coordinates converted from
@@ -89,19 +136,26 @@ export function pickFirstClear(input: PickFirstClearInput): FirstClearDecision {
     };
   }
 
+  const scuttleClock = formatRuleClock(getSeasonRules().objectiveTimings.scuttleInitialSec);
   return {
     style: 'full_clear',
     reason:
-      'Unlocks Level 4 + 1st item component on recall. Path toward your strong side to reach 2:55 Scuttle with priority.',
+      `Unlocks Level 4 + 1st item component on recall. Path toward your strong side to reach ${scuttleClock} Scuttle with priority.`,
   };
 }
 
 export function buildObjectiveSyncRoute(
   side: MapSide,
-  focus: 'dragon' | 'grubs'
+  focus: 'dragon' | 'grubs' | 'herald'
 ): JungleRoute {
   const isBlue = side === 'blue';
   const own = isBlue ? RIFT_NODES.blue : RIFT_NODES.red;
+  const rules = getSeasonRules();
+  const drakeStartClock = formatRuleClock(rules.objectiveTimings.dragonFirstSpawnSec);
+  const grubsStartClock = formatRuleClock(rules.objectiveTimings.voidgrubsSpawnSec);
+  const grubsEndClock = formatRuleClock(rules.objectiveTimings.voidgrubsDespawnSec ?? 885);
+  const heraldStartClock = formatRuleClock(rules.objectiveTimings.heraldSpawnSec);
+  const heraldEndClock = formatRuleClock(rules.objectiveTimings.heraldDespawnSec);
 
   if (focus === 'dragon') {
     return {
@@ -114,7 +168,7 @@ export function buildObjectiveSyncRoute(
       stage: 'objective_sync',
       stageLabel: 'Clear 3 · Dragon',
       objectiveFocus: 'dragon',
-      timeWindow: '8:00 – 19:45',
+      timeWindow: `${drakeStartClock} – ${heraldEndClock}`,
       whyThisClear:
         'Start Top camps ~65s before Dragon so your clear ends Bot-side with full HP and spent gold right on spawn.',
       style: 'full_clear',
@@ -130,19 +184,45 @@ export function buildObjectiveSyncRoute(
     };
   }
 
+  if (focus === 'herald') {
+    return {
+      id: `${side}-clear3-herald`,
+      clearNumber: 3,
+      shortLabel: 'Clear 3',
+      descriptor: 'Rift Herald Sync · Bot → Top',
+      label: `Clear 3 · Rift Herald Sync (${heraldStartClock} – ${heraldEndClock})`,
+      side,
+      stage: 'objective_sync',
+      stageLabel: 'Clear 3 · Herald',
+      objectiveFocus: 'herald',
+      timeWindow: `${heraldStartClock} – ${heraldEndClock}`,
+      whyThisClear:
+        `Rift Herald spawns at ${heraldStartClock}. Clear Bot → Top into Top River with Mid priority to crack Tier-1 turret plates/towers.`,
+      style: 'full_clear',
+      summary: 'Sequence Bot quadrant into Top river -> sweep Baron pit and take Rift Herald before Baron spawns.',
+      steps: [
+        makeStep(1, 'h-1', isBlue ? 'Krugs' : 'Gromp', isBlue ? own.krugs : own.gromp, '-65s', 'Harvest Bot-side minor camp cleanly'),
+        makeStep(2, 'h-2', isBlue ? 'Raptors' : 'Wolves', isBlue ? own.raptors : own.wolves, '-48s', 'Pull across Mid toward Top river'),
+        makeStep(3, 'h-3', isBlue ? 'Wolves' : 'Raptors', isBlue ? own.wolves : own.raptors, '-30s', 'Check Top/Mid wave push priority'),
+        makeStep(4, 'h-4', isBlue ? 'Blue Buff' : 'Red Buff', isBlue ? own.blue : own.red, '-15s', 'Grab buff combat stats + Oracle Lens sweep'),
+        makeStep(5, 'h-pit', 'Rift Herald Pit', RIFT_NODES.river.baronGrubs, heraldStartClock, 'Sweep pit, secure Eye of the Herald -> crash Mid Tier-1'),
+      ],
+    };
+  }
+
   return {
     id: `${side}-clear3-grubs`,
     clearNumber: 3,
     shortLabel: 'Clear 3',
     descriptor: 'Grubs / Herald Sync · Bot → Top',
-    label: 'Clear 3 · Grubs / Herald Sync (Bot → Top)',
+    label: `Clear 3 · Voidgrubs Sync (${grubsStartClock} – ${grubsEndClock})`,
     side,
     stage: 'objective_sync',
     stageLabel: 'Clear 3 · Top Obj',
     objectiveFocus: 'grubs',
-    timeWindow: '8:00 – 19:45',
+    timeWindow: `${grubsStartClock} – ${heraldEndClock}`,
     whyThisClear:
-      'Flip Bot → Top before Voidgrubs or Rift Herald so you finish camps next to Top River with lane priority.',
+      `Flip Bot → Top before ${grubsStartClock} Voidgrubs so you finish camps next to Top River with lane priority.`,
     style: 'full_clear',
     summary: 'Sequence Bot camps into Top camps -> sweep Baron/Grubs pit and take Top objective.',
     steps: [
@@ -150,7 +230,7 @@ export function buildObjectiveSyncRoute(
       makeStep(2, 'g-2', isBlue ? 'Raptors' : 'Wolves', isBlue ? own.raptors : own.wolves, '-48s', 'Move upward across Mid'),
       makeStep(3, 'g-3', isBlue ? 'Wolves' : 'Raptors', isBlue ? own.wolves : own.raptors, '-30s', 'Check Top/Mid wave push'),
       makeStep(4, 'g-4', isBlue ? 'Blue Buff' : 'Red Buff', isBlue ? own.blue : own.red, '-15s', 'Grab buff before contesting river'),
-      makeStep(5, 'g-pit', 'Grubs / Herald Pit', RIFT_NODES.river.baronGrubs, 'Spawn', 'Sweep & secure Grubs/Herald'),
+      makeStep(5, 'g-pit', 'Grubs / Herald Pit', RIFT_NODES.river.baronGrubs, 'Spawn', 'Sweep & secure all 3 Voidgrubs'),
     ],
   };
 }
@@ -166,73 +246,149 @@ export function buildMultiClearRoutes(
   side: MapSide,
   strongSide: 'top' | 'bot' | 'mid',
   preferredFirstClear: 'full_clear' | 'three_camp_gank' = 'full_clear',
-  customFirstReason?: string
+  customFirstReason?: string,
+  options?: MultiClearRouteOptions
 ): JungleRoute[] {
   const isBlue = side === 'blue';
   const own = isBlue ? RIFT_NODES.blue : RIFT_NODES.red;
   const opp = isBlue ? RIFT_NODES.red : RIFT_NODES.blue;
+  const rules = getSeasonRules();
+  const buffSpawn = rules.buffWolvesRaptorsSpawnSec;
+  const buffClock = formatRuleClock(buffSpawn);
+  const scuttleClock = formatRuleClock(rules.objectiveTimings.scuttleInitialSec);
+  const speed = options?.clearSpeed ?? 'medium';
+  const startCamp = resolveStartCamp(options);
+  const clk = (offset: number) => scaledStepClock(buffSpawn, offset, speed);
 
-  const botToTopFullSteps: JungleRouteStep[] = isBlue
-    ? [
-        makeStep(1, 'b-red', 'Red Buff', own.red, '0:55', 'Kite toward Krugs on final autos'),
-        makeStep(2, 'b-krugs', 'Krugs', own.krugs, '1:19', 'Clear large + medium Krug first'),
-        makeStep(3, 'b-raptors', 'Raptors', own.raptors, '1:41', 'AoE small raptors while glancing Mid'),
-        makeStep(4, 'b-wolves', 'Wolves', own.wolves, '2:05', 'Hit Level 3; check Top/Mid wave'),
-        makeStep(5, 'b-blue', 'Blue Buff', own.blue, '2:27', 'Pull Blue toward Gromp'),
-        makeStep(6, 'b-gromp', 'Gromp', own.gromp, '2:47', 'Save 1 Smite charge for 2:55 Scuttle'),
-        makeStep(7, 't-crab', 'Top Scuttle', RIFT_NODES.river.topScuttle, '2:55', 'Secure Crab -> gank Top/Mid or recall'),
-      ]
-    : [
-        makeStep(1, 'r-blue', 'Blue Buff', own.blue, '0:55', 'Kite Blue toward Gromp'),
-        makeStep(2, 'r-gromp', 'Gromp', own.gromp, '1:19', 'Finish Gromp cleanly'),
-        makeStep(3, 'r-wolves', 'Wolves', own.wolves, '1:43', 'Transition across Mid safely'),
-        makeStep(4, 'r-raptors', 'Raptors', own.raptors, '2:05', 'Scan Top wave state while clearing'),
-        makeStep(5, 'r-red', 'Red Buff', own.red, '2:27', 'Keep Smite ready for Scuttle'),
-        makeStep(6, 'r-krugs', 'Krugs', own.krugs, '2:47', 'Hit Level 4'),
-        makeStep(7, 't-crab', 'Top Scuttle', RIFT_NODES.river.topScuttle, '2:55', 'Take Crab -> Top/Mid play or reset'),
-      ];
+  const botToTopFullSteps: JungleRouteStep[] =
+    startCamp === 'raptors'
+      ? isBlue
+        ? [
+            makeStep(1, 'b-raptors', 'Raptors (Start)', own.raptors, buffClock, 'Fast 0:55 AoE Raptor start (saves Smite for Krugs/Crab)'),
+            makeStep(2, 'b-krugs', 'Krugs', own.krugs, clk(20), 'Cross directly to Krugs (Respawns @ ~3:10)'),
+            makeStep(3, 'b-red', 'Red Buff', own.red, clk(44), 'Use Red Buff burn across Mid'),
+            makeStep(4, 'b-wolves', 'Wolves', own.wolves, clk(68), 'Hit Level 3; check Top/Mid wave'),
+            makeStep(5, 'b-gromp', 'Gromp', own.gromp, clk(90), 'Pull toward Blue for smooth transition'),
+            makeStep(6, 'b-blue', 'Blue Buff', own.blue, clk(110), `Save 1 Smite charge for ${scuttleClock} Scuttle`),
+            makeStep(7, 't-crab', 'Top Scuttle', RIFT_NODES.river.topScuttle, scuttleClock, 'Arrive Level 4 -> contest Top Crab or gank'),
+          ]
+        : [
+            makeStep(1, 'r-blue', 'Blue Buff', own.blue, buffClock, 'Start Bot quadrant toward Top Crab'),
+            makeStep(2, 'r-gromp', 'Gromp', own.gromp, clk(24), 'Finish Gromp cleanly'),
+            makeStep(3, 'r-wolves', 'Wolves', own.wolves, clk(48), 'Transition across Mid safely'),
+            makeStep(4, 'r-raptors', 'Raptors', own.raptors, clk(70), 'Scan Top wave state while clearing'),
+            makeStep(5, 'r-red', 'Red Buff', own.red, clk(92), 'Keep Smite ready for Scuttle'),
+            makeStep(6, 'r-krugs', 'Krugs', own.krugs, clk(112), 'Hit Level 4'),
+            makeStep(7, 't-crab', 'Top Scuttle', RIFT_NODES.river.topScuttle, scuttleClock, 'Take Crab -> Top/Mid play or reset'),
+          ]
+      : startCamp === 'wolves' && isBlue
+        ? [
+            makeStep(1, 'b-red', 'Red Buff', own.red, buffClock, 'Start Red side toward Top quadrant'),
+            makeStep(2, 'b-krugs', 'Krugs', own.krugs, clk(24), 'Clear large + medium Krug first'),
+            makeStep(3, 'b-raptors', 'Raptors', own.raptors, clk(46), 'AoE small raptors while glancing Mid'),
+            makeStep(4, 'b-wolves', 'Wolves', own.wolves, clk(70), 'Hit Level 3; check Top/Mid wave'),
+            makeStep(5, 'b-blue', 'Blue Buff', own.blue, clk(92), 'Pull Blue toward Gromp'),
+            makeStep(6, 'b-gromp', 'Gromp', own.gromp, clk(112), `Save 1 Smite charge for ${scuttleClock} Scuttle`),
+            makeStep(7, 't-crab', 'Top Scuttle', RIFT_NODES.river.topScuttle, scuttleClock, 'Secure Crab -> gank Top/Mid or recall'),
+          ]
+        : isBlue
+          ? [
+              makeStep(1, 'b-red', 'Red Buff', own.red, buffClock, 'Kite toward Krugs on final autos'),
+              makeStep(2, 'b-krugs', 'Krugs', own.krugs, clk(24), 'Clear large + medium Krug first'),
+              makeStep(3, 'b-raptors', 'Raptors', own.raptors, clk(46), 'AoE small raptors while glancing Mid'),
+              makeStep(4, 'b-wolves', 'Wolves', own.wolves, clk(70), 'Hit Level 3; check Top/Mid wave'),
+              makeStep(5, 'b-blue', 'Blue Buff', own.blue, clk(92), 'Pull Blue toward Gromp'),
+              makeStep(6, 'b-gromp', 'Gromp', own.gromp, clk(112), `Save 1 Smite charge for ${scuttleClock} Scuttle`),
+              makeStep(7, 't-crab', 'Top Scuttle', RIFT_NODES.river.topScuttle, scuttleClock, 'Secure Crab -> gank Top/Mid or recall'),
+            ]
+          : [
+              makeStep(1, 'r-blue', 'Blue Buff', own.blue, buffClock, 'Kite Blue toward Gromp'),
+              makeStep(2, 'r-gromp', 'Gromp', own.gromp, clk(24), 'Finish Gromp cleanly'),
+              makeStep(3, 'r-wolves', 'Wolves', own.wolves, clk(48), 'Transition across Mid safely'),
+              makeStep(4, 'r-raptors', 'Raptors', own.raptors, clk(70), 'Scan Top wave state while clearing'),
+              makeStep(5, 'r-red', 'Red Buff', own.red, clk(92), 'Keep Smite ready for Scuttle'),
+              makeStep(6, 'r-krugs', 'Krugs', own.krugs, clk(112), 'Hit Level 4'),
+              makeStep(7, 't-crab', 'Top Scuttle', RIFT_NODES.river.topScuttle, scuttleClock, 'Take Crab -> Top/Mid play or reset'),
+            ];
 
-  const topToBotFullSteps: JungleRouteStep[] = isBlue
-    ? [
-        makeStep(1, 'b-blue', 'Blue Buff', own.blue, '0:55', 'Start Blue, pull toward Gromp'),
-        makeStep(2, 'b-gromp', 'Gromp', own.gromp, '1:19', 'Use 1st Smite or save for Bot Crab'),
-        makeStep(3, 'b-wolves', 'Wolves', own.wolves, '1:43', 'Cross Mid into Red quadrant'),
-        makeStep(4, 'b-raptors', 'Raptors', own.raptors, '2:05', 'Check Bot lane wave position'),
-        makeStep(5, 'b-red', 'Red Buff', own.red, '2:27', 'Pull Red toward Krugs'),
-        makeStep(6, 'b-krugs', 'Krugs', own.krugs, '2:47', 'Hit Level 4 & kite toward river'),
-        makeStep(7, 'b-crab', 'Bot Scuttle', RIFT_NODES.river.botScuttle, '2:55', 'Secure Bot Crab & pressure Bot lane'),
-      ]
-    : [
-        makeStep(1, 'r-red', 'Red Buff', own.red, '0:55', 'Start Red, drag toward Krugs'),
-        makeStep(2, 'r-krugs', 'Krugs', own.krugs, '1:19', 'Clear Krugs fast'),
-        makeStep(3, 'r-raptors', 'Raptors', own.raptors, '1:43', 'Watch Mid prio before crossing'),
-        makeStep(4, 'r-wolves', 'Wolves', own.wolves, '2:07', 'Enter Bot quadrant'),
-        makeStep(5, 'r-blue', 'Blue Buff', own.blue, '2:29', 'Kite Blue toward Gromp'),
-        makeStep(6, 'r-gromp', 'Gromp', own.gromp, '2:47', 'Hit Level 4 with Smite ready'),
-        makeStep(7, 'b-crab', 'Bot Scuttle', RIFT_NODES.river.botScuttle, '2:55', 'Take Bot Crab -> gank Bot or recall'),
-      ];
+  const topToBotFullSteps: JungleRouteStep[] =
+    startCamp === 'raptors' && !isBlue
+      ? [
+          makeStep(1, 'r-raptors', 'Raptors (Start)', own.raptors, buffClock, 'Fast 0:55 AoE Raptor start (saves Smite for Krugs/Crab)'),
+          makeStep(2, 'r-krugs', 'Krugs', own.krugs, clk(20), 'Clear Krugs fast -> recall reset sync'),
+          makeStep(3, 'r-red', 'Red Buff', own.red, clk(44), 'Grab Red before crossing Mid'),
+          makeStep(4, 'r-wolves', 'Wolves', own.wolves, clk(68), 'Enter Bot quadrant cleanly'),
+          makeStep(5, 'r-gromp', 'Gromp', own.gromp, clk(90), 'Pull toward Blue for crisp tempo'),
+          makeStep(6, 'r-blue', 'Blue Buff', own.blue, clk(110), 'Hit Level 4 with Smite ready'),
+          makeStep(7, 'b-crab', 'Bot Scuttle', RIFT_NODES.river.botScuttle, scuttleClock, 'Take Bot Crab -> gank Bot or recall'),
+        ]
+      : startCamp === 'wolves'
+        ? isBlue
+          ? [
+              makeStep(1, 'b-wolves', 'Wolves (Start)', own.wolves, buffClock, 'Fast 0:55 AoE Wolf start'),
+              makeStep(2, 'b-gromp', 'Gromp', own.gromp, clk(22), 'Clear Gromp cleanly'),
+              makeStep(3, 'b-blue', 'Blue Buff', own.blue, clk(44), 'Cross Mid with Blue mana haste'),
+              makeStep(4, 'b-raptors', 'Raptors', own.raptors, clk(68), 'Sweep Raptors -> check Bot wave'),
+              makeStep(5, 'b-red', 'Red Buff', own.red, clk(90), 'Pull Red toward Krugs'),
+              makeStep(6, 'b-krugs', 'Krugs', own.krugs, clk(110), 'Hit Level 4 & kite toward river'),
+              makeStep(7, 'b-crab', 'Bot Scuttle', RIFT_NODES.river.botScuttle, scuttleClock, 'Secure Bot Crab & pressure Bot lane'),
+            ]
+          : [
+              makeStep(1, 'r-red', 'Red Buff', own.red, buffClock, 'Start Red, drag toward Krugs'),
+              makeStep(2, 'r-krugs', 'Krugs', own.krugs, clk(24), 'Clear Krugs fast'),
+              makeStep(3, 'r-raptors', 'Raptors', own.raptors, clk(48), 'Watch Mid prio before crossing'),
+              makeStep(4, 'r-wolves', 'Wolves', own.wolves, clk(72), 'Enter Bot quadrant'),
+              makeStep(5, 'r-blue', 'Blue Buff', own.blue, clk(94), 'Kite Blue toward Gromp'),
+              makeStep(6, 'r-gromp', 'Gromp', own.gromp, clk(112), 'Hit Level 4 with Smite ready'),
+              makeStep(7, 'b-crab', 'Bot Scuttle', RIFT_NODES.river.botScuttle, scuttleClock, 'Take Bot Crab -> gank Bot or recall'),
+            ]
+        : isBlue
+          ? [
+              makeStep(1, 'b-blue', 'Blue Buff', own.blue, buffClock, 'Start Blue, pull toward Gromp'),
+              makeStep(2, 'b-gromp', 'Gromp', own.gromp, clk(24), 'Use 1st Smite or save for Bot Crab'),
+              makeStep(3, 'b-wolves', 'Wolves', own.wolves, clk(48), 'Cross Mid into Red quadrant'),
+              makeStep(4, 'b-raptors', 'Raptors', own.raptors, clk(70), 'Check Bot lane wave position'),
+              makeStep(5, 'b-red', 'Red Buff', own.red, clk(92), 'Pull Red toward Krugs'),
+              makeStep(6, 'b-krugs', 'Krugs', own.krugs, clk(112), 'Hit Level 4 & kite toward river'),
+              makeStep(7, 'b-crab', 'Bot Scuttle', RIFT_NODES.river.botScuttle, scuttleClock, 'Secure Bot Crab & pressure Bot lane'),
+            ]
+          : [
+              makeStep(1, 'r-red', 'Red Buff', own.red, buffClock, 'Start Red, drag toward Krugs'),
+              makeStep(2, 'r-krugs', 'Krugs', own.krugs, clk(24), 'Clear Krugs fast'),
+              makeStep(3, 'r-raptors', 'Raptors', own.raptors, clk(48), 'Watch Mid prio before crossing'),
+              makeStep(4, 'r-wolves', 'Wolves', own.wolves, clk(72), 'Enter Bot quadrant'),
+              makeStep(5, 'r-blue', 'Blue Buff', own.blue, clk(94), 'Kite Blue toward Gromp'),
+              makeStep(6, 'r-gromp', 'Gromp', own.gromp, clk(112), 'Hit Level 4 with Smite ready'),
+              makeStep(7, 'b-crab', 'Bot Scuttle', RIFT_NODES.river.botScuttle, scuttleClock, 'Take Bot Crab -> gank Bot or recall'),
+            ];
 
   const dirLabel =
     strongSide === 'bot' ? 'Top → Bot' : strongSide === 'mid' ? 'Bot → Top (Mid Focus)' : 'Bot → Top';
+  const startLabel =
+    startCamp === 'raptors' && ((strongSide === 'bot' && !isBlue) || (strongSide !== 'bot' && isBlue))
+      ? ' · Raptor Start'
+      : startCamp === 'wolves' && strongSide === 'bot' && isBlue
+        ? ' · Wolf Start'
+        : '';
 
   const clear1Full: JungleRoute = {
     id: `${side}-clear1-full`,
     clearNumber: 1,
     shortLabel: 'Clear 1',
-    descriptor: `Full Clear · ${dirLabel}`,
-    label: `Clear 1 · Full Clear (${dirLabel})`,
+    descriptor: `Full Clear · ${dirLabel}${startLabel}`,
+    label: `Clear 1 · Full Clear (${dirLabel}${startLabel})`,
     side,
     stage: 'clear_1',
     stageLabel: 'Clear 1 · Opening',
-    timeWindow: '0:55 – 2:55',
+    timeWindow: `${buffClock} – ${scuttleClock}`,
     whyThisClear:
       customFirstReason ??
-      'Unlocks Level 4 + 1st item component on recall. Path toward your strong side so you arrive at 2:55 Scuttle with winning lane priority.',
+      `Unlocks Level 4 + 1st item component on recall. Path toward your strong side so you arrive at ${scuttleClock} Scuttle with winning lane priority.`,
     style: 'full_clear',
     summary:
       strongSide === 'bot'
-        ? 'Path Top → Bot across all 6 camps to arrive Level 4 near Dragon & Bot lane at 2:55.'
-        : 'Path Bot → Top across all 6 camps to arrive Level 4 near Voidgrubs & Top/Mid at 2:55.',
+        ? `Path Top → Bot across all 6 camps to arrive Level 4 near Dragon & Bot lane at ${scuttleClock}.`
+        : `Path Bot → Top across all 6 camps to arrive Level 4 near Voidgrubs & Top/Mid at ${scuttleClock}.`,
     steps: strongSide === 'bot' ? topToBotFullSteps : botToTopFullSteps,
   };
 
@@ -381,6 +537,16 @@ export function buildMultiClearRoutes(
  */
 export function buildOfficialWardSpots(side: MapSide): WardSpot[] {
   const isBlue = side === 'blue';
+  const rules = getSeasonRules();
+  const buffClock = formatRuleClock(rules.buffWolvesRaptorsSpawnSec);
+  const scuttleClock = formatRuleClock(rules.objectiveTimings.scuttleInitialSec);
+  const drakePrepClock = formatRuleClock(rules.objectiveTimings.dragonFirstSpawnSec - 45);
+  const drakeClock = formatRuleClock(rules.objectiveTimings.dragonFirstSpawnSec);
+  const grubPrepClock = formatRuleClock(rules.objectiveTimings.voidgrubsSpawnSec - 45);
+  const heraldPrepClock = formatRuleClock(rules.objectiveTimings.heraldSpawnSec - 45);
+  const baronPrepClock = formatRuleClock(rules.objectiveTimings.baronSpawnSec - 45);
+  const baronClock = formatRuleClock(rules.objectiveTimings.baronSpawnSec);
+
   return [
     {
       id: 'early-raptor-ward',
@@ -389,9 +555,9 @@ export function buildOfficialWardSpots(side: MapSide): WardSpot[] {
       phase: 'early',
       x: isBlue ? 530 : 470,
       y: isBlue ? 385 : 615,
-      timing: '0:45 – 0:55 (optional early ward before 0:55 buff spawn)',
+      timing: `0:45 – ${buffClock} (optional early ward before ${buffClock} buff spawn)`,
       reason:
-        'Spots enemy jungler on Raptors before 0:55 camp spawn so you track whether they path Top or Bot.',
+        `Spots enemy jungler on Raptors before ${buffClock} camp spawn so you track whether they path Top or Bot.`,
     },
     {
       id: 'pixel-river-ward',
@@ -400,7 +566,7 @@ export function buildOfficialWardSpots(side: MapSide): WardSpot[] {
       phase: 'early',
       x: 432,
       y: 432,
-      timing: '2:15 or 2:55 Scuttle check',
+      timing: `2:15 or ${scuttleClock} Scuttle check`,
       reason: 'Covers Mid roams and early river transitions into your top quadrant.',
     },
     {
@@ -410,7 +576,7 @@ export function buildOfficialWardSpots(side: MapSide): WardSpot[] {
       phase: 'early',
       x: 568,
       y: 568,
-      timing: '2:15 or 2:55 Scuttle check',
+      timing: `2:15 or ${scuttleClock} Scuttle check`,
       reason: 'Spots mid roams and enemy jungler crossings into Bot river without walking into pit.',
     },
     {
@@ -420,7 +586,7 @@ export function buildOfficialWardSpots(side: MapSide): WardSpot[] {
       phase: 'objective',
       x: 622,
       y: 658,
-      timing: '4:15 (45s before Dragon spawn)',
+      timing: `${drakePrepClock} (45s before ${drakeClock} Dragon spawn)`,
       reason:
         'Denies river entrance vision outside Dragon pit so you can sneak Dragon or trap face-checks.',
     },
@@ -431,7 +597,7 @@ export function buildOfficialWardSpots(side: MapSide): WardSpot[] {
       phase: 'objective',
       x: 378,
       y: 342,
-      timing: '7:15 / 14:15 (45s before Grubs / Herald / Baron)',
+      timing: `${grubPrepClock} / ${heraldPrepClock} / ${baronPrepClock} (45s before Grubs / Herald / ${baronClock} Baron)`,
       reason:
         'Denies top river entrance vision and catches enemy support/jungler clearing pit.',
     },
@@ -469,7 +635,9 @@ export function selectLiveActiveRoute(
 
   const nextObj = objectives[0];
   const side: MapSide = routes[0]?.side ?? 'blue';
-  if (gameTime < 900) {
+  const rules = getSeasonRules();
+
+  if (gameTime < rules.objectiveTimings.heraldSpawnSec) {
     const grubsWindow = objectives.find((o) => o.id === 'voidgrubs');
     const grubsActive = grubsWindow ? grubsWindow.status !== 'slain' : false;
     const desiredFocus: 'dragon' | 'grubs' =
@@ -478,6 +646,23 @@ export function selectLiveActiveRoute(
       (r) => r.stage === 'objective_sync' && r.objectiveFocus === desiredFocus
     );
     return matching ?? buildObjectiveSyncRoute(side, desiredFocus);
+  }
+
+  if (gameTime < rules.objectiveTimings.baronSpawnSec) {
+    if (nextObj?.id === 'dragon' && nextObj.secondsRemaining <= 95) {
+      const matching = routes.find(
+        (r) => r.stage === 'objective_sync' && r.objectiveFocus === 'dragon'
+      );
+      return matching ?? buildObjectiveSyncRoute(side, 'dragon');
+    }
+    const heraldWindow = objectives.find((o) => o.id === 'herald');
+    const heraldAvailable = heraldWindow ? heraldWindow.status !== 'slain' : true;
+    if (heraldAvailable) {
+      const matching = routes.find(
+        (r) => r.stage === 'objective_sync' && r.objectiveFocus === 'herald'
+      );
+      return matching ?? buildObjectiveSyncRoute(side, 'herald');
+    }
   }
 
   if (nextObj?.id === 'dragon' && nextObj.secondsRemaining <= 95) {

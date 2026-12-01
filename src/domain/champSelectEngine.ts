@@ -286,6 +286,13 @@ export function scoreChampion(
   ) {
     teamNeedPoints -= 6;
     warnings.push('Adds more AP to an already AP-heavy comp');
+  } else if (
+    allyAnalysis.adScore >= 4 &&
+    jungler.damageProfile === 'ad' &&
+    allyAnalysis.apScore === 0
+  ) {
+    teamNeedPoints -= 6;
+    warnings.push('Adds more AD to an already full-AD comp (Armor stacking vulnerability)');
   }
 
   if (needsFrontline && jungler.frontlineScore >= 7) {
@@ -321,7 +328,7 @@ export function scoreChampion(
     }
   }
 
-  // 3. Enemy Jungle Matchup (0..18)
+  // 3. Enemy Jungle Matchup & Blind-Pick Safety (0..18)
   let matchupPoints = 9;
   if (ctx.enemyJunglerId && ctx.enemyJunglerId > 0) {
     const enemyName = getChampionMeta(ctx.enemyJunglerId).name;
@@ -331,6 +338,15 @@ export function scoreChampion(
     } else if (jungler.weakIntoIds.includes(ctx.enemyJunglerId)) {
       matchupPoints = 2;
       warnings.push(`Unfavorable 1v1 jungle matchup vs ${enemyName}`);
+    }
+  } else {
+    // Blind-pick evaluation when enemy jungler is hidden or unpicked
+    if (jungler.weakIntoIds.length <= 2 && (jungler.frontlineScore >= 5 || jungler.clearSpeed === 'fast')) {
+      matchupPoints = 12;
+      reasons.push('High blind-pick safety (few hard jungle counters)');
+    } else if (jungler.weakIntoIds.length >= 4 && jungler.powerSpike === 'late' && jungler.frontlineScore <= 3) {
+      matchupPoints = 7;
+      warnings.push('Volatile blind pick if enemy drafts an early invader');
     }
   }
 

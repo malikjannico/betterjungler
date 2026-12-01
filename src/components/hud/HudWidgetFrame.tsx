@@ -5,7 +5,7 @@ import type {
   PointerEvent as ReactPointerEvent,
   ReactNode,
 } from 'react';
-import type { HudSafeZone, HudWidgetId } from '../../types/coaching';
+import type { HudSafeZone, HudWidgetId, LeagueHudConfig, MinimapSide } from '../../types/coaching';
 
 export type HudSafeZoneRect = Omit<HudSafeZone, 'id' | 'label'>;
 
@@ -16,6 +16,68 @@ const DEFAULT_LOL_SAFE_ZONES: ReadonlyArray<HudSafeZone> = [
   { id: 'chat', label: 'LoL Chat Safe Zone', xPct: 0, yPct: 70, wPct: 22, hPct: 24 },
 ];
 
+export function buildAdaptiveLoLSafeZones(
+  leagueHudConfig?: LeagueHudConfig | null,
+  minimapSide?: MinimapSide
+): ReadonlyArray<HudSafeZone> {
+  if (!leagueHudConfig && minimapSide !== 'left') {
+    return DEFAULT_LOL_SAFE_ZONES;
+  }
+  const flipMinimap =
+    typeof leagueHudConfig?.flipMinimap === 'boolean'
+      ? leagueHudConfig.flipMinimap
+      : minimapSide === 'left';
+  const rawMiniScale = leagueHudConfig?.minimapScale;
+  const miniFactor =
+    typeof rawMiniScale === 'number' && Number.isFinite(rawMiniScale)
+      ? Math.max(0.75, Math.min(1.45, 0.78 + rawMiniScale * 0.65))
+      : 1;
+  const miniW = Math.round(15 * miniFactor * 10) / 10;
+  const miniH = Math.round(25 * miniFactor * 10) / 10;
+  const rawGlobalScale = leagueHudConfig?.globalScale;
+  const barFactor =
+    typeof rawGlobalScale === 'number' && Number.isFinite(rawGlobalScale)
+      ? Math.max(0.75, Math.min(1.3, 0.72 + rawGlobalScale * 0.56))
+      : 1;
+  const barW = Math.round(38 * barFactor * 10) / 10;
+  const barH = Math.round(14 * barFactor * 10) / 10;
+
+  return [
+    {
+      id: 'minimap',
+      label: 'LoL Minimap Safe Zone',
+      xPct: flipMinimap ? 0 : Math.max(0, 100 - miniW),
+      yPct: Math.max(0, 100 - miniH),
+      wPct: miniW,
+      hPct: miniH,
+    },
+    {
+      id: 'ability-bar',
+      label: 'LoL Ability & Item Bar Safe Zone',
+      xPct: Math.max(0, (100 - barW) / 2),
+      yPct: Math.max(0, 100 - barH),
+      wPct: barW,
+      hPct: barH,
+    },
+    {
+      id: 'scoreboard',
+      label: 'LoL Scoreboard / FPS Safe Zone',
+      xPct: 78,
+      yPct: 0,
+      wPct: 22,
+      hPct: 6,
+    },
+    {
+      id: 'chat',
+      label: 'LoL Chat Safe Zone',
+      xPct: flipMinimap ? 78 : 0,
+      yPct: 70,
+      wPct: 22,
+      hPct: 24,
+    },
+  ];
+}
+
 export function detectSafeZoneCollision(
   xPct: number,
   yPct: number,
@@ -23,15 +85,18 @@ export function detectSafeZoneCollision(
   heightPx: number,
   viewportW: number,
   viewportH: number,
-  customSafeZones?: HudSafeZone[]
+  customSafeZones?: HudSafeZone[],
+  leagueHudConfig?: LeagueHudConfig | null,
+  minimapSide?: MinimapSide
 ): boolean {
   const wPct = Math.max(4, (widthPx / Math.max(640, viewportW)) * 100);
   const hPct = Math.max(4, (heightPx / Math.max(360, viewportH)) * 100);
   const r1 = { left: xPct, right: xPct + wPct, top: yPct, bottom: yPct + hPct };
+  const baseZones = buildAdaptiveLoLSafeZones(leagueHudConfig, minimapSide);
   const zones =
     customSafeZones && customSafeZones.length > 0
-      ? [...DEFAULT_LOL_SAFE_ZONES, ...customSafeZones]
-      : DEFAULT_LOL_SAFE_ZONES;
+      ? [...baseZones, ...customSafeZones]
+      : baseZones;
   return zones.some((rect) => {
     const r2 = {
       left: rect.xPct,
@@ -102,13 +167,20 @@ export function HudWidgetFrame({
   useEffect(() => {
     const el = localRef.current;
     if (!el || !onMeasure || typeof ResizeObserver === 'undefined') return;
+    const measureEl = (fallback?: DOMRectReadOnly) => {
+      const domRect = el.getBoundingClientRect();
+      if (domRect.width > 0 && domRect.height > 0) {
+        onMeasure(id, { width: domRect.width, height: domRect.height });
+      } else if (fallback) {
+        onMeasure(id, {
+          width: fallback.width * scaleFactor,
+          height: fallback.height * scaleFactor,
+        });
+      }
+    };
+    measureEl();
     const obs = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      onMeasure(id, {
-        width: entry.contentRect.width * scaleFactor,
-        height: entry.contentRect.height * scaleFactor,
-      });
+      measureEl(entries[0]?.contentRect);
     });
     obs.observe(el);
     return () => obs.disconnect();

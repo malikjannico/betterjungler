@@ -182,7 +182,7 @@ mod tests {
         let user_ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(user_ver, 10);
+        assert_eq!(user_ver, MAX_KNOWN_SCHEMA_VERSION);
 
         let sample_detail = serde_json::json!({
             "matchId": "EUW1_9001",
@@ -701,7 +701,7 @@ mod tests {
         let new_ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read new user_version");
-        assert_eq!(new_ver, 10);
+        assert_eq!(new_ver, MAX_KNOWN_SCHEMA_VERSION);
         assert!(table_exists(&conn, "lesson_cards").expect("lesson_cards exists"));
         assert!(table_exists(&conn, "if_then_plans").expect("if_then_plans exists"));
         assert!(table_has_column(&conn, "matches_fact", "role").expect("check role col"));

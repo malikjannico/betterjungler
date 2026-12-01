@@ -43,6 +43,7 @@ export type OverlayPatch = Partial<
     | 'audioCalloutsEnabled'
     | 'audioCalloutsMode'
     | 'hudCaptionsEnabled'
+    | 'riotStrictHudMode'
   >
 >;
 
@@ -273,6 +274,17 @@ export function OverlaySettingsSection({
             ariaLabel="Auto-show & lock HUD in-game"
             checked={autoShowHudInGame}
             onChange={(next) => onToggleAutoShowHud?.(next)}
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          label="Riot Strict HUD Mode"
+          description="Hides proactive macro cues, enemy gank-window banners, and tactical plans in-game while keeping public objective timers, adaptive builds, and CS pace."
+        >
+          <SettingsSwitch
+            ariaLabel="Riot Strict HUD Mode"
+            checked={Boolean(draft.riotStrictHudMode)}
+            onChange={(checked) => onOverlayPatch({ riotStrictHudMode: checked })}
           />
         </SettingsRow>
 

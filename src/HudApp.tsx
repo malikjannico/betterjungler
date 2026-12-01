@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
+import { findAdcChampionByName } from './data/adcKnowledgePack';
+import { findChampionIdByName, findJungleChampionByName } from './data/jungleKnowledgePack';
 import { computeAdcPersonalLearningSnapshot } from './domain/adc/adcDetectors';
+import { computeAdcAdaptiveBuild } from './domain/adc/adcLiveEngine';
 import { applyAppearancePreferencesToDocument } from './domain/hudModel';
 import {
   computeSlowPlanSignature,
@@ -8,18 +11,19 @@ import {
   deriveSlowLivePlans,
   type SlowLivePlans,
 } from './domain/livePipeline';
-import { resolveSelfPlayer } from './domain/liveCoachEngine';
+import { computeAdaptiveBuild, resolveSelfPlayer } from './domain/liveCoachEngine';
 import { computePersonalLearningSnapshot } from './domain/personalLearningEngine';
 import { setActiveKnowledgePackPayload } from './domain/patchKnowledgeEngine';
 import { detectLivePlayedRole } from './domain/sessionContext';
+import { computeSkillOrderAdvice } from './domain/skillOrderEngine';
 import { useInterpolatedGameTime } from './hooks/useInterpolatedGameTime';
 import { evaluateObjectiveAudioCallouts } from './services/audioCalloutService';
 import {
   DEFAULT_HUD_WIDGETS,
   getActivePatchPack,
   getAppState,
-  getCachedMatches,
   getPersonalLearningSnapshot,
+  inspectReplayConfig,
   loadClimbGoals,
   listFocusCheckins,
   loadSettings,
@@ -40,13 +44,16 @@ import type {
   HudSafeZone,
   HudScalePercent,
   HudWidgetMap,
+  LeagueHudConfig,
   LiveBookmarkEvent,
   MacroCue,
+  MinimapSide,
   SqlPersonalLearningSummary,
 } from './types/coaching';
-import type { AppRuntimeState, LaneRole, MatchV5Detail } from './types/riot';
+import type { AppRuntimeState, LaneRole } from './types/riot';
 
 const IDLE_RUNTIME_STATE: AppRuntimeState = {
+  seq: 0,
   phase: 'idle',
   gameflowPhase: 'Unknown',
   canInstallUpdate: false,
@@ -56,6 +63,8 @@ const IDLE_RUNTIME_STATE: AppRuntimeState = {
   liveGame: null,
   summonerProfile: null,
   patchVersion: '16.23.1',
+  recordingStatus: 'idle',
+  recordingElapsedSec: 0,
 };
 
 function extractRoleMap(
@@ -82,6 +91,9 @@ export function HudApp() {
   hudWidgetsRef.current = hudWidgets;
   const [targetDivision, setTargetDivision] = useState('PLATINUM IV');
   const [showAdaptiveBuilds, setShowAdaptiveBuilds] = useState(true);
+  const [riotStrictHudMode, setRiotStrictHudMode] = useState(false);
+  const [minimapSide, setMinimapSide] = useState<MinimapSide>('right');
+  const [leagueHudConfig, setLeagueHudConfig] = useState<LeagueHudConfig | null>(null);
   const [hudCaptionsEnabled, setHudCaptionsEnabled] = useState(true);
   const [audioCalloutsEnabled, setAudioCalloutsEnabled] = useState(false);
   const [audioCalloutsMode, setAudioCalloutsMode] = useState<AudioCalloutsMode>('chime');
@@ -90,19 +102,29 @@ export function HudApp() {
   const [customSafeZones, setCustomSafeZones] = useState<HudSafeZone[]>([]);
   const [liveCaption, setLiveCaption] = useState<string | null>(null);
   const announcedAudioRef = useRef<Set<string>>(new Set());
+  const prevAudioEnabledRef = useRef<boolean>(false);
   const [focusGoalTitle, setFocusGoalTitle] = useState<string | null>(null);
   const [patchPackStatus, setPatchPackStatus] = useState<ActivePatchPackStatus | null>(null);
-  const [cachedMatches, setCachedMatches] = useState<MatchV5Detail[]>([]);
   const [sqlPersonalLearning, setSqlPersonalLearning] = useState<SqlPersonalLearningSummary | null>(
     null
   );
   const [adcSqlPersonalLearning, setAdcSqlPersonalLearning] =
     useState<SqlPersonalLearningSummary | null>(null);
+  const lastSeqRef = useRef<number>(0);
+  const refreshGenRef = useRef<number>(0);
 
   useEffect(() => {
     let active = true;
     let lastPhase = '';
     let lastPuuid = '';
+    const acceptRuntimeState = (state: AppRuntimeState): boolean => {
+      if (typeof state.seq === 'number') {
+        if (state.seq < lastSeqRef.current) return false;
+        lastSeqRef.current = state.seq;
+      }
+      setRuntimeState(state);
+      return true;
+    };
     const refreshFocusGoal = () => {
       void loadClimbGoals()
         .then((goals) => {
@@ -124,33 +146,44 @@ export function HudApp() {
         .catch(() => {});
     };
     const refreshPersonalAndPack = (puuid?: string | null) => {
+      const gen = ++refreshGenRef.current;
       void getActivePatchPack()
         .then((pack) => {
-          if (active && pack) {
+          if (active && gen === refreshGenRef.current && pack) {
             setActiveKnowledgePackPayload(pack.payload);
             setPatchPackStatus(pack);
           }
         })
         .catch(() => {});
-      void getCachedMatches(puuid ?? undefined)
-        .then((matches) => {
-          if (active) setCachedMatches(matches);
-        })
-        .catch(() => {});
       void getPersonalLearningSnapshot(puuid ?? null, 'JUNGLE')
         .then((snap) => {
-          if (active) setSqlPersonalLearning(snap.jungleMatchCount > 0 ? snap : null);
+          if (active && gen === refreshGenRef.current) {
+            setSqlPersonalLearning(snap.jungleMatchCount > 0 ? snap : null);
+          }
         })
         .catch(() => {});
       void getPersonalLearningSnapshot(puuid ?? null, 'BOTTOM')
         .then((snap) => {
-          if (active) setAdcSqlPersonalLearning(snap.jungleMatchCount > 0 ? snap : null);
+          if (active && gen === refreshGenRef.current) {
+            setAdcSqlPersonalLearning(snap.jungleMatchCount > 0 ? snap : null);
+          }
         })
         .catch(() => {});
       refreshFocusGoal();
     };
 
+    const refreshLeagueHudConfig = () => {
+      void inspectReplayConfig()
+        .then((status) => {
+          if (active && status.hudConfig) {
+            setLeagueHudConfig(status.hudConfig);
+          }
+        })
+        .catch(() => {});
+    };
+
     refreshFocusGoal();
+    refreshLeagueHudConfig();
 
     void loadSettings()
       .then((s) => {
@@ -160,6 +193,8 @@ export function HudApp() {
         setHotkey(s.overlayHotkey);
         setTargetDivision(s.targetDivision);
         setShowAdaptiveBuilds(s.showAdaptiveBuilds !== false);
+        setRiotStrictHudMode(Boolean(s.riotStrictHudMode));
+        setMinimapSide(s.minimapSide ?? 'right');
         setHudCaptionsEnabled(s.hudCaptionsEnabled !== false);
         setAudioCalloutsEnabled(Boolean(s.audioCalloutsEnabled));
         setAudioCalloutsMode(s.audioCalloutsMode ?? 'chime');
@@ -170,6 +205,7 @@ export function HudApp() {
           theme: s.theme,
           colorblindMode: s.colorblindMode,
           textScalePct: s.textScalePct,
+          forceDarkForHud: true,
         });
         if (s.hudWidgets) setHudWidgets(s.hudWidgets);
       })
@@ -180,7 +216,7 @@ export function HudApp() {
     void getAppState()
       .then((state) => {
         if (!active || !state) return;
-        setRuntimeState(state);
+        if (!acceptRuntimeState(state)) return;
         lastPhase = state.phase;
         lastPuuid = state.summonerProfile?.puuid ?? '';
         refreshPersonalAndPack(state.summonerProfile?.puuid);
@@ -191,7 +227,8 @@ export function HudApp() {
 
     const unsubGame = subscribeGameState(
       (state) => {
-        setRuntimeState(state);
+        if (!active) return;
+        if (!acceptRuntimeState(state)) return;
         const nextPuuid = state.summonerProfile?.puuid ?? '';
         const enteredMatchPhase =
           (state.phase === 'in_game' || state.phase === 'loading') && state.phase !== lastPhase;
@@ -202,6 +239,9 @@ export function HudApp() {
         }
         if (enteredMatchPhase || accountChanged) {
           refreshPersonalAndPack(nextPuuid || null);
+        }
+        if (enteredMatchPhase) {
+          refreshLeagueHudConfig();
         }
       },
       () => {}
@@ -223,6 +263,12 @@ export function HudApp() {
       if (typeof prefs.showAdaptiveBuilds === 'boolean') {
         setShowAdaptiveBuilds(prefs.showAdaptiveBuilds);
       }
+      if (typeof prefs.riotStrictHudMode === 'boolean') {
+        setRiotStrictHudMode(prefs.riotStrictHudMode);
+      }
+      if (prefs.minimapSide) {
+        setMinimapSide(prefs.minimapSide);
+      }
       if (typeof prefs.targetDivision === 'string' && prefs.targetDivision) {
         setTargetDivision(prefs.targetDivision);
       }
@@ -239,6 +285,7 @@ export function HudApp() {
         theme: prefs.theme,
         colorblindMode: prefs.colorblindMode,
         textScalePct: prefs.textScalePct,
+        forceDarkForHud: true,
       });
     });
     const unsubPatchPack = subscribePatchPackUpdated((pack) => {
@@ -297,24 +344,24 @@ export function HudApp() {
   const personalLearning = useMemo(
     () =>
       computePersonalLearningSnapshot(
-        cachedMatches,
-        cachedMatches,
+        [],
+        [],
         targetDivision,
         sqlPersonalLearning
       ),
-    [cachedMatches, targetDivision, sqlPersonalLearning]
+    [targetDivision, sqlPersonalLearning]
   );
 
   const adcRoleBenchmarks = patchPackStatus?.payload.roleBenchmarks?.bottom;
   const adcPersonalLearning = useMemo(() => {
     const snap = computeAdcPersonalLearningSnapshot(
-      cachedMatches,
+      [],
       targetDivision,
       adcSqlPersonalLearning,
       adcRoleBenchmarks
     );
     return snap.adcMatchCount > 0 ? snap : null;
-  }, [cachedMatches, targetDivision, adcSqlPersonalLearning, adcRoleBenchmarks]);
+  }, [targetDivision, adcSqlPersonalLearning, adcRoleBenchmarks]);
 
   const livePlayedRole = useMemo(() => {
     if (runtimeState.liveGame) {
@@ -377,6 +424,36 @@ export function HudApp() {
     return next;
   }, [slowPlanSig, runtimeState.phase, livePlayedRole, mapSide, runtimeState.liveGame, csAllyRoles, csEnemyRoles]);
 
+  const snapshotBuildPlan = useMemo(() => {
+    if (!runtimeState.liveGame) return null;
+    if (livePlayedRole === 'jungle') {
+      const profile = selfLivePlayer ? findJungleChampionByName(selfLivePlayer.championName) : undefined;
+      return computeAdaptiveBuild(runtimeState.liveGame, profile);
+    }
+    if (livePlayedRole === 'bottom') {
+      const profile = selfLivePlayer ? findAdcChampionByName(selfLivePlayer.championName) : undefined;
+      return computeAdcAdaptiveBuild(runtimeState.liveGame, profile);
+    }
+    return null;
+  }, [runtimeState.liveGame, livePlayedRole, selfLivePlayer]);
+
+  const snapshotSkillOrder = useMemo(() => {
+    if (
+      !runtimeState.liveGame ||
+      !selfLivePlayer ||
+      (livePlayedRole !== 'jungle' && livePlayedRole !== 'bottom')
+    ) {
+      return null;
+    }
+    return computeSkillOrderAdvice(
+      selfLivePlayer.championName,
+      runtimeState.liveGame.activePlayer.level,
+      runtimeState.liveGame.activePlayer.abilities,
+      findChampionIdByName(selfLivePlayer.championName),
+      livePlayedRole === 'bottom' ? 'BOTTOM' : 'JUNGLE'
+    );
+  }, [runtimeState.liveGame, livePlayedRole, selfLivePlayer]);
+
   const pipeline = useMemo(() => {
     return deriveLiveCoachingPipeline({
       phase: runtimeState.phase,
@@ -387,6 +464,8 @@ export function HudApp() {
       enemyRoles: csEnemyRoles,
       existingWinPlan: slowPlans.winPlan,
       existingAdcPlan: slowPlans.adcWinPlan,
+      existingBuildPlan: snapshotBuildPlan,
+      existingSkillOrder: snapshotSkillOrder,
       personalLearning,
       adcPersonalLearning,
       objectiveTimings: patchPackStatus?.payload.objectiveTimings,
@@ -398,6 +477,7 @@ export function HudApp() {
       focusGoalHitsStreak,
       hudFocusFadeStreak,
       showAdaptiveBuilds,
+      riotStrictHudMode,
     });
   }, [
     runtimeState.phase,
@@ -407,6 +487,8 @@ export function HudApp() {
     csAllyRoles,
     csEnemyRoles,
     slowPlans,
+    snapshotBuildPlan,
+    snapshotSkillOrder,
     personalLearning,
     adcPersonalLearning,
     patchPackStatus,
@@ -416,6 +498,7 @@ export function HudApp() {
     focusGoalHitsStreak,
     hudFocusFadeStreak,
     showAdaptiveBuilds,
+    riotStrictHudMode,
   ]);
 
   const macroCues = pipeline.macroCues;
@@ -469,13 +552,18 @@ export function HudApp() {
   useEffect(() => {
     if (runtimeState.phase !== 'in_game') {
       announcedAudioRef.current.clear();
+      prevAudioEnabledRef.current = audioCalloutsEnabled;
       return;
     }
+    const audioJustEnabled = audioCalloutsEnabled && !prevAudioEnabledRef.current;
+    prevAudioEnabledRef.current = audioCalloutsEnabled;
     evaluateObjectiveAudioCallouts(
       objectives,
       {
         enabled: audioCalloutsEnabled || hudCaptionsEnabled,
-        mode: audioCalloutsEnabled ? audioCalloutsMode : 'chime',
+        playAudio: audioCalloutsEnabled,
+        mode: audioCalloutsMode,
+        suppressInitialLive: audioJustEnabled,
         onCaption: (callout) => {
           if (hudCaptionsEnabled) {
             setLiveCaption(callout.spokenText);
@@ -518,7 +606,10 @@ export function HudApp() {
         hudCaptionsEnabled={hudCaptionsEnabled}
         liveCaption={liveCaption}
         customSafeZones={customSafeZones}
+        leagueHudConfig={leagueHudConfig}
+        minimapSide={minimapSide}
         showAdaptiveBuilds={showAdaptiveBuilds}
+        riotStrictHudMode={riotStrictHudMode}
         bookmarkToast={bookmarkToast}
         precomputedModel={
           topHudCue === (macroCues[0] ?? null) ? pipeline.hudModel : null

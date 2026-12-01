@@ -125,6 +125,7 @@ const RIFT_TERRAINS = [
   ['river-water', '#5388a6'],
   ['mid-lane-stone', '#b9aa86'],
 ];
+const HUD_ALPHAS = [0.86, 0.70];
 const HUD_TOKENS_OVER_TERRAIN = [
   ['--hud-text-1', 7.0],
   ['--hud-text-2', 4.5],
@@ -134,16 +135,56 @@ const HUD_TOKENS_OVER_TERRAIN = [
   ['--bj-ally', 4.5],
   ['--bj-enemy', 4.5],
 ];
-for (const [terrainName, terrainHex] of RIFT_TERRAINS) {
-  const plateHex = resolveValue(darkVars, darkVars['--hud-plate-opaque']);
-  const compositedHex = rgbToHex(compositeOver(parseHex(plateHex), parseHex(terrainHex), 0.86));
-  for (const [fgToken, minRatio] of HUD_TOKENS_OVER_TERRAIN) {
-    const fgHex = resolveValue(darkVars, darkVars[fgToken]);
-    const ratio = contrastRatio(fgHex, compositedHex);
-    if (ratio < minRatio) {
+for (const alpha of HUD_ALPHAS) {
+  for (const [terrainName, terrainHex] of RIFT_TERRAINS) {
+    const plateHex = resolveValue(darkVars, darkVars['--hud-plate-opaque']);
+    const compositedHex = rgbToHex(compositeOver(parseHex(plateHex), parseHex(terrainHex), alpha));
+    for (const [fgToken, minRatio] of HUD_TOKENS_OVER_TERRAIN) {
+      const fgHex = resolveValue(darkVars, darkVars[fgToken]);
+      const ratio = contrastRatio(fgHex, compositedHex);
+      if (ratio < minRatio) {
+        failures += 1;
+        console.error(
+          `[hud-terrain-fail] alpha=${alpha} terrain=${terrainName} ${fgToken} (${fgHex}) on composited HUD (${compositedHex}) = ${ratio.toFixed(2)}:1 < ${minRatio}:1`
+        );
+      }
+    }
+  }
+}
+
+// Verify colorblind palettes meet 4.5:1 semantic contrast on dark and light surfaces
+const cbDeutProtDark = {
+  ...darkVars,
+  ...extractVars(/:root\[data-colorblind='deuteranopia'\][\s\S]*?\{([\s\S]*?)\n\}/),
+};
+const cbDeutProtLight = {
+  ...lightVars,
+  ...extractVars(/:root\[data-theme='light'\]\[data-colorblind='deuteranopia'\][\s\S]*?\{([\s\S]*?)\n\}/),
+};
+const cbTritDark = {
+  ...darkVars,
+  ...extractVars(/:root\[data-colorblind='tritanopia'\],\s*:root\[data-colorblind='tritanopia'\] \.m3-shell \{([\s\S]*?)\n\}/),
+};
+const cbTritLight = {
+  ...lightVars,
+  ...extractVars(/:root\[data-theme='light'\]\[data-colorblind='tritanopia'\][\s\S]*?\{([\s\S]*?)\n\}/),
+};
+const cbPairs = [
+  ['deut-prot-dark', cbDeutProtDark],
+  ['deut-prot-light', cbDeutProtLight],
+  ['tritanopia-dark', cbTritDark],
+  ['tritanopia-light', cbTritLight],
+];
+const semanticTokens = ['--bj-ally', '--bj-enemy', '--bj-positive', '--bj-warning', '--bj-danger'];
+for (const [cbName, vars] of cbPairs) {
+  const bgHex = resolveValue(vars, vars['--md-sys-color-surface-container']);
+  for (const token of semanticTokens) {
+    const fgHex = resolveValue(vars, vars[token]);
+    const ratio = contrastRatio(fgHex, bgHex);
+    if (ratio < 4.5) {
       failures += 1;
       console.error(
-        `[hud-terrain-fail] terrain=${terrainName} ${fgToken} (${fgHex}) on composited HUD (${compositedHex}) = ${ratio.toFixed(2)}:1 < ${minRatio}:1`
+        `[cb-contrast-fail] palette=${cbName} ${token} (${fgHex}) on surface-container (${bgHex}) = ${ratio.toFixed(2)}:1 < 4.5:1`
       );
     }
   }

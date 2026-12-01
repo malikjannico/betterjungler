@@ -50,6 +50,50 @@ export function computeJungleTempoIndex(match: MatchV5Detail): JungleTempoIndexR
     });
   }).length;
 
+  const frame4 = match.frames.find((f) => f.minute === 4);
+  const earlyClearLabel = frame4
+    ? frame4.cs >= 24
+      ? `Crisp 1st clear (${frame4.cs} CS @4m)`
+      : frame4.cs >= 20
+        ? `Steady 1st clear (${frame4.cs} CS @4m)`
+        : `Delayed 1st clear (${frame4.cs} CS @4m)`
+    : undefined;
+
+  const myDeaths = match.events.filter(
+    (e) => e.type === 'CHAMPION_KILL' && e.victimId === match.playerParticipantId
+  );
+  let greedyDeaths = 0;
+  for (const frame of match.frames) {
+    if (frame.minute > 25 || typeof frame.currentGold !== 'number' || frame.currentGold < 1300) {
+      continue;
+    }
+    const frameSec = frame.minute * 60;
+    if (myDeaths.some((d) => d.timestampSec >= frameSec && d.timestampSec <= frameSec + 90)) {
+      greedyDeaths += 1;
+    }
+  }
+
+  const myTeamId = match.mapSide === 'red' ? 200 : 100;
+  const enemyObjs = match.events.filter(
+    (e) =>
+      e.type === 'ELITE_MONSTER_KILL' &&
+      typeof e.killerTeamId === 'number' &&
+      e.killerTeamId !== myTeamId
+  );
+  const myPlays = match.events.filter(
+    (e) =>
+      (e.type === 'ELITE_MONSTER_KILL' && e.killerTeamId === myTeamId) ||
+      (e.type === 'CHAMPION_KILL' &&
+        (e.killerId === match.playerParticipantId ||
+          e.assistingParticipantIds?.includes(match.playerParticipantId)))
+  );
+  let crossMapTrades = 0;
+  for (const obj of enemyObjs) {
+    if (myPlays.some((p) => Math.abs(p.timestampSec - obj.timestampSec) <= 45)) {
+      crossMapTrades += 1;
+    }
+  }
+
   let score = 50;
   // CS pace benchmark (~6.2/min target baseline)
   score += Math.max(-18, Math.min(24, (csPerMin - 5.4) * 11));
@@ -59,6 +103,8 @@ export function computeJungleTempoIndex(match: MatchV5Detail): JungleTempoIndexR
   score += Math.max(-16, Math.min(16, goldDiff15 / 110));
   // Early skirmish/cover bonus when position telemetry is present
   score += Math.min(8, earlyCoordinatedFrames * 2);
+  score -= Math.min(10, greedyDeaths * 4);
+  score += Math.min(6, crossMapTrades * 3);
 
   const clamped = clampScore(score);
   const grade = gradeFromScore(clamped);
@@ -67,7 +113,15 @@ export function computeJungleTempoIndex(match: MatchV5Detail): JungleTempoIndexR
     grade === 'S' || grade === 'A'
       ? `Crisp camp sequencing (${csPerMin.toFixed(1)} CS/m, ${goldTag} @15)`
       : `Midgame tempo leaked (${csPerMin.toFixed(1)} CS/m, ${goldTag} @15)`;
-  const detail = `10m jungle pace ~${jungleCsAt10} camps · ${earlyCoordinatedFrames} early cover windows · ${csPerMin.toFixed(1)} CS/min overall.`;
+  const diagParts = [
+    `10m jungle pace ~${jungleCsAt10} camps`,
+    earlyClearLabel,
+    greedyDeaths > 0 ? `${greedyDeaths} greedy reset death(s) (>1300g)` : null,
+    crossMapTrades > 0 ? `${crossMapTrades} cross-map trade(s)` : null,
+    `${earlyCoordinatedFrames} early cover windows`,
+    `${csPerMin.toFixed(1)} CS/min overall`,
+  ].filter(Boolean);
+  const detail = `${diagParts.join(' · ')}.`;
 
   return {
     score: clamped,
@@ -75,6 +129,9 @@ export function computeJungleTempoIndex(match: MatchV5Detail): JungleTempoIndexR
     csPerMin,
     jungleCsAt10,
     goldDiff15,
+    greedyDeaths,
+    crossMapTrades,
+    earlyClearLabel,
     headline,
     detail,
   };

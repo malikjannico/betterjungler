@@ -19,6 +19,7 @@ export interface DurableObjectStorageLike {
 export interface DurableObjectStateLike {
   id?: unknown;
   storage?: DurableObjectStorageLike;
+  blockConcurrencyWhile?<T>(callback: () => Promise<T>): Promise<T>;
 }
 
 export interface ExecutionContextLike {
@@ -36,6 +37,7 @@ export interface Env {
   ALLOW_UNAUTHENTICATED_DEV?: string;
   RIOT_QUOTA_PER_SEC?: string;
   RIOT_QUOTA_PER_2MIN?: string;
+  MAX_INSTALL_REQUESTS_PER_DAY?: string;
   RIOT_RATE_LIMITER?: WorkerRateLimiter;
   GLOBAL_RIOT_QUOTA?: DurableObjectNamespaceLike;
 }
@@ -95,7 +97,7 @@ export const ALLOWED_PATH_PREFIXES = [
 ] as const;
 
 export const ALLOWED_ROUTE_PATTERNS: readonly RegExp[] = [
-  /^\/riot\/account\/v1\/accounts\/by-riot-id\/[^/?#]{1,64}\/[^/?#]{1,24}$/,
+  /^\/riot\/account\/v1\/accounts\/by-riot-id\/[^/?#]{1,144}\/[^/?#]{1,48}$/,
   /^\/lol\/summoner\/v4\/summoners\/by-puuid\/[A-Za-z0-9_-]{4,128}$/,
   /^\/lol\/league\/v4\/entries\/by-summoner\/[A-Za-z0-9_-]{4,128}$/,
   /^\/lol\/league\/v4\/entries\/by-puuid\/[A-Za-z0-9_-]{4,128}$/,
@@ -122,6 +124,7 @@ const DEFAULT_MAX_MAP_ENTRIES = 10_000;
 const HMAC_MAX_SKEW_SECS = 300;
 const DEFAULT_RIOT_QUOTA_PER_SEC = 18;
 const DEFAULT_RIOT_QUOTA_PER_2MIN = 90;
+const DEFAULT_MAX_INSTALL_REQUESTS_PER_DAY = 500;
 const TOKEN_PREFIX = 'bj1';
 const DEFAULT_INSTALL_TOKEN_TTL_SECS = 30 * 86_400;
 const MAX_INSTALL_TOKEN_TTL_SECS = 90 * 86_400;
@@ -149,17 +152,23 @@ function hasUnsafePathSequence(rawPath: string): boolean {
     lower.includes('%2e') ||
     lower.includes('%252e') ||
     lower.includes('%5c') ||
-    lower.includes('%255c')
+    lower.includes('%255c') ||
+    lower.includes('%2f') ||
+    lower.includes('%252f') ||
+    lower.includes('%00') ||
+    lower.includes('%2500') ||
+    lower.includes('%3f') ||
+    lower.includes('%23')
   ) {
     return true;
   }
   try {
     const decodedOnce = decodeURIComponent(rawPath);
-    if (decodedOnce.includes('..') || decodedOnce.includes('\\')) {
+    if (decodedOnce.includes('..') || decodedOnce.includes('\\') || decodedOnce.includes('\0')) {
       return true;
     }
     const decodedTwice = decodeURIComponent(decodedOnce);
-    if (decodedTwice.includes('..') || decodedTwice.includes('\\')) {
+    if (decodedTwice.includes('..') || decodedTwice.includes('\\') || decodedTwice.includes('\0')) {
       return true;
     }
   } catch {
@@ -341,14 +350,14 @@ async function verifyInstallBearerToken(
   expectedAudience?: string
 ): Promise<{ ok: true; installId: string } | { ok: false }> {
   const parts = token.trim().split('.');
-  if ((parts.length !== 5 && parts.length !== 6) || parts[0] !== TOKEN_PREFIX) {
+  if (parts.length < 5 || parts[0] !== TOKEN_PREFIX) {
     return { ok: false };
   }
   const installId = parts[1];
   const iatRaw = parts[2];
   const expRaw = parts[3];
-  const tokenAud = parts.length === 6 ? parts[4] : undefined;
-  const sigHex = parts.length === 6 ? parts[5] : parts[4];
+  const sigHex = parts[parts.length - 1];
+  const tokenAud = parts.length > 5 ? parts.slice(4, -1).join('.') : undefined;
 
   if (!installId || !/^[a-z0-9_-]{4,64}$/i.test(installId)) {
     return { ok: false };
@@ -505,46 +514,80 @@ export class GlobalRiotQuotaLimiter {
   private readonly secTimestamps: number[] = [];
   private readonly twoMinTimestamps: number[] = [];
   private readonly seenNonces = new Map<string, number>();
+  private readonly dailyCounts = new Map<string, { dayKey: string; count: number }>();
+  private lastNoncePruneMs = 0;
   private hydrated = false;
+  private hydratePromise: Promise<void> | null = null;
 
-  constructor(private readonly state: DurableObjectStateLike, private readonly env: Env) {}
+  constructor(private readonly state: DurableObjectStateLike, private readonly env: Env) {
+    if (this.state.blockConcurrencyWhile) {
+      void this.state.blockConcurrencyWhile(() => this.hydrateIfNeeded());
+    }
+  }
 
   private async hydrateIfNeeded(): Promise<void> {
     if (this.hydrated) return;
-    this.hydrated = true;
-    const storage = this.state.storage;
-    if (!storage) return;
-    const saved = await storage.get<{
-      sec?: number[];
-      twoMin?: number[];
-      nonces?: Array<[string, number]>;
-    }>('quota_state');
-    if (saved?.sec?.length) {
-      this.secTimestamps.push(...saved.sec);
-    }
-    if (saved?.twoMin?.length) {
-      this.twoMinTimestamps.push(...saved.twoMin);
-    }
-    if (saved?.nonces?.length) {
-      for (const [k, exp] of saved.nonces) {
-        if (typeof k === 'string' && typeof exp === 'number' && Number.isFinite(exp)) {
-          this.seenNonces.set(k, exp);
+    if (!this.hydratePromise) {
+      this.hydratePromise = (async () => {
+        const storage = this.state.storage;
+        if (storage) {
+          const saved = await storage.get<{
+            sec?: number[];
+            twoMin?: number[];
+            nonces?: Array<[string, number]>;
+            dailyCounts?: Array<[string, { dayKey: string; count: number }]>;
+          }>('quota_state');
+          if (saved?.sec?.length) {
+            this.secTimestamps.push(...saved.sec);
+          }
+          if (saved?.twoMin?.length) {
+            this.twoMinTimestamps.push(...saved.twoMin);
+          }
+          if (saved?.nonces?.length) {
+            for (const [k, exp] of saved.nonces) {
+              if (typeof k === 'string' && typeof exp === 'number' && Number.isFinite(exp)) {
+                this.seenNonces.set(k, exp);
+              }
+            }
+          }
+          if (saved?.dailyCounts?.length) {
+            for (const [k, entry] of saved.dailyCounts) {
+              if (typeof k === 'string' && entry && typeof entry.dayKey === 'string' && typeof entry.count === 'number') {
+                this.dailyCounts.set(k, entry);
+              }
+            }
+          }
         }
+        this.hydrated = true;
+      })();
+    }
+    await this.hydratePromise;
+  }
+
+  private pruneStaleState(nowMs: number, todayKey: string): void {
+    if (nowMs - this.lastNoncePruneMs >= 60_000 || this.seenNonces.size >= DEFAULT_MAX_MAP_ENTRIES) {
+      this.lastNoncePruneMs = nowMs;
+      for (const [k, exp] of this.seenNonces) {
+        if (exp <= nowMs) {
+          this.seenNonces.delete(k);
+        }
+      }
+    }
+    for (const [k, entry] of this.dailyCounts) {
+      if (entry.dayKey !== todayKey) {
+        this.dailyCounts.delete(k);
       }
     }
   }
 
-  private async persistState(nowMs: number): Promise<void> {
+  private async persistState(nowMs: number, todayKey: string): Promise<void> {
     if (!this.state.storage) return;
-    for (const [k, exp] of this.seenNonces) {
-      if (exp <= nowMs) {
-        this.seenNonces.delete(k);
-      }
-    }
+    this.pruneStaleState(nowMs, todayKey);
     await this.state.storage.put('quota_state', {
       sec: this.secTimestamps,
       twoMin: this.twoMinTimestamps,
       nonces: Array.from(this.seenNonces.entries()),
+      dailyCounts: Array.from(this.dailyCounts.entries()),
     });
   }
 
@@ -558,10 +601,13 @@ export class GlobalRiotQuotaLimiter {
       nowMs?: number;
       nonceKey?: string | null;
       nonceOnly?: boolean;
+      principalKey?: string | null;
       perSecLimit?: number;
       perTwoMinLimit?: number;
+      dailyLimit?: number;
     };
     const nowMs = typeof body.nowMs === 'number' && Number.isFinite(body.nowMs) ? body.nowMs : Date.now();
+    const todayKey = new Date(nowMs).toISOString().slice(0, 10);
 
     const perSecLimit = Math.max(
       1,
@@ -570,6 +616,10 @@ export class GlobalRiotQuotaLimiter {
     const perTwoMinLimit = Math.max(
       1,
       body.perTwoMinLimit ?? (Number(this.env.RIOT_QUOTA_PER_2MIN) || DEFAULT_RIOT_QUOTA_PER_2MIN)
+    );
+    const dailyLimit = Math.max(
+      1,
+      body.dailyLimit ?? (Number(this.env.MAX_INSTALL_REQUESTS_PER_DAY) || DEFAULT_MAX_INSTALL_REQUESTS_PER_DAY)
     );
 
     if (body.nonceKey) {
@@ -580,7 +630,7 @@ export class GlobalRiotQuotaLimiter {
 
     if (body.nonceOnly) {
       if (body.nonceKey) {
-        await this.persistState(nowMs);
+        await this.persistState(nowMs, todayKey);
       }
       return new Response(JSON.stringify({ allowed: true }), {
         status: 200,
@@ -590,6 +640,16 @@ export class GlobalRiotQuotaLimiter {
           'X-Content-Type-Options': 'nosniff',
         },
       });
+    }
+
+    if (body.principalKey) {
+      const existingDaily = this.dailyCounts.get(body.principalKey);
+      const curCount = existingDaily && existingDaily.dayKey === todayKey ? existingDaily.count : 0;
+      if (curCount >= dailyLimit) {
+        return jsonError(429, 'Per-install daily Riot proxy budget reached', {
+          'Retry-After': '3600',
+        });
+      }
     }
 
     const secCutoff = nowMs - 1_000;
@@ -612,9 +672,19 @@ export class GlobalRiotQuotaLimiter {
       });
     }
 
+    if (body.principalKey) {
+      const existingDaily = this.dailyCounts.get(body.principalKey);
+      const nextCount =
+        existingDaily && existingDaily.dayKey === todayKey ? existingDaily.count + 1 : 1;
+      if (this.dailyCounts.size >= DEFAULT_MAX_MAP_ENTRIES) {
+        this.pruneStaleState(nowMs, todayKey);
+      }
+      this.dailyCounts.set(body.principalKey, { dayKey: todayKey, count: nextCount });
+    }
+
     this.secTimestamps.push(nowMs);
     this.twoMinTimestamps.push(nowMs);
-    await this.persistState(nowMs);
+    await this.persistState(nowMs, todayKey);
     return new Response(JSON.stringify({ allowed: true }), {
       status: 200,
       headers: {
@@ -679,8 +749,8 @@ export async function handleRiotProxyRequest(
   }
 
   const queryCheck = validateQueryParams(reqUrl.searchParams);
-  if (!queryCheck.ok) {
-    return jsonError(403, `Forbidden: ${queryCheck.reason}`);
+  if (queryCheck.ok === false) {
+    return jsonError(403, `Forbidden: ${'reason' in queryCheck ? queryCheck.reason : 'invalid query'}`);
   }
 
   const now = (options.nowFn ?? Date.now)();
@@ -769,6 +839,7 @@ export async function handleRiotProxyRequest(
       body: JSON.stringify({
         nowMs: now,
         nonceKey: auth.nonceKey,
+        principalKey: rateLimitKey,
       }),
     });
     if (!quotaResp.ok) {
@@ -814,6 +885,10 @@ export async function handleRiotProxyRequest(
     }
     headers.set('X-Proxy-Cache', 'MISS');
     return new Response(respBody, { status: 200, headers });
+  }
+
+  if (upstreamResp.status === 401 || upstreamResp.status === 403) {
+    return jsonError(502, 'Upstream Riot API authorization error');
   }
 
   return new Response(upstreamResp.body, {

@@ -1,9 +1,9 @@
 import type { TimelineMarkerKind, WardSpot } from '../types/coaching';
 
 export const RIFT_PALETTE = {
-  routeStroke: '#f8fafc',
+  routeStroke: 'var(--hud-text-1, #f8fafc)',
   routeHalo: 'rgba(6, 9, 15, 0.78)',
-  enemyGhostStroke: '#fb7185',
+  enemyGhostStroke: 'var(--bj-enemy, #fb923c)',
 } as const;
 
 export const WARD_KIND_STYLE: Record<
@@ -11,30 +11,30 @@ export const WARD_KIND_STYLE: Record<
   { color: string; bg: string; label: string }
 > = {
   control: {
-    color: '#f472b6',
+    color: 'var(--bj-danger, #ff8a80)',
     bg: 'rgba(244, 114, 182, 0.2)',
     label: 'Control Ward',
   },
   deep: {
-    color: '#fbbf24',
+    color: 'var(--bj-warning, #fbbf24)',
     bg: 'rgba(251, 191, 36, 0.2)',
     label: 'Deep Ward',
   },
   stealth: {
-    color: '#34d399',
+    color: 'var(--bj-positive, #5fd8c5)',
     bg: 'rgba(52, 211, 153, 0.2)',
     label: 'Stealth Ward',
   },
 };
 
 export const TIMELINE_MARKER_COLORS: Record<TimelineMarkerKind, string> = {
-  kill: '#34d399',
-  pre_obj_death: '#ef4444',
-  death: '#fb7185',
-  assist: '#a78bfa',
-  control_ward: '#f472b6',
-  ward: '#fbbf24',
-  objective: '#38bdf8',
+  kill: 'var(--bj-positive, #5fd8c5)',
+  pre_obj_death: 'var(--bj-danger, #ff8a80)',
+  death: 'var(--bj-enemy, #fb923c)',
+  assist: 'var(--md-sys-color-tertiary, #a7cce0)',
+  control_ward: 'var(--bj-warning, #fbbf24)',
+  ward: 'var(--bj-ally, #38bdf8)',
+  objective: 'var(--bj-ally, #38bdf8)',
 };
 
 export function toMapPercent(coord: number): number {

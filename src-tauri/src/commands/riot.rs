@@ -209,6 +209,17 @@ pub async fn apply_runes_and_spells(
     })
 }
 
+struct SyncInFlightGuard {
+    shared: Arc<SharedState>,
+    puuid: String,
+}
+
+impl Drop for SyncInFlightGuard {
+    fn drop(&mut self) {
+        self.shared.sync_in_flight.lock().remove(&self.puuid);
+    }
+}
+
 #[tauri::command]
 pub async fn sync_recent_matches(
     state: State<'_, Arc<SharedState>>,
@@ -239,6 +250,28 @@ pub async fn sync_recent_matches(
                     .to_string(),
             ));
         }
+    }
+
+    let _sync_guard = {
+        let mut inflight = state.sync_in_flight.lock();
+        if !inflight.insert(effective_puuid.clone()) {
+            None
+        } else {
+            Some(SyncInFlightGuard {
+                shared: state.inner().clone(),
+                puuid: effective_puuid.clone(),
+            })
+        }
+    };
+    if _sync_guard.is_none() {
+        let shared = state.inner().clone();
+        let p_read = effective_puuid.clone();
+        return run_blocking(&shared, move |s| {
+            let conn = s.db_read.lock();
+            let (_summaries, details) = storage::list_cached_matches(&conn, Some(&p_read), 30)?;
+            Ok(details)
+        })
+        .await;
     }
 
     let ids = match riot_api::fetch_recent_ranked_match_ids(
@@ -287,6 +320,7 @@ pub async fn sync_recent_matches(
 
     let shared = state.inner().clone();
     let mut details = Vec::new();
+    let mut cached_new_count = 0_usize;
     for match_id in ids {
         let mid_check = match_id.clone();
         let p_check = effective_puuid.clone();
@@ -365,7 +399,7 @@ pub async fn sync_recent_matches(
             .map(|p| p.payload.objective_timings.clone());
         run_blocking(&shared, move |s| {
             let conn = s.db.lock();
-            storage::cache_match_record_with_timings(
+            storage::cache_match_record_with_options(
                 &conn,
                 &mid_save,
                 &p_save,
@@ -373,13 +407,25 @@ pub async fn sync_recent_matches(
                 &summary_stub,
                 &detail_save,
                 active_timings.as_ref(),
+                false,
             )?;
             let _ = storage::bind_unlinked_recording_to_match(&conn, &mid_save, &played_at);
             Ok(())
         })
         .await?;
 
+        cached_new_count += 1;
         details.push(detail);
+    }
+
+    if cached_new_count > 0 {
+        let p_recompute = effective_puuid.clone();
+        run_blocking(&shared, move |s| {
+            let conn = s.db.lock();
+            storage::recompute_jungle_baselines_for_puuid(&conn, Some(&p_recompute))?;
+            Ok(())
+        })
+        .await?;
     }
 
     Ok(details)

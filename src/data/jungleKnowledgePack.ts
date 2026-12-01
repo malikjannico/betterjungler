@@ -1,6 +1,7 @@
 import {
   buildMultiClearRoutes,
   buildOfficialWardSpots,
+  type MultiClearRouteOptions,
 } from '../domain/jungleRoutingEngine';
 import type {
   ChampionMetaEntry,
@@ -73,7 +74,7 @@ export const ITEM_CATALOG: Record<number, ItemMetadata> = {
   6672: {
     id: 6672,
     name: 'Kraken Slayer',
-    cost: 3100,
+    cost: 3000,
     tags: [],
     shortReason: 'High clear speed & skirmish DPS',
     buildsFromIds: [1036],
@@ -129,9 +130,25 @@ export const ITEM_CATALOG: Record<number, ItemMetadata> = {
   3036: {
     id: 3036,
     name: "Lord Dominik's Regards",
-    cost: 3100,
+    cost: 3300,
     tags: ['armor-pen'],
     shortReason: 'Crit + Armor Pen vs tanky frontlines',
+  },
+  3033: {
+    id: 3033,
+    name: 'Mortal Reminder',
+    cost: 3000,
+    tags: ['anti-heal', 'armor-pen'],
+    shortReason: 'Crit + % Armor Pen + Grievous Wounds vs heavy sustain',
+    buildsFromIds: [3123],
+  },
+  6676: {
+    id: 6676,
+    name: 'The Collector',
+    cost: 3000,
+    tags: [],
+    shortReason: 'Crit + Lethality + 5% execute threshold for snowbally clears & picks',
+    buildsFromIds: [1036],
   },
   6653: {
     id: 6653,
@@ -176,7 +193,7 @@ export const ITEM_CATALOG: Record<number, ItemMetadata> = {
   3089: {
     id: 3089,
     name: "Rabadon's Deathcap",
-    cost: 3600,
+    cost: 3500,
     tags: ['full-build-swap'],
     shortReason: 'Peak late-game AP scaling multiplier',
   },
@@ -339,7 +356,7 @@ export const ITEM_CATALOG: Record<number, ItemMetadata> = {
   2520: {
     id: 2520,
     name: 'Bastionbreaker',
-    cost: 3000,
+    cost: 3200,
     tags: [],
     shortReason: 'Season 2026 Lethality + true-damage objective & turret sabotage',
   },
@@ -1576,6 +1593,194 @@ export const JUNGLE_CHAMPIONS: JungleChampionProfile[] = [
     fullBuildBootReplacementId: 3742,
     preferredFirstClear: 'three_camp_gank',
   },
+  {
+    championId: 76,
+    key: 'Nidalee',
+    name: 'Nidalee',
+    metaTier: 'A',
+    metaScore: 87,
+    damageProfile: 'ap',
+    championClass: 'assassin',
+    engageScore: 4,
+    hardCcScore: 1,
+    frontlineScore: 2,
+    powerSpike: 'early',
+    clearSpeed: 'fast',
+    strongIntoIds: [30, 876, 154, 141],
+    weakIntoIds: [64, 59, 56, 32],
+    synergizesWithIds: [58, 127, 89, 111],
+    recommendedSpells: [11, 4],
+    recommendedJunglePet: 1102,
+    recommendedRunes: {
+      name: 'BetterJungler: Nidalee Conqueror',
+      primaryStyleId: 8000,
+      subStyleId: 8300,
+      selectedPerkIds: [8010, 9111, 9105, 8014, 8304, 8347, 5008, 5008, 5001],
+      summaryLabels: ['Conqueror', 'Triumph', 'Legend: Haste', 'Coup de Grace', 'Magical Footwear', 'Cosmic Insight'],
+    },
+    coreItemIds: [3100, 4645, 3157],
+    situationalItemIds: [3135, 3102, 4629, 3089],
+    bootItemId: 3020,
+    fullBuildBootReplacementId: 3102,
+    preferredFirstClear: 'three_camp_gank',
+  },
+  {
+    championId: 107,
+    key: 'Rengar',
+    name: 'Rengar',
+    metaTier: 'A',
+    metaScore: 86,
+    damageProfile: 'ad',
+    championClass: 'assassin',
+    engageScore: 6,
+    hardCcScore: 3,
+    frontlineScore: 3,
+    powerSpike: 'mid',
+    clearSpeed: 'fast',
+    hasHeavyHealing: true,
+    strongIntoIds: [28, 30, 203, 121],
+    weakIntoIds: [32, 104, 106, 78],
+    synergizesWithIds: [61, 350, 143, 89],
+    recommendedSpells: [11, 4],
+    recommendedJunglePet: 1101,
+    recommendedRunes: {
+      name: 'BetterJungler: Rengar Fleet Footwork',
+      primaryStyleId: 8000,
+      subStyleId: 8300,
+      selectedPerkIds: [8021, 9111, 9104, 8014, 8304, 8347, 5005, 5008, 5001],
+      summaryLabels: ['Fleet Footwork', 'Triumph', 'Legend: Alacrity', 'Coup de Grace', 'Magical Footwear', 'Cosmic Insight'],
+    },
+    coreItemIds: [6698, 6692, 6676],
+    situationalItemIds: [3036, 3033, 3814, 3026],
+    bootItemId: 3158,
+    fullBuildBootReplacementId: 3142,
+    preferredFirstClear: 'full_clear',
+  },
+  {
+    championId: 163,
+    key: 'Taliyah',
+    name: 'Taliyah',
+    metaTier: 'S',
+    metaScore: 90,
+    damageProfile: 'ap',
+    championClass: 'mage',
+    engageScore: 6,
+    hardCcScore: 7,
+    frontlineScore: 2,
+    powerSpike: 'mid',
+    clearSpeed: 'fast',
+    strongIntoIds: [120, 876, 154, 78],
+    weakIntoIds: [56, 121, 64, 28],
+    synergizesWithIds: [111, 89, 58, 516],
+    recommendedSpells: [11, 4],
+    recommendedJunglePet: 1102,
+    recommendedRunes: {
+      name: 'BetterJungler: Taliyah Dark Harvest',
+      primaryStyleId: 8100,
+      subStyleId: 8200,
+      selectedPerkIds: [8128, 8126, 8140, 8135, 8234, 8232, 5005, 5008, 5001],
+      summaryLabels: ['Dark Harvest', 'Cheap Shot', 'Grisly Mementos', 'Treasure Hunter', 'Celerity', 'Waterwalking'],
+    },
+    coreItemIds: [2503, 4645, 3157],
+    situationalItemIds: [3137, 4629, 3102, 3089],
+    bootItemId: 3020,
+    fullBuildBootReplacementId: 4629,
+    preferredFirstClear: 'full_clear',
+  },
+  {
+    championId: 78,
+    key: 'Poppy',
+    name: 'Poppy',
+    metaTier: 'A',
+    metaScore: 87,
+    damageProfile: 'ad',
+    championClass: 'tank',
+    engageScore: 8,
+    hardCcScore: 8,
+    frontlineScore: 8,
+    powerSpike: 'early',
+    clearSpeed: 'medium',
+    strongIntoIds: [64, 141, 120, 200],
+    weakIntoIds: [876, 30, 154, 102],
+    synergizesWithIds: [103, 61, 222, 51],
+    recommendedSpells: [11, 4],
+    recommendedJunglePet: 1103,
+    recommendedRunes: {
+      name: 'BetterJungler: Poppy Phase Rush',
+      primaryStyleId: 8200,
+      subStyleId: 8300,
+      selectedPerkIds: [8230, 8275, 8234, 8232, 8304, 8347, 5005, 5008, 5001],
+      summaryLabels: ['Phase Rush', 'Nimbus Cloak', 'Celerity', 'Waterwalking', 'Magical Footwear', 'Cosmic Insight'],
+    },
+    coreItemIds: [6610, 3742, 3071],
+    situationalItemIds: [3110, 2504, 3143, 3026],
+    bootItemId: 3009,
+    fullBuildBootReplacementId: 3742,
+    preferredFirstClear: 'three_camp_gank',
+  },
+  {
+    championId: 33,
+    key: 'Rammus',
+    name: 'Rammus',
+    metaTier: 'A',
+    metaScore: 86,
+    damageProfile: 'tank',
+    championClass: 'tank',
+    engageScore: 9,
+    hardCcScore: 8,
+    frontlineScore: 10,
+    powerSpike: 'mid',
+    clearSpeed: 'medium',
+    strongIntoIds: [11, 233, 200, 104],
+    weakIntoIds: [876, 30, 28, 102],
+    synergizesWithIds: [61, 157, 222, 145],
+    recommendedSpells: [11, 4],
+    recommendedJunglePet: 1103,
+    recommendedRunes: {
+      name: 'BetterJungler: Rammus Aftershock',
+      primaryStyleId: 8400,
+      subStyleId: 8000,
+      selectedPerkIds: [8439, 8463, 8473, 8451, 9111, 9104, 5005, 5001, 5001],
+      summaryLabels: ['Aftershock', 'Font of Life', 'Bone Plating', 'Overgrowth', 'Triumph', 'Legend: Alacrity'],
+    },
+    coreItemIds: [3075, 3068, 3742],
+    situationalItemIds: [6665, 3143, 2504, 2502],
+    bootItemId: 3047,
+    fullBuildBootReplacementId: 3742,
+    preferredFirstClear: 'full_clear',
+  },
+  {
+    championId: 9,
+    key: 'Fiddlesticks',
+    name: 'Fiddlesticks',
+    metaTier: 'S',
+    metaScore: 89,
+    damageProfile: 'ap',
+    championClass: 'mage',
+    engageScore: 9,
+    hardCcScore: 9,
+    frontlineScore: 3,
+    powerSpike: 'mid',
+    clearSpeed: 'fast',
+    hasHeavyHealing: true,
+    strongIntoIds: [56, 32, 77, 154],
+    weakIntoIds: [203, 64, 5, 19],
+    synergizesWithIds: [61, 21, 516, 111],
+    recommendedSpells: [11, 4],
+    recommendedJunglePet: 1102,
+    recommendedRunes: {
+      name: 'BetterJungler: Fiddlesticks First Strike',
+      primaryStyleId: 8300,
+      subStyleId: 8100,
+      selectedPerkIds: [8369, 8304, 8345, 8347, 8126, 8106, 5008, 5008, 5001],
+      summaryLabels: ['First Strike', 'Magical Footwear', 'Biscuit Delivery', 'Cosmic Insight', 'Cheap Shot', 'Ultimate Hunter'],
+    },
+    coreItemIds: [6653, 3157, 4645],
+    situationalItemIds: [3135, 3102, 3089, 4633],
+    bootItemId: 3020,
+    fullBuildBootReplacementId: 3102,
+    preferredFirstClear: 'full_clear',
+  },
 ];
 
 /**
@@ -1642,7 +1847,6 @@ export const CHAMPION_META_TABLE: Record<number, ChampionMetaEntry> = {
   800: { championId: 800, key: 'Mel', name: 'Mel', damageProfile: 'ap', championClass: 'mage', engageScore: 3, hardCcScore: 5, frontlineScore: 1, powerSpike: 'mid' },
   115: { championId: 115, key: 'Ziggs', name: 'Ziggs', damageProfile: 'ap', championClass: 'mage', engageScore: 2, hardCcScore: 3, frontlineScore: 1, powerSpike: 'mid' },
   910: { championId: 910, key: 'Hwei', name: 'Hwei', damageProfile: 'ap', championClass: 'mage', engageScore: 3, hardCcScore: 5, frontlineScore: 1, powerSpike: 'mid' },
-  107: { championId: 107, key: 'Rengar', name: 'Rengar', damageProfile: 'ad', championClass: 'assassin', engageScore: 5, hardCcScore: 3, frontlineScore: 2, powerSpike: 'mid', hasHeavyHealing: true, volatileLane: true },
   // ADCs
   145: { championId: 145, key: 'Kaisa', name: "Kai'Sa", damageProfile: 'hybrid', championClass: 'marksman', engageScore: 3, hardCcScore: 1, frontlineScore: 1, powerSpike: 'late' },
   222: { championId: 222, key: 'Jinx', name: 'Jinx', damageProfile: 'ad', championClass: 'marksman', engageScore: 2, hardCcScore: 3, frontlineScore: 1, powerSpike: 'late' },
@@ -1666,6 +1870,8 @@ export const CHAMPION_META_TABLE: Record<number, ChampionMetaEntry> = {
   901: { championId: 901, key: 'Smolder', name: 'Smolder', damageProfile: 'ad', championClass: 'marksman', engageScore: 2, hardCcScore: 1, frontlineScore: 1, powerSpike: 'late' },
   42: { championId: 42, key: 'Corki', name: 'Corki', damageProfile: 'ad', championClass: 'marksman', engageScore: 2, hardCcScore: 1, frontlineScore: 1, powerSpike: 'mid' },
   804: { championId: 804, key: 'Yunara', name: 'Yunara', damageProfile: 'hybrid', championClass: 'marksman', engageScore: 2, hardCcScore: 2, frontlineScore: 1, powerSpike: 'late' },
+  895: { championId: 895, key: 'Nilah', name: 'Nilah', damageProfile: 'ad', championClass: 'skirmisher', engageScore: 7, hardCcScore: 4, frontlineScore: 4, powerSpike: 'late', hasHeavyHealing: true, volatileLane: true },
+  429: { championId: 429, key: 'Kalista', name: 'Kalista', damageProfile: 'ad', championClass: 'marksman', engageScore: 6, hardCcScore: 4, frontlineScore: 2, powerSpike: 'early', volatileLane: true },
   // Supports
   111: { championId: 111, key: 'Nautilus', name: 'Nautilus', damageProfile: 'tank', championClass: 'tank', engageScore: 10, hardCcScore: 10, frontlineScore: 8, powerSpike: 'early', volatileLane: true },
   89: { championId: 89, key: 'Leona', name: 'Leona', damageProfile: 'tank', championClass: 'tank', engageScore: 10, hardCcScore: 10, frontlineScore: 9, powerSpike: 'early', volatileLane: true },
@@ -1862,9 +2068,10 @@ export function buildRoutesForSide(
   side: MapSide,
   strongSide: 'top' | 'bot' | 'mid',
   preferredFirstClear: 'full_clear' | 'three_camp_gank' = 'full_clear',
-  customFirstReason?: string
+  customFirstReason?: string,
+  options?: MultiClearRouteOptions
 ): JungleRoute[] {
-  return buildMultiClearRoutes(side, strongSide, preferredFirstClear, customFirstReason);
+  return buildMultiClearRoutes(side, strongSide, preferredFirstClear, customFirstReason, options);
 }
 
 export function buildWardSpotsForSide(side: MapSide): WardSpot[] {
@@ -1876,16 +2083,53 @@ export function buildWardSpotsForSide(side: MapSide): WardSpot[] {
  */
 export const REMOVED_RUNE_IDS = new Set([8138, 8136, 8120]);
 
+const VALID_RUNE_STYLES = new Set([8000, 8100, 8200, 8300, 8400]);
+
+const KEYSTONE_BY_STYLE: Readonly<Record<number, ReadonlySet<number>>> = {
+  8000: new Set([8005, 8008, 8021, 8010]),
+  8100: new Set([8112, 8128, 9923]),
+  8200: new Set([8214, 8229, 8230]),
+  8300: new Set([8351, 8360, 8369]),
+  8400: new Set([8437, 8439, 8465]),
+};
+
+const VALID_SHARD_ROWS: readonly ReadonlySet<number>[] = [
+  new Set([5005, 5007, 5008]), // Offense: AS, AH, Adaptive
+  new Set([5008, 5010, 5001]), // Flex: Adaptive, MS, HP scaling
+  new Set([5001, 5011, 5013]), // Defense: HP scaling, Flat HP, Tenacity/Slow Resist
+];
+
 export function validateRunePage(
   spec: { primaryStyleId: number; subStyleId: number; selectedPerkIds: number[] },
   liveRuneIds?: Set<number>
 ): string[] {
   const issues: string[] = [];
-  if (spec.primaryStyleId <= 0 || spec.subStyleId <= 0 || spec.primaryStyleId === spec.subStyleId) {
-    issues.push('Primary and secondary rune styles must be distinct non-zero tree IDs.');
+  if (
+    spec.primaryStyleId <= 0 ||
+    spec.subStyleId <= 0 ||
+    spec.primaryStyleId === spec.subStyleId ||
+    !VALID_RUNE_STYLES.has(spec.primaryStyleId) ||
+    !VALID_RUNE_STYLES.has(spec.subStyleId)
+  ) {
+    issues.push('Primary and secondary rune styles must be distinct valid tree IDs.');
   }
   if (spec.selectedPerkIds.length !== 9) {
     issues.push(`Expected 9 selected perk IDs, found ${spec.selectedPerkIds.length}.`);
+  }
+  const keystone = spec.selectedPerkIds[0];
+  const validKeystones = KEYSTONE_BY_STYLE[spec.primaryStyleId];
+  if (validKeystones && typeof keystone === 'number' && !validKeystones.has(keystone)) {
+    issues.push(`Keystone ${keystone} does not belong to primary tree ${spec.primaryStyleId}.`);
+  }
+  const mainPerks = spec.selectedPerkIds.slice(0, 6);
+  if (new Set(mainPerks).size !== mainPerks.length) {
+    issues.push('Primary and secondary rune slots (0..5) must contain distinct perks.');
+  }
+  for (let rowIdx = 0; rowIdx < VALID_SHARD_ROWS.length; rowIdx++) {
+    const shardId = spec.selectedPerkIds[6 + rowIdx];
+    if (typeof shardId === 'number' && !VALID_SHARD_ROWS[rowIdx]!.has(shardId)) {
+      issues.push(`Invalid stat shard ${shardId} in shard row ${rowIdx + 1}.`);
+    }
   }
   for (const perkId of spec.selectedPerkIds) {
     if (REMOVED_RUNE_IDS.has(perkId)) {

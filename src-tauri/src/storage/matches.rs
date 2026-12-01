@@ -98,19 +98,8 @@ pub(crate) fn upsert_match_facts(
     played_at: &str,
     detail: &Value,
 ) -> AppResult<()> {
-    upsert_match_facts_with_timings(conn, match_id, puuid, played_at, detail, None)
-}
-
-pub fn upsert_match_facts_with_timings(
-    conn: &Connection,
-    match_id: &str,
-    puuid: &str,
-    played_at: &str,
-    detail: &Value,
-    timings: Option<&crate::patch_pack::ObjectiveTimingsConfig>,
-) -> AppResult<()> {
     with_savepoint(conn, "sp_upsert_match_facts", || {
-        upsert_match_facts_inner(conn, match_id, puuid, played_at, detail, true, timings)
+        upsert_match_facts_inner(conn, match_id, puuid, played_at, detail, true, None)
     })
 }
 
@@ -615,11 +604,22 @@ fn compute_jungle_baseline_rows(
 }
 
 pub fn recompute_jungle_baselines(conn: &Connection) -> AppResult<()> {
-    let (n, computed_rows) = compute_jungle_baseline_rows(conn, None)?;
+    recompute_jungle_baselines_for_puuid(conn, None)
+}
+
+pub fn recompute_jungle_baselines_for_puuid(
+    conn: &Connection,
+    puuid: Option<&str>,
+) -> AppResult<()> {
+    let scoped = puuid.map(str::trim).filter(|p| !p.is_empty());
+    let (n, computed_rows) = compute_jungle_baseline_rows(conn, scoped)?;
+    let scope_label = scoped.unwrap_or("global");
 
     if n == 0 {
-        conn.execute("DELETE FROM baselines", [])
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        if scoped.is_none() {
+            conn.execute("DELETE FROM baselines", [])
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+        }
         return Ok(());
     }
 
@@ -628,12 +628,19 @@ pub fn recompute_jungle_baselines(conn: &Connection) -> AppResult<()> {
         present_keys.push(row.key.as_str());
         conn.execute(
             "INSERT INTO baselines (key, scope, value, sample_n, updated_at)
-             VALUES (?1, 'global', ?2, ?3, ?4)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(key) DO UPDATE SET
+                scope = excluded.scope,
                 value = excluded.value,
                 sample_n = excluded.sample_n,
                 updated_at = excluded.updated_at",
-            params![row.key, row.value, row.sample_n, row.updated_at],
+            params![
+                row.key,
+                scope_label,
+                row.value,
+                row.sample_n,
+                row.updated_at
+            ],
         )
         .map_err(|e| AppError::Storage(e.to_string()))?;
     }
@@ -936,10 +943,13 @@ pub fn cache_match_record(
     summary: &Value,
     detail: &Value,
 ) -> AppResult<()> {
-    cache_match_record_with_timings(conn, match_id, puuid, played_at, summary, detail, None)
+    cache_match_record_with_options(
+        conn, match_id, puuid, played_at, summary, detail, None, true,
+    )
 }
 
-pub fn cache_match_record_with_timings(
+#[allow(clippy::too_many_arguments)]
+pub fn cache_match_record_with_options(
     conn: &Connection,
     match_id: &str,
     puuid: &str,
@@ -947,6 +957,7 @@ pub fn cache_match_record_with_timings(
     summary: &Value,
     detail: &Value,
     timings: Option<&crate::patch_pack::ObjectiveTimingsConfig>,
+    recompute_baselines: bool,
 ) -> AppResult<()> {
     let summary_json =
         serde_json::to_string(summary).map_err(|e| AppError::Storage(e.to_string()))?;
@@ -959,7 +970,17 @@ pub fn cache_match_record_with_timings(
         params![match_id, puuid, played_at, summary_json, detail_json],
     )
     .map_err(|e| AppError::Storage(e.to_string()))?;
-    upsert_match_facts_with_timings(conn, match_id, puuid, played_at, detail, timings)?;
+    with_savepoint(conn, "sp_upsert_match_facts", || {
+        upsert_match_facts_inner(
+            conn,
+            match_id,
+            puuid,
+            played_at,
+            detail,
+            recompute_baselines,
+            timings,
+        )
+    })?;
     Ok(())
 }
 

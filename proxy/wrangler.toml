@@ -6,6 +6,7 @@ compatibility_date = "2026-11-01"
 ALLOWED_CLIENT = "betterjungler"
 RIOT_QUOTA_PER_SEC = "18"
 RIOT_QUOTA_PER_2MIN = "90"
+MAX_INSTALL_REQUESTS_PER_DAY = "500"
 
 # Global Durable Object coordinating edge-wide Riot API quota + HMAC nonce replay protection:
 [[durable_objects.bindings]]

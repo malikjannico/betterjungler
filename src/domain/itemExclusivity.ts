@@ -135,6 +135,43 @@ export function hasExclusiveConflict(
   return false;
 }
 
+export const SPELLBLADE_COMPONENT_ID = 3057; // Sheen
+
+/** Spellblade passive items (Sheen upgrades do not stack Spellblade damage procs). */
+export const SPELLBLADE_LEGENDARY_IDS: ReadonlySet<number> = new Set([
+  3078, // Trinity Force
+  6662, // Iceborn Gauntlet
+  3100, // Lich Bane
+  3876, // Bloodsong
+  2510, // Dusk and Dawn
+]);
+
+/**
+ * Returns true if `candidateId` would stack a redundant completed Spellblade passive
+ * alongside an already owned/queued Spellblade item. Upgrading Sheen (3057) into
+ * its first Spellblade legendary is permitted when `allowComponentUpgrade` is true.
+ */
+export function hasSpellbladeConflict(
+  candidateId: number,
+  existingIds: Iterable<number>,
+  options?: { allowComponentUpgrade?: boolean }
+): boolean {
+  const candidateIsLegend = SPELLBLADE_LEGENDARY_IDS.has(candidateId);
+  const candidateIsSheen = candidateId === SPELLBLADE_COMPONENT_ID;
+  if (!candidateIsLegend && !candidateIsSheen) return false;
+
+  for (const existingId of existingIds) {
+    if (existingId === candidateId) return true;
+    if (SPELLBLADE_LEGENDARY_IDS.has(existingId)) {
+      if (candidateIsLegend || candidateIsSheen) return true;
+    }
+    if (existingId === SPELLBLADE_COMPONENT_ID && candidateIsLegend) {
+      if (!options?.allowComponentUpgrade) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Finds all mutually exclusive (or duplicate) item pairs in a list symmetrically,
  * without component-upgrade exemptions (useful for build queues and static validation).

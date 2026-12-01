@@ -10,7 +10,7 @@ import type {
   SmiteTierStatus,
   WinConditionPlan,
 } from '../types/coaching';
-import type { LaneRole, LiveGameData, MapSide } from '../types/riot';
+import type { GamePhase, LaneRole, LiveGameData, MapSide } from '../types/riot';
 import { resolveAdcBenchmark } from './adc/adcBenchmarks';
 import { generateAdcGamePlan } from './adc/adcGamePlanEngine';
 import { computeAdcAdaptiveBuild, computeAdcMacroGuidance } from './adc/adcLiveEngine';
@@ -29,7 +29,7 @@ import { computeSkillOrderAdvice, type SkillOrderAdvice } from './skillOrderEngi
 import { generateWinConditionPlan } from './winConditionEngine';
 
 export interface LivePipelineInput {
-  phase: 'idle' | 'champ_select' | 'loading' | 'in_game' | 'post_game';
+  phase: GamePhase;
   liveGame: LiveGameData | null;
   playedRole: 'jungle' | 'bottom' | 'off_role';
   mapSide: MapSide | null;
@@ -37,6 +37,8 @@ export interface LivePipelineInput {
   enemyRoles?: Partial<Record<LaneRole, number>>;
   existingWinPlan?: WinConditionPlan | null;
   existingAdcPlan?: AdcWinConditionPlan | null;
+  existingBuildPlan?: AdaptiveBuildPlan | null;
+  existingSkillOrder?: SkillOrderAdvice | null;
   personalLearning?: PersonalLearningSnapshot | null;
   adcPersonalLearning?: AdcPersonalLearningSnapshot | null;
   objectiveTimings?: ObjectiveTimingsConfig | null;
@@ -48,6 +50,7 @@ export interface LivePipelineInput {
   focusGoalHitsStreak?: number;
   hudFocusFadeStreak?: number;
   showAdaptiveBuilds?: boolean;
+  riotStrictHudMode?: boolean;
   overrideCue?: MacroCue | null;
 }
 
@@ -285,13 +288,16 @@ export function deriveLiveCoachingPipeline(
   const adcProfile =
     isAdcRole && selfPlayer ? findAdcChampionByName(selfPlayer.championName) : undefined;
 
-  const buildPlan = liveGame
-    ? isJungleRole
-      ? computeAdaptiveBuild(liveGame, champProfile)
-      : isAdcRole
-        ? computeAdcAdaptiveBuild(liveGame, adcProfile)
-        : null
-    : null;
+  const buildPlan =
+    input.existingBuildPlan !== undefined
+      ? input.existingBuildPlan
+      : liveGame
+        ? isJungleRole
+          ? computeAdaptiveBuild(liveGame, champProfile)
+          : isAdcRole
+            ? computeAdcAdaptiveBuild(liveGame, adcProfile)
+            : null
+        : null;
 
   const macroCues = liveGame
     ? isJungleRole
@@ -318,15 +324,17 @@ export function deriveLiveCoachingPipeline(
     : [];
 
   const skillOrder =
-    liveGame && selfPlayer && (isJungleRole || isAdcRole)
-      ? computeSkillOrderAdvice(
-          selfPlayer.championName,
-          liveGame.activePlayer.level,
-          liveGame.activePlayer.abilities,
-          findChampionIdByName(selfPlayer.championName),
-          isAdcRole ? 'BOTTOM' : 'JUNGLE'
-        )
-      : null;
+    input.existingSkillOrder !== undefined
+      ? input.existingSkillOrder
+      : liveGame && selfPlayer && (isJungleRole || isAdcRole)
+        ? computeSkillOrderAdvice(
+            selfPlayer.championName,
+            liveGame.activePlayer.level,
+            liveGame.activePlayer.abilities,
+            findChampionIdByName(selfPlayer.championName),
+            isAdcRole ? 'BOTTOM' : 'JUNGLE'
+          )
+        : null;
   const smiteStatus =
     liveGame && isJungleRole
       ? computeSmiteProgression(liveGame, input.smiteThresholds ?? undefined)
@@ -356,6 +364,7 @@ export function deriveLiveCoachingPipeline(
     focusGoalHitsStreak: input.focusGoalHitsStreak ?? 0,
     hudFocusFadeStreak: input.hudFocusFadeStreak ?? 3,
     showAdaptiveBuilds: input.showAdaptiveBuilds !== false,
+    riotStrictHudMode: Boolean(input.riotStrictHudMode),
   });
 
   return {

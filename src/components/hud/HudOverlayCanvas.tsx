@@ -23,8 +23,10 @@ import type {
   HudWidgetId,
   HudWidgetMap,
   JungleRoute,
+  LeagueHudConfig,
   LiveBookmarkEvent,
   MacroCue,
+  MinimapSide,
   ObjectiveWindow,
   SmiteTierStatus,
   WinConditionPlan,
@@ -32,6 +34,7 @@ import type {
 import type { GamePhase } from '../../types/riot';
 import { HudCard } from './HudCard';
 import {
+  buildAdaptiveLoLSafeZones,
   detectSafeZoneCollision,
   HudWidgetFrame,
   snapPctTo8PxGrid,
@@ -76,7 +79,10 @@ interface HudOverlayCanvasProps {
   hudCaptionsEnabled?: boolean;
   liveCaption?: string | null;
   customSafeZones?: HudSafeZone[];
+  leagueHudConfig?: LeagueHudConfig | null;
+  minimapSide?: MinimapSide;
   showAdaptiveBuilds?: boolean;
+  riotStrictHudMode?: boolean;
   bookmarkToast?: LiveBookmarkEvent | null;
   precomputedModel?: HudCardModel | null;
   hudLayoutPreset?: HudLayoutPreset;
@@ -224,7 +230,10 @@ export function HudOverlayCanvas({
   hudCaptionsEnabled = true,
   liveCaption = null,
   customSafeZones = [],
+  leagueHudConfig = null,
+  minimapSide = 'right',
   showAdaptiveBuilds = true,
+  riotStrictHudMode = false,
   bookmarkToast = null,
   precomputedModel = null,
   hudLayoutPreset = 'minimap_cluster',
@@ -262,6 +271,7 @@ export function HudOverlayCanvas({
       focusGoalHitsStreak,
       hudFocusFadeStreak,
       showAdaptiveBuilds,
+      riotStrictHudMode,
     });
 
   const [dragState, setDragState] = useState<{
@@ -274,10 +284,46 @@ export function HudOverlayCanvas({
     curYPct: number;
   } | null>(null);
   const dragRef = useRef<typeof dragState>(null);
-  const widgetsRef = useRef(hudWidgets);
-  widgetsRef.current = hudWidgets;
+  const [nudgedWidgets, setNudgedWidgets] = useState<HudWidgetMap | null>(null);
+  const nudgedWidgetsRef = useRef<HudWidgetMap | null>(null);
+  const nudgeSaveTimerRef = useRef<number | null>(null);
+  const effectiveWidgets = nudgedWidgets ?? hudWidgets;
+  const widgetsRef = useRef(effectiveWidgets);
+  widgetsRef.current = effectiveWidgets;
   const widgetNodeRefs = useRef<Partial<Record<HudWidgetId, HTMLDivElement | null>>>({});
   const widgetRectsRef = useRef<Partial<Record<HudWidgetId, { width: number; height: number }>>>({});
+  const [viewportSize, setViewportSize] = useState(() => ({
+    w: typeof window !== 'undefined' ? Math.max(640, window.innerWidth || 1920) : 1920,
+    h: typeof window !== 'undefined' ? Math.max(360, window.innerHeight || 1080) : 1080,
+  }));
+
+  useEffect(() => {
+    setNudgedWidgets(null);
+    nudgedWidgetsRef.current = null;
+  }, [hudWidgets]);
+
+  useEffect(() => {
+    return () => {
+      if (nudgeSaveTimerRef.current !== null) {
+        window.clearTimeout(nudgeSaveTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flushPendingNudgeSave = useCallback((): boolean => {
+    if (nudgeSaveTimerRef.current !== null) {
+      window.clearTimeout(nudgeSaveTimerRef.current);
+      nudgeSaveTimerRef.current = null;
+    }
+    const pending = nudgedWidgetsRef.current;
+    if (pending) {
+      nudgedWidgetsRef.current = null;
+      setNudgedWidgets(null);
+      onSaveWidgets?.(pending);
+      return true;
+    }
+    return false;
+  }, [onSaveWidgets]);
 
   const registerWidgetNode = useCallback((id: HudWidgetId, el: HTMLDivElement | null) => {
     widgetNodeRefs.current[id] = el;
@@ -292,13 +338,13 @@ export function HudOverlayCanvas({
 
   const getMeasuredWidgetSize = useCallback(
     (id: HudWidgetId): { width: number; height: number } => {
-      const observed = widgetRectsRef.current[id];
-      if (observed && observed.width > 0 && observed.height > 0) {
-        return observed;
-      }
       const domRect = widgetNodeRefs.current[id]?.getBoundingClientRect();
       if (domRect && domRect.width > 0 && domRect.height > 0) {
         return { width: domRect.width, height: domRect.height };
+      }
+      const observed = widgetRectsRef.current[id];
+      if (observed && observed.width > 0 && observed.height > 0) {
+        return observed;
       }
       return { width: 240 * scaleFactor, height: 80 * scaleFactor };
     },
@@ -307,8 +353,8 @@ export function HudOverlayCanvas({
 
   const clampPctForWidget = useCallback(
     (id: HudWidgetId, rawX: number, rawY: number): { xPct: number; yPct: number } => {
-      const vw = Math.max(640, window.innerWidth || 1920);
-      const vh = Math.max(360, window.innerHeight || 1080);
+      const vw = viewportSize.w;
+      const vh = viewportSize.h;
       const rect = getMeasuredWidgetSize(id);
       const maxXPct =
         rect.width > 0 ? Math.min(92, Math.max(0, ((vw - rect.width) / vw) * 100)) : 92;
@@ -319,29 +365,20 @@ export function HudOverlayCanvas({
         yPct: Math.max(0, Math.min(maxYPct, Math.round(rawY * 100) / 100)),
       };
     },
-    [getMeasuredWidgetSize]
+    [getMeasuredWidgetSize, viewportSize]
   );
 
-  // Re-clamp persisted widget coords on viewport resize / scale changes
+  // Track viewport resize transiently without overwriting saved normalized widget positions
   useEffect(() => {
     function handleResize() {
-      const current = widgetsRef.current;
-      let changed = false;
-      const clamped: HudWidgetMap = { ...current };
-      for (const id of Object.keys(current) as HudWidgetId[]) {
-        const nextPos = clampPctForWidget(id, current[id].xPct, current[id].yPct);
-        if (nextPos.xPct !== current[id].xPct || nextPos.yPct !== current[id].yPct) {
-          clamped[id] = { ...current[id], ...nextPos };
-          changed = true;
-        }
-      }
-      if (changed) {
-        onSaveWidgets?.(clamped);
-      }
+      setViewportSize({
+        w: Math.max(640, window.innerWidth || 1920),
+        h: Math.max(360, window.innerHeight || 1080),
+      });
     }
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [onSaveWidgets, clampPctForWidget]);
+  }, []);
 
   function computeDraggedPct(
     active: NonNullable<typeof dragState>,
@@ -430,13 +467,28 @@ export function HudOverlayCanvas({
     e.preventDefault();
     const cur = widgetsRef.current[id];
     const clamped = clampPctForWidget(id, cur.xPct + dx, cur.yPct + dy);
-    onSaveWidgets?.({
+    const nextMap: HudWidgetMap = {
       ...widgetsRef.current,
       [id]: { ...cur, ...clamped },
-    });
+    };
+    widgetsRef.current = nextMap;
+    nudgedWidgetsRef.current = nextMap;
+    setNudgedWidgets(nextMap);
+    if (nudgeSaveTimerRef.current !== null) {
+      window.clearTimeout(nudgeSaveTimerRef.current);
+    }
+    nudgeSaveTimerRef.current = window.setTimeout(() => {
+      nudgeSaveTimerRef.current = null;
+      const pending = nudgedWidgetsRef.current;
+      if (pending) {
+        nudgedWidgetsRef.current = null;
+        setNudgedWidgets(null);
+        onSaveWidgets?.(pending);
+      }
+    }, 250);
   }
 
-  function handleLockClick() {
+  const handleLockClick = useCallback(() => {
     const active = dragRef.current;
     if (active) {
       const id = active.id;
@@ -450,23 +502,55 @@ export function HudOverlayCanvas({
       };
       dragRef.current = null;
       setDragState(null);
+      if (nudgeSaveTimerRef.current !== null) {
+        window.clearTimeout(nudgeSaveTimerRef.current);
+        nudgeSaveTimerRef.current = null;
+      }
+      nudgedWidgetsRef.current = null;
+      setNudgedWidgets(null);
       onSaveWidgets?.(next);
+    } else {
+      flushPendingNudgeSave();
     }
     onLockHud?.();
-  }
+  }, [flushPendingNudgeSave, onLockHud, onSaveWidgets]);
+
+  useEffect(() => {
+    if (!isEditMode) return;
+    function onGlobalKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        handleLockClick();
+      }
+    }
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [isEditMode, handleLockClick]);
 
   function toggleWidgetEnabled(id: HudWidgetId) {
+    if (nudgeSaveTimerRef.current !== null) {
+      window.clearTimeout(nudgeSaveTimerRef.current);
+      nudgeSaveTimerRef.current = null;
+    }
+    nudgedWidgetsRef.current = null;
+    setNudgedWidgets(null);
     const next: HudWidgetMap = {
-      ...hudWidgets,
+      ...effectiveWidgets,
       [id]: {
-        ...hudWidgets[id],
-        enabled: !hudWidgets[id].enabled,
+        ...effectiveWidgets[id],
+        enabled: !effectiveWidgets[id].enabled,
       },
     };
     onSaveWidgets?.(next);
   }
 
   function applyPreset(preset: HudLayoutPreset) {
+    if (nudgeSaveTimerRef.current !== null) {
+      window.clearTimeout(nudgeSaveTimerRef.current);
+      nudgeSaveTimerRef.current = null;
+    }
+    nudgedWidgetsRef.current = null;
+    setNudgedWidgets(null);
     onSaveWidgets?.(HUD_LAYOUT_PRESETS[preset]);
   }
 
@@ -474,22 +558,22 @@ export function HudOverlayCanvas({
     if (dragState?.id === id) {
       return { xPct: dragState.curXPct, yPct: dragState.curYPct };
     }
-    return clampPctForWidget(id, hudWidgets[id].xPct, hudWidgets[id].yPct);
+    return clampPctForWidget(id, effectiveWidgets[id].xPct, effectiveWidgets[id].yPct);
   }
 
   function widgetCollidesSafeZone(id: HudWidgetId, pos: { xPct: number; yPct: number }): boolean {
     if (!isEditMode) return false;
-    const vw = typeof window !== 'undefined' ? Math.max(640, window.innerWidth || 1920) : 1920;
-    const vh = typeof window !== 'undefined' ? Math.max(360, window.innerHeight || 1080) : 1080;
     const size = getMeasuredWidgetSize(id);
     return detectSafeZoneCollision(
       pos.xPct,
       pos.yPct,
       size.width,
       size.height,
-      vw,
-      vh,
-      customSafeZones
+      viewportSize.w,
+      viewportSize.h,
+      customSafeZones,
+      leagueHudConfig,
+      minimapSide
     );
   }
 
@@ -531,34 +615,35 @@ export function HudOverlayCanvas({
 
   const isOffRoleMode = model.statusChip.activeRole === 'off_role';
   const isGlanceLive = hudLayoutPreset === 'glance' && !isEditMode && isLiveMatch && !isOffRoleMode;
+  const adaptiveSafeZones = buildAdaptiveLoLSafeZones(leagueHudConfig, minimapSide);
   const showObjectives =
     !isGlanceLive &&
-    hudWidgets.objectives.enabled &&
+    effectiveWidgets.objectives.enabled &&
     (Boolean(objCard || routeCard || offRoleFundamentals) || isEditMode);
   const showBuild =
     !isGlanceLive &&
-    hudWidgets.build.enabled &&
+    effectiveWidgets.build.enabled &&
     showAdaptiveBuilds &&
     !isOffRoleMode &&
     (Boolean(buyCard) || isEditMode);
   const showCs =
     !isGlanceLive &&
-    hudWidgets.cs.enabled &&
+    effectiveWidgets.cs.enabled &&
     !isOffRoleMode &&
     (Boolean(csCard) || isEditMode);
   const showSkill =
     !isGlanceLive &&
-    hudWidgets.skillOrder.enabled &&
+    effectiveWidgets.skillOrder.enabled &&
     !isOffRoleMode &&
     (Boolean(skillCard) || isEditMode);
   const showGamePlan =
     !isGlanceLive &&
-    hudWidgets.gamePlan.enabled &&
+    effectiveWidgets.gamePlan.enabled &&
     !isOffRoleMode &&
     (Boolean(gamePlanCard || model.focusGoalTitle) || isEditMode);
   const showCue =
     !isGlanceLive &&
-    hudWidgets.cue.enabled &&
+    effectiveWidgets.cue.enabled &&
     !isOffRoleMode &&
     (Boolean(cueCard) || isEditMode);
 
@@ -576,18 +661,20 @@ export function HudOverlayCanvas({
       {/* League Safe-Zone Guide overlays shown strictly during HUD Edit Mode */}
       {isEditMode && (
         <div aria-hidden="true" data-testid="hud-safe-zone-guides" className="pointer-events-none fixed inset-0 z-10">
-          <div className="fixed right-2 bottom-2 flex h-[25%] w-[15%] items-center justify-center rounded border border-dashed border-[var(--hud-state-ally)] bg-[var(--hud-badge-ally-bg)] text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]">
-            LoL Minimap Safe Zone
-          </div>
-          <div className="fixed bottom-1 left-1/2 flex h-[14%] w-[38%] -translate-x-1/2 items-center justify-center rounded border border-dashed border-[var(--hud-state-ally)] bg-[var(--hud-badge-ally-bg)] text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]">
-            LoL Ability &amp; Item Bar Safe Zone
-          </div>
-          <div className="fixed top-1.5 right-2 flex h-[6%] w-[22%] items-center justify-center rounded border border-dashed border-[var(--hud-state-ally)] bg-[var(--hud-badge-ally-bg)] text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]">
-            LoL Scoreboard / FPS Safe Zone
-          </div>
-          <div className="fixed bottom-6 left-2 flex h-[24%] w-[22%] items-center justify-center rounded border border-dashed border-[var(--hud-state-ally)] bg-[var(--hud-badge-ally-bg)] text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]">
-            LoL Chat Safe Zone
-          </div>
+          {adaptiveSafeZones.map((zone) => (
+            <div
+              key={zone.id}
+              style={{
+                left: `${zone.xPct}%`,
+                top: `${zone.yPct}%`,
+                width: `${zone.wPct}%`,
+                height: `${zone.hPct}%`,
+              }}
+              className="fixed flex items-center justify-center rounded border border-dashed border-[var(--hud-state-ally)] bg-[var(--hud-badge-ally-bg)] px-1 text-center text-xs font-semibold uppercase tracking-wider text-[var(--hud-text-2)]"
+            >
+              {zone.label}
+            </div>
+          ))}
         </div>
       )}
 
@@ -595,7 +682,7 @@ export function HudOverlayCanvas({
       {isEditMode && (
         <div className="pointer-events-auto fixed top-3 left-1/2 z-50 flex max-w-[96vw] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-[var(--hud-state-caution)] bg-[var(--hud-plate-opaque)] px-3 py-2 text-xs text-[var(--hud-text-1)] shadow-2xl">
           <span className="font-semibold text-[var(--hud-state-caution)]">
-            HUD Layout Edit — Drag or select &amp; use Arrow keys (Shift = fine)
+            HUD Layout Edit — Drag or select &amp; use Arrow keys (Shift = fine, Esc = Lock)
           </span>
           <div className="flex flex-wrap items-center gap-1 border-l border-[var(--hud-border-subtle)] pl-2">
             {PRESET_LABELS.map((preset) => (
@@ -611,7 +698,7 @@ export function HudOverlayCanvas({
           </div>
           <div className="flex flex-wrap items-center gap-1 border-l border-[var(--hud-border-subtle)] pl-2">
             {HUD_WIDGET_META.map((meta) => {
-              const active = hudWidgets[meta.id].enabled;
+              const active = effectiveWidgets[meta.id].enabled;
               return (
                 <button
                   key={meta.id}
@@ -678,7 +765,9 @@ export function HudOverlayCanvas({
           role="status"
           aria-live="polite"
           data-testid="hud-live-caption"
-          className="pointer-events-none fixed bottom-16 left-1/2 z-40 -translate-x-1/2"
+          className={`pointer-events-none fixed left-1/2 z-40 -translate-x-1/2 ${
+            isGlanceLive ? 'bottom-20' : 'bottom-16'
+          }`}
         >
           <HudCard pill className="flex items-center gap-2 border border-[var(--hud-accent)] px-3 py-1.5">
             <span className="text-xs font-semibold text-[var(--hud-accent)]">CAPTION</span>
@@ -691,7 +780,7 @@ export function HudOverlayCanvas({
       {model.enemyGankWindow && (
         <div
           data-testid="hud-gank-window-pill"
-          className="pointer-events-none fixed top-14 right-4 z-30"
+          className="pointer-events-none fixed top-20 right-4 z-30"
         >
           <HudCard
             pill
@@ -703,7 +792,7 @@ export function HudOverlayCanvas({
             </span>
             <span
               style={CONDENSED_NUMERAL_STYLE}
-              className={`hud-numeral tabular-nums font-mono text-xs font-extrabold ${
+              className={`hud-numeral text-xs font-extrabold ${
                 model.enemyGankWindow.urgent
                   ? 'text-[var(--hud-state-caution)]'
                   : 'text-[var(--hud-text-1)]'
@@ -728,7 +817,7 @@ export function HudOverlayCanvas({
               </span>
               <span
                 style={CONDENSED_NUMERAL_STYLE}
-                className={`hud-numeral tabular-nums font-mono text-base font-extrabold ${
+                className={`hud-numeral text-base font-extrabold ${
                   objCard?.isLive ? 'text-[var(--hud-state-ready)]' : 'text-[var(--hud-text-1)]'
                 }`}
               >
@@ -741,7 +830,7 @@ export function HudOverlayCanvas({
               </span>
               <span
                 style={CONDENSED_NUMERAL_STYLE}
-                className="hud-numeral tabular-nums font-mono text-base font-extrabold text-[var(--hud-text-1)]"
+                className="hud-numeral text-base font-extrabold text-[var(--hud-text-1)]"
               >
                 {csCard ? csCard.csPerMin.toFixed(1) : '—'}
               </span>
@@ -753,7 +842,7 @@ export function HudOverlayCanvas({
                 </span>
                 <span
                   style={CONDENSED_NUMERAL_STYLE}
-                  className={`hud-numeral tabular-nums font-mono text-base font-extrabold ${
+                  className={`hud-numeral text-base font-extrabold ${
                     buyCard.affordableNow ? 'text-[var(--hud-state-ready)]' : 'text-[var(--hud-state-caution)]'
                   }`}
                 >
@@ -816,7 +905,7 @@ export function HudOverlayCanvas({
                   <span className="font-semibold text-[var(--hud-state-ready)]">{routeCard.title}</span>
                   <span
                     style={CONDENSED_NUMERAL_STYLE}
-                    className="tabular-nums font-mono text-xs text-[var(--hud-text-2)]"
+                    className="hud-numeral text-xs text-[var(--hud-text-2)]"
                   >
                     {routeCard.timeWindow}
                   </span>
@@ -842,7 +931,7 @@ export function HudOverlayCanvas({
                   <div
                     data-testid="hud-objective-timer"
                     style={CONDENSED_NUMERAL_STYLE}
-                    className={`hud-numeral tabular-nums font-mono text-lg font-extrabold leading-none ${
+                    className={`hud-numeral text-lg font-extrabold leading-none ${
                       objCard.isLive
                         ? 'text-[var(--hud-state-ready)]'
                         : objCard.isPrep
@@ -858,7 +947,7 @@ export function HudOverlayCanvas({
                     <span>Next · {objCard.secondary.name}</span>
                     <span
                       style={CONDENSED_NUMERAL_STYLE}
-                      className="hud-numeral tabular-nums font-mono font-bold text-[var(--hud-text-1)]"
+                      className="hud-numeral font-bold text-[var(--hud-text-1)]"
                     >
                       {objCard.secondary.timerText}
                     </span>
@@ -866,13 +955,13 @@ export function HudOverlayCanvas({
                 )}
                 {isOffRoleMode && offRoleFundamentals && (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hud-border-subtle)] pt-1 text-xs text-[var(--hud-text-2)]">
-                    <span style={CONDENSED_NUMERAL_STYLE} className="tabular-nums font-mono">
+                    <span style={CONDENSED_NUMERAL_STYLE} className="hud-numeral">
                       CS {offRoleFundamentals.csPerMin.toFixed(1)}/m ({offRoleFundamentals.currentCs})
                     </span>
                     {offRoleFundamentals.plateRemainingSec !== null && (
                       <span
                         style={CONDENSED_NUMERAL_STYLE}
-                        className="tabular-nums font-mono text-[var(--hud-state-caution)]"
+                        className="hud-numeral text-[var(--hud-state-caution)]"
                       >
                         Plates {formatClockSafe(offRoleFundamentals.plateRemainingSec)}
                       </span>
@@ -880,7 +969,7 @@ export function HudOverlayCanvas({
                     {offRoleFundamentals.currentGold !== null && (
                       <span
                         style={CONDENSED_NUMERAL_STYLE}
-                        className="tabular-nums font-mono text-[var(--hud-accent)]"
+                        className="hud-numeral text-[var(--hud-accent)]"
                       >
                         {offRoleFundamentals.currentGold}g
                       </span>
@@ -892,13 +981,13 @@ export function HudOverlayCanvas({
               <div className="space-y-1 text-xs">
                 <div className="font-semibold text-[var(--hud-text-1)]">{offRoleFundamentals.objectiveSummary}</div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--hud-text-2)]">
-                  <span style={CONDENSED_NUMERAL_STYLE} className="tabular-nums font-mono">
+                  <span style={CONDENSED_NUMERAL_STYLE} className="hud-numeral">
                     {offRoleFundamentals.csPerMin.toFixed(1)} CS/m
                   </span>
                   {offRoleFundamentals.plateRemainingSec !== null && (
                     <span
                       style={CONDENSED_NUMERAL_STYLE}
-                      className="tabular-nums font-mono text-[var(--hud-state-caution)]"
+                      className="hud-numeral text-[var(--hud-state-caution)]"
                     >
                       Plates {formatClockSafe(offRoleFundamentals.plateRemainingSec)}
                     </span>
@@ -906,7 +995,7 @@ export function HudOverlayCanvas({
                   {offRoleFundamentals.currentGold !== null && (
                     <span
                       style={CONDENSED_NUMERAL_STYLE}
-                      className="tabular-nums font-mono text-[var(--hud-accent)]"
+                      className="hud-numeral text-[var(--hud-accent)]"
                     >
                       {offRoleFundamentals.currentGold}g
                     </span>
@@ -916,7 +1005,7 @@ export function HudOverlayCanvas({
             ) : (
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-[var(--hud-text-1)]">DRG 1:42 · GRB 2:10</span>
-                <span className="font-mono text-xs text-[var(--hud-state-ready)]">TRACKING</span>
+                <span className="hud-numeral text-xs font-semibold text-[var(--hud-state-ready)]">TRACKING</span>
               </div>
             )}
           </HudCard>
@@ -958,7 +1047,7 @@ export function HudOverlayCanvas({
                 </div>
                 <span
                   style={CONDENSED_NUMERAL_STYLE}
-                  className={`hud-numeral tabular-nums font-mono shrink-0 rounded px-2 py-0.5 text-xs font-extrabold ${
+                  className={`hud-numeral shrink-0 rounded px-2 py-0.5 text-xs font-extrabold ${
                     buyCard.affordableNow
                       ? 'bg-[var(--hud-badge-live-bg)] text-[var(--hud-state-ready)] ring-1 ring-[var(--hud-state-ready)]'
                       : 'bg-[var(--hud-surface-pill)] text-[var(--hud-state-caution)]'
@@ -974,7 +1063,7 @@ export function HudOverlayCanvas({
                 </span>
                 <span
                   style={CONDENSED_NUMERAL_STYLE}
-                  className="font-mono text-xs font-bold text-[var(--hud-state-caution)]"
+                  className="hud-numeral text-xs font-bold text-[var(--hud-state-caution)]"
                 >
                   {isLiveMatch ? '—' : '−350g'}
                 </span>
@@ -1001,7 +1090,7 @@ export function HudOverlayCanvas({
               <div className="mt-0.5 flex items-baseline justify-between gap-2.5">
                 <div
                   style={CONDENSED_NUMERAL_STYLE}
-                  className="hud-numeral tabular-nums font-mono text-base font-extrabold text-[var(--hud-text-1)]"
+                  className="hud-numeral text-base font-extrabold text-[var(--hud-text-1)]"
                 >
                   {csCard.csPerMin.toFixed(1)}{' '}
                   <span className="text-xs font-medium text-[var(--hud-text-2)]">
@@ -1010,7 +1099,7 @@ export function HudOverlayCanvas({
                 </div>
                 <span
                   style={CONDENSED_NUMERAL_STYLE}
-                  className={`tabular-nums rounded px-1.5 py-0.5 text-xs font-bold ${
+                  className={`hud-numeral rounded px-1.5 py-0.5 text-xs font-bold ${
                     csCard.status === 'ahead'
                       ? 'bg-[var(--hud-badge-ally-bg)] text-[var(--hud-state-ally)]'
                       : csCard.status === 'behind'
@@ -1025,7 +1114,7 @@ export function HudOverlayCanvas({
               <div className="mt-0.5 flex items-baseline justify-between gap-2">
                 <span
                   style={CONDENSED_NUMERAL_STYLE}
-                  className="hud-numeral tabular-nums font-mono text-base font-extrabold text-[var(--hud-text-1)]"
+                  className="hud-numeral text-base font-extrabold text-[var(--hud-text-1)]"
                 >
                   7.4 / 7.2
                 </span>

@@ -6,6 +6,7 @@ interface SummonersRiftMapProps {
   mapSide: MapSide;
   patchVersion: string;
   route?: JungleRoute | null;
+  enemyRoute?: JungleRoute | null;
   wardSpots: WardSpot[];
   compact?: boolean;
 }
@@ -14,6 +15,7 @@ export function SummonersRiftMap({
   mapSide,
   patchVersion,
   route,
+  enemyRoute = null,
   wardSpots,
   compact = false,
 }: SummonersRiftMapProps) {
@@ -23,6 +25,7 @@ export function SummonersRiftMap({
       mapSide={mapSide}
       patchVersion={patchVersion}
       route={route}
+      enemyRoute={enemyRoute}
       wardSpots={wardSpots}
       compact={compact}
     />

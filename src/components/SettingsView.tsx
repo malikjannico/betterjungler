@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Palette,
   PictureInPicture2,
   RefreshCw,
   Search,
@@ -54,13 +55,21 @@ import {
   type SettingsNotifier,
 } from './settings/AccountSettingsSection';
 import { AiCoachSettingsSection, AI_PROVIDER_LABELS } from './settings/AiCoachSettingsSection';
+import { AppearanceSettingsSection, describeAppearance } from './settings/AppearanceSettingsSection';
 import { OverlaySettingsSection, type OverlayPatch } from './settings/OverlaySettingsSection';
 import { RecordingSettingsSection, shortEncoderLabel } from './settings/RecordingSettingsSection';
 import { RolesSettingsSection, describeRoles } from './settings/RolesSettingsSection';
 
 export { validateHttpsProxyUrl };
 
-export type SettingsSectionId = 'account' | 'roles' | 'overlay' | 'recording' | 'ai' | 'updates';
+export type SettingsSectionId =
+  | 'account'
+  | 'roles'
+  | 'appearance'
+  | 'overlay'
+  | 'recording'
+  | 'ai'
+  | 'updates';
 
 type CategoryGroup = 'Account & Coaching' | 'In-Game' | 'System';
 
@@ -96,8 +105,8 @@ const SETTINGS_CATEGORIES: SettingsCategory[] = [
   {
     id: 'roles',
     group: 'Account & Coaching',
-    title: 'Roles & Preferences',
-    description: 'Primary / secondary coached role, theme, tab auto-switch and adaptive builds.',
+    title: 'Roles & Coaching',
+    description: 'Primary / secondary coached role, tab auto-switch and adaptive build behavior.',
     icon: Users,
     keywords: [
       'Primary Role',
@@ -105,15 +114,29 @@ const SETTINGS_CATEGORIES: SettingsCategory[] = [
       'Jungle',
       'ADC',
       'Auto-detect role',
+      'Auto-switch tabs',
+      'Adaptive builds',
+    ],
+  },
+  {
+    id: 'appearance',
+    group: 'Account & Coaching',
+    title: 'Appearance & Accessibility',
+    description: 'Theme, High Contrast, Okabe-Ito colorblind palette, text scale and HUD focus fade.',
+    icon: Palette,
+    keywords: [
       'Theme',
       'Dark',
       'High Contrast',
       'Light',
+      'System',
       'Colorblind',
+      'Deuteranopia',
+      'Protanopia',
+      'Tritanopia',
       'Text Scale',
+      'Accessibility',
       'HUD Focus Fade',
-      'Auto-switch tabs',
-      'Adaptive builds',
     ],
   },
   {
@@ -610,9 +633,12 @@ export function SettingsView({
       return;
     }
 
-    const persistAudioCallout =
-      patch.audioCalloutsEnabled !== undefined || patch.audioCalloutsMode !== undefined;
-    if (persistAudioCallout) {
+    const persistExtra =
+      patch.audioCalloutsEnabled !== undefined ||
+      patch.audioCalloutsMode !== undefined ||
+      patch.hudCaptionsEnabled !== undefined ||
+      patch.riotStrictHudMode !== undefined;
+    if (persistExtra) {
       void saveSettings(nextOverlaySettings).catch(() => {});
     }
 
@@ -707,6 +733,8 @@ export function SettingsView({
       }
       case 'roles':
         return { label: describeRoles(settings), tone: 'primary' };
+      case 'appearance':
+        return { label: describeAppearance(settings), tone: 'primary' };
       case 'overlay':
         return hudLocked
           ? { label: `Compact HUD · ${settings.overlayHotkey}`, tone: 'success' }
@@ -971,6 +999,14 @@ export function SettingsView({
 
       {activeSection === 'roles' && (
         <RolesSettingsSection settings={settings} notify={notify} onSettingsChanged={onSettingsChanged} />
+      )}
+
+      {activeSection === 'appearance' && (
+        <AppearanceSettingsSection
+          settings={settings}
+          notify={notify}
+          onSettingsChanged={onSettingsChanged}
+        />
       )}
 
       {activeSection === 'overlay' && (

@@ -35,6 +35,7 @@ export function useRuntimeState({
   onPatchPackStatus,
 }: UseRuntimeStateArgs) {
   const [liveState, setLiveState] = useState<AppRuntimeState | null>(null);
+  const lastSeqRef = useRef<number>(0);
   const lastPhaseRef = useRef<GamePhase | null>(null);
   const hadActiveMatchRef = useRef(false);
   const inEndOfGameCycleRef = useRef(false);
@@ -70,6 +71,10 @@ export function useRuntimeState({
 
     void getAppState().then((state) => {
       if (!active || !state) return;
+      if (typeof state.seq === 'number') {
+        if (state.seq < lastSeqRef.current) return;
+        lastSeqRef.current = state.seq;
+      }
       lastPhaseRef.current = state.phase;
       setLiveState(state);
       if (state.summonerProfile) {
@@ -94,6 +99,10 @@ export function useRuntimeState({
     const unsubPromise = subscribeGameState(
       (state) => {
         if (!active) return;
+        if (typeof state.seq === 'number') {
+          if (state.seq < lastSeqRef.current) return;
+          lastSeqRef.current = state.seq;
+        }
         setLiveState(state);
         if (state.summonerProfile) {
           callbacksRef.current.onSummonerProfile(state.summonerProfile);

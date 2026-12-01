@@ -1,4 +1,5 @@
 import { DIVISION_BENCHMARKS, KPI_META, parseTargetTier } from './climbLadderEngine';
+import { getSeasonRules } from './gameRules';
 import { formatClock } from './liveCoachEngine';
 import { analyzePostGameMatch, isJungleMatch } from './postGameReviewEngine';
 import type {
@@ -218,7 +219,7 @@ export function detectMatchMistakeSignatures(
     .filter((e) => e.type === 'CHAMPION_KILL' && e.victimId === match.playerParticipantId)
     .map((e) => e.timestampSec)
     .sort((a, b) => a - b);
-  const spawnWindows = [300, 480, 900, 1200];
+  const spawnWindows = getSeasonRules().majorSpawnCheckpoints;
   const preObjDeathTs = playerDeathTs.filter(
     (dTs) =>
       enemyMonsterTs.some((oTs) => dTs <= oTs && oTs - dTs <= 55) ||

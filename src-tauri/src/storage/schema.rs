@@ -3,7 +3,7 @@ use crate::error::{AppError, AppResult};
 use rusqlite::{params, Connection, OpenFlags};
 use std::path::Path;
 
-pub const MAX_KNOWN_SCHEMA_VERSION: i64 = 10;
+pub const MAX_KNOWN_SCHEMA_VERSION: i64 = 11;
 
 pub fn init_database(db_path: &Path) -> AppResult<Connection> {
     if let Some(parent) = db_path.parent() {
@@ -492,6 +492,20 @@ fn run_migrations_inner(conn: &Connection) -> AppResult<()> {
         )
         .map_err(|e| AppError::Storage(e.to_string()))?;
         conn.pragma_update(None, "user_version", 10_i64)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+    }
+
+    if version < 11 {
+        conn.execute_batch(
+            r#"
+            CREATE INDEX IF NOT EXISTS idx_matches_fact_puuid_role_played
+                ON matches_fact(puuid, role, played_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_match_details_cache_puuid_played
+                ON match_details_cache(puuid, played_at DESC);
+            "#,
+        )
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "user_version", 11_i64)
             .map_err(|e| AppError::Storage(e.to_string()))?;
     }
 

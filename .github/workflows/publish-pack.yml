@@ -27,6 +27,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
+      - run: node scripts/verify-all-packs.mjs
       - run: node scripts/check-ddragon-patch.mjs --offline
       - run: npm run test
       - run: npm run build

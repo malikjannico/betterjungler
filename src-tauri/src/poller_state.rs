@@ -65,9 +65,11 @@ pub fn should_poll_live_client(
     )
 }
 
-pub fn poll_interval_ms(phase: &str, gameflow_phase: &str) -> u64 {
+pub fn poll_interval_ms(phase: &str, gameflow_phase: &str, lcu_connected: bool) -> u64 {
     if phase == "champ_select" || gameflow_phase == "ChampSelect" {
         500
+    } else if phase == "idle" && !lcu_connected {
+        5000
     } else {
         1800
     }
@@ -96,16 +98,24 @@ impl PollerStateMachine {
         match live_result {
             LiveClientPollResult::Active(payload) => {
                 self.post_game_latch_ticks = 0;
+                let playable = is_playable_live_match(payload, lcu_connected, gameflow_phase);
+                if !playable {
+                    return PollerPhaseTransition {
+                        phase: "spectating".to_string(),
+                        live_client_connected: true,
+                        clear_live_game: true,
+                        miss_streak_reset: true,
+                        clear_champ_select: false,
+                        recording_action: PollerRecordingAction::Stop,
+                    };
+                }
                 let game_time = payload
                     .pointer("/gameData/gameTime")
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.0);
                 let recording_action = if !rec_enabled && rec_has_active_session {
                     PollerRecordingAction::Stop
-                } else if rec_enabled
-                    && game_time >= 1.0
-                    && is_playable_live_match(payload, lcu_connected, gameflow_phase)
-                {
+                } else if rec_enabled && game_time >= 1.0 {
                     PollerRecordingAction::SyncOrStart(game_time)
                 } else {
                     PollerRecordingAction::None

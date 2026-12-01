@@ -1,4 +1,5 @@
 import { formatChampionName } from './championNames';
+import { getSeasonRules } from './gameRules';
 import { formatClock } from './liveCoachEngine';
 import { parseTargetTier, DIVISION_BENCHMARKS } from './climbLadderEngine';
 import type {
@@ -11,11 +12,10 @@ import type {
 import type { MatchSummaryRecord, MatchV5Detail } from '../types/riot';
 
 const RIOT_MAP_MAX = 14870;
-const KEY_SPAWN_SECONDS = [300, 480, 900, 1200];
 
 export function isJungleMatch(match: { role?: string | null }): boolean {
   const normalized = (match.role ?? '').trim().toUpperCase();
-  return !normalized || normalized === 'JUNGLE';
+  return normalized === 'JUNGLE' || normalized === 'JG';
 }
 
 export function formatRoleLabel(role?: string | null): string {
@@ -132,13 +132,14 @@ export function analyzePostGameMatch(
 
   const earlyDeaths = playerDeaths.filter((d) => d.timestampSec < 600).length;
 
+  const majorSpawnCheckpoints = getSeasonRules().majorSpawnCheckpoints;
   const preObjDeathEvents = playerDeaths.filter((death) => {
     const nearEnemyObj = enemyMonsterKills.some(
       (obj) =>
         death.timestampSec <= obj.timestampSec &&
         obj.timestampSec - death.timestampSec <= 55
     );
-    const nearMajorSpawn = KEY_SPAWN_SECONDS.some(
+    const nearMajorSpawn = majorSpawnCheckpoints.some(
       (spawn) =>
         death.timestampSec <= spawn && spawn - death.timestampSec <= 45
     );
@@ -456,13 +457,16 @@ export function analyzePostGameMatch(
     });
   }
 
-  // Score -> Grade
-  let points = match.win ? 72 : 55;
-  if (csPerMin >= bench.csPerMin) points += 8;
-  if (goldDiffAt15 >= 300) points += 8;
+  // Process-weighted score -> Grade (keeps outcome win/loss to a modest +/-3pt tiebreaker)
+  let points = match.win ? 66 : 60;
+  if (csPerMin >= bench.csPerMin) points += 10;
+  else if (csPerMin < bench.csPerMin - 0.7) points -= 6;
+  if (goldDiffAt15 >= 300) points += 9;
   else if (goldDiffAt15 < -300) points -= 7;
-  if (objectiveSharePct >= 60) points += 8;
-  if (visionPerMin >= bench.visionPerMin) points += 5;
+  if (objectiveSharePct >= 60) points += 9;
+  else if (objectiveSharePct < 35) points -= 5;
+  if (visionPerMin >= bench.visionPerMin) points += 6;
+  if (killParticipationPct >= bench.killParticipationPct) points += 4;
   points -= preObjDeathEvents.length * 10;
   points -= Math.max(0, earlyDeaths - 1) * 6;
 

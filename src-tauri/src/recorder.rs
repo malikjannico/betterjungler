@@ -239,6 +239,7 @@ struct ActiveRecordingSession {
     started_at: Instant,
     first_frame_at: Arc<std::sync::Mutex<Option<Instant>>>,
     is_alive: Arc<AtomicBool>,
+    resized: Arc<AtomicBool>,
     runtime_error: Arc<std::sync::Mutex<Option<String>>>,
     stop_fn: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -324,6 +325,7 @@ impl RecorderManager {
                 started_at: Instant::now(),
                 first_frame_at: spawned.first_frame_at,
                 is_alive: spawned.is_alive,
+                resized: spawned.resized,
                 runtime_error: spawned.runtime_error,
                 stop_fn: Some(spawned.stop_fn),
             });
@@ -412,6 +414,18 @@ impl RecorderManager {
             .unwrap_or(false)
     }
 
+    /// Returns true if the current (or recently exited) capture session ended due to a window resize.
+    pub fn was_resized(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|guard| {
+                guard
+                    .as_ref()
+                    .is_some_and(|s| s.resized.load(Ordering::SeqCst))
+            })
+            .unwrap_or(false)
+    }
+
     pub fn active_recording_id(&self) -> Option<String> {
         let guard = self.inner.lock().ok()?;
         guard.as_ref().map(|s| s.recording_id.clone())
@@ -480,6 +494,7 @@ struct SpawnedWgcCapture {
     fps: u32,
     first_frame_at: Arc<std::sync::Mutex<Option<Instant>>>,
     is_alive: Arc<AtomicBool>,
+    resized: Arc<AtomicBool>,
     runtime_error: Arc<std::sync::Mutex<Option<String>>>,
     stop_fn: Box<dyn FnOnce() + Send>,
 }
@@ -539,6 +554,7 @@ fn spawn_wgc_capture_thread(output_path: &Path, preset: &str) -> AppResult<Spawn
 
     struct WgcFlags {
         is_alive: Arc<AtomicBool>,
+        resized: Arc<AtomicBool>,
         first_frame_at: Arc<std::sync::Mutex<Option<Instant>>>,
         runtime_error: Arc<std::sync::Mutex<Option<String>>>,
         fps: u32,
@@ -586,6 +602,7 @@ fn spawn_wgc_capture_thread(output_path: &Path, preset: &str) -> AppResult<Spawn
                     if let Some(enc) = self.encoder.take() {
                         let _ = enc.finish();
                     }
+                    self.flags.resized.store(true, Ordering::SeqCst);
                     if let Ok(mut guard) = self.flags.runtime_error.lock() {
                         *guard = Some(format!(
                             "Capture window resized from {enc_w}x{enc_h} to {fw}x{fh}; finalized current segment."
@@ -655,6 +672,7 @@ fn spawn_wgc_capture_thread(output_path: &Path, preset: &str) -> AppResult<Spawn
     }
 
     let is_alive = Arc::new(AtomicBool::new(true));
+    let resized = Arc::new(AtomicBool::new(false));
     let first_frame_at = Arc::new(std::sync::Mutex::new(None));
     let runtime_error = Arc::new(std::sync::Mutex::new(None));
 
@@ -679,6 +697,7 @@ fn spawn_wgc_capture_thread(output_path: &Path, preset: &str) -> AppResult<Spawn
 
     let flags = WgcFlags {
         is_alive: is_alive.clone(),
+        resized: resized.clone(),
         first_frame_at: first_frame_at.clone(),
         runtime_error: runtime_error.clone(),
         fps,
@@ -718,6 +737,7 @@ fn spawn_wgc_capture_thread(output_path: &Path, preset: &str) -> AppResult<Spawn
         fps,
         first_frame_at,
         is_alive,
+        resized,
         runtime_error,
         stop_fn,
     })

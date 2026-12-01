@@ -4,8 +4,13 @@ import {
   isItemAvailableInLivePatch,
   resolveItemMetadata,
 } from '../data/jungleKnowledgePack';
+import {
+  SEASON_16_OBJECTIVE_TIMINGS,
+  SEASON_16_SMITE_THRESHOLDS,
+  getSeasonRules,
+} from './gameRules';
 import { findOwnedBootItem, getNonTrinketItems, hasCompletedBoots, isBootItem } from './itemDetection';
-import { hasExclusiveConflict } from './itemExclusivity';
+import { hasExclusiveConflict, hasSpellbladeConflict } from './itemExclusivity';
 import {
   ANTI_HEAL_ITEM_IDS,
   TANK_THREAT_ITEM_IDS,
@@ -34,30 +39,15 @@ import type {
 } from '../types/coaching';
 import type { LiveGameData, LiveItem, LivePlayer, LcuChampSelectSession } from '../types/riot';
 
-export const DEFAULT_OBJECTIVE_TIMINGS: ObjectiveTimingsConfig = {
-  scuttleInitialSec: 175,
-  dragonFirstSpawnSec: 300,
-  dragonRespawnSec: 300,
-  elderRespawnSec: 360,
-  voidgrubsSpawnSec: 480,
-  voidgrubsDespawnSec: 885,
-  heraldSpawnSec: 900,
-  heraldDespawnSec: 1185,
-  baronSpawnSec: 1200,
-  baronRespawnSec: 360,
-};
+export const DEFAULT_OBJECTIVE_TIMINGS: ObjectiveTimingsConfig = SEASON_16_OBJECTIVE_TIMINGS;
 
-export const DEFAULT_SMITE_THRESHOLDS: SmiteThresholdsConfig = {
-  baseDamage: 600,
-  unleashedDamage: 1000,
-  primalDamage: 1400,
-  unleashedStacks: 20,
-  primalStacks: 35,
-};
+export const DEFAULT_SMITE_THRESHOLDS: SmiteThresholdsConfig = SEASON_16_SMITE_THRESHOLDS;
 
 // Completed MR / Armor / Pen items (exclude components like Hexdrinker 3155 so finishing Maw 3156 still recommends)
-const MR_ITEM_IDS = new Set([3111, 3156, 2504, 8020, 6664, 3102]);
-const ARMOR_ITEM_IDS = new Set([3047, 3068, 3075, 3143, 3110, 6333, 3157, 3026, 3742]);
+const MR_ITEM_IDS = new Set([3111, 3156, 2504, 8020, 6664, 3102, 3065, 3190, 4401, 2525]);
+const ARMOR_ITEM_IDS = new Set([
+  3047, 3068, 3075, 3143, 3110, 6333, 3157, 3026, 3742, 6662, 3190, 2522, 3050,
+]);
 const ARMOR_PEN_ITEM_IDS = new Set([3071, 6694, 3036, 3033, 3302]);
 const MAGIC_PEN_ITEM_IDS = new Set([3135, 3137, 8010]);
 const KAYN_ASSASSIN_ITEM_IDS = new Set([3142, 6697, 6698, 3814, 2520, 3134, 2020]);
@@ -167,7 +157,7 @@ export function computeObjectiveWindows(
   gameTime: number,
   events: LiveGameData['events']['Events'],
   allPlayers?: LivePlayer[],
-  timings: ObjectiveTimingsConfig = DEFAULT_OBJECTIVE_TIMINGS
+  timings: ObjectiveTimingsConfig = getSeasonRules().objectiveTimings
 ): ObjectiveWindow[] {
   const windows: ObjectiveWindow[] = [];
 
@@ -762,7 +752,7 @@ export function computeAdaptiveBuild(
     }
   }
 
-  // Deduplicate & enforce shop-group mutual exclusivity against owned items and earlier queue entries
+  // Deduplicate & enforce shop-group mutual exclusivity & Spellblade non-stacking
   const seen = new Set<number>();
   const recommendations: ItemRecommendation[] = [];
   for (const entry of queueIds) {
@@ -770,7 +760,9 @@ export function computeAdaptiveBuild(
       seen.has(entry.id) ||
       ownedIds.has(entry.id) ||
       hasExclusiveConflict(entry.id, ownedIds, { allowComponentUpgrade: true }) ||
-      hasExclusiveConflict(entry.id, seen, { allowComponentUpgrade: false })
+      hasExclusiveConflict(entry.id, seen, { allowComponentUpgrade: false }) ||
+      hasSpellbladeConflict(entry.id, ownedIds, { allowComponentUpgrade: true }) ||
+      hasSpellbladeConflict(entry.id, seen, { allowComponentUpgrade: false })
     ) {
       continue;
     }
@@ -903,11 +895,12 @@ export function computeAdaptiveBuild(
       ? ITEM_CATALOG[profile.recommendedJunglePet]
       : undefined;
   const ownsPetItem = ownedIds.has(1101) || ownedIds.has(1102) || ownedIds.has(1103);
+  const primalTreats = getSeasonRules().smiteThresholds.primalStacks;
   const junglePetAdvice = recommendedPetItem
     ? {
         item: recommendedPetItem,
         reason: ownsPetItem
-          ? 'Jungle companion equipped — farm 40 treats for evolved Smite upgrade.'
+          ? `Jungle companion equipped — farm ${primalTreats} treats for evolved Smite upgrade.`
           : 'Recommended starter companion at 0:00 for optimal clear tempo & teamfights.',
       }
     : undefined;
@@ -1367,9 +1360,44 @@ export function computeMacroGuidance(
  */
 export function computeSmiteProgression(
   liveData: LiveGameData,
-  thresholds: SmiteThresholdsConfig = DEFAULT_SMITE_THRESHOLDS
+  thresholds: SmiteThresholdsConfig = getSeasonRules().smiteThresholds
 ): SmiteTierStatus {
   const selfPlayer = resolveSelfPlayer(liveData);
+  const spellNames = [
+    selfPlayer?.summonerSpells?.summonerSpellOne?.displayName ?? '',
+    selfPlayer?.summonerSpells?.summonerSpellOne?.rawDisplayName ?? '',
+    selfPlayer?.summonerSpells?.summonerSpellTwo?.displayName ?? '',
+    selfPlayer?.summonerSpells?.summonerSpellTwo?.rawDisplayName ?? '',
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  if (spellNames.includes('primal')) {
+    return {
+      tierName: 'Primal',
+      damage: thresholds.primalDamage,
+      estimatedStacksRemaining: 0,
+      note: `Primal Smite active (${thresholds.primalDamage} true damage) — pair burst spells cleanly at ${thresholds.primalDamage} HP.`,
+    };
+  }
+  if (spellNames.includes('unleashed')) {
+    const rawCs = selfPlayer?.scores.creepScore ?? 0;
+    const rawGameTime = liveData.gameData.gameTime;
+    const cs = Number.isFinite(rawCs) ? Math.max(0, rawCs) : 0;
+    const mins = Number.isFinite(rawGameTime) ? Math.max(0, rawGameTime / 60) : 0;
+    const estimatedTreats = Math.max(
+      thresholds.unleashedStacks,
+      Math.min(thresholds.primalStacks - 1, Math.floor(cs / 3.6) + Math.floor(mins / 1.5))
+    );
+    const remaining = Math.max(1, thresholds.primalStacks - estimatedTreats);
+    return {
+      tierName: 'Unleashed',
+      damage: thresholds.unleashedDamage,
+      estimatedStacksRemaining: remaining,
+      note: `Unleashed Smite active (~${remaining} treats left until ${thresholds.primalDamage} Primal Smite).`,
+    };
+  }
+
   const rawCs = selfPlayer?.scores.creepScore ?? 0;
   const rawGameTime = liveData.gameData.gameTime;
   const cs = Number.isFinite(rawCs) ? Math.max(0, rawCs) : 0;

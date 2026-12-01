@@ -15,6 +15,8 @@ struct BucketState {
 struct LimiterInner {
     buckets: HashMap<String, BucketState>,
     window_timestamps: VecDeque<Instant>,
+    dynamic_window_secs: Option<u64>,
+    dynamic_max_requests: Option<usize>,
 }
 
 /// Shared rate-limit coordinator for official Riot Web API routes.
@@ -57,23 +59,26 @@ impl RiotRateLimiter {
             let wait_duration = {
                 let mut state = self.inner.lock().await;
                 let now = Instant::now();
+                let effective_window = state
+                    .dynamic_window_secs
+                    .map(Duration::from_secs)
+                    .unwrap_or(self.window);
+                let effective_max = state.dynamic_max_requests.unwrap_or(self.max_requests);
                 while state
                     .window_timestamps
                     .front()
-                    .is_some_and(|t| now.saturating_duration_since(*t) >= self.window)
+                    .is_some_and(|t| now.saturating_duration_since(*t) >= effective_window)
                 {
                     state.window_timestamps.pop_front();
                 }
-                let window_wait = if self.max_requests > 0
-                    && state.window_timestamps.len() >= self.max_requests
-                {
-                    state
-                        .window_timestamps
-                        .front()
-                        .and_then(|oldest| (*oldest + self.window).checked_duration_since(now))
-                } else {
-                    None
-                };
+                let window_wait =
+                    if effective_max > 0 && state.window_timestamps.len() >= effective_max {
+                        state.window_timestamps.front().and_then(|oldest| {
+                            (*oldest + effective_window).checked_duration_since(now)
+                        })
+                    } else {
+                        None
+                    };
 
                 let global_state = state.buckets.get("global");
                 let global_wait = global_state
@@ -145,8 +150,15 @@ impl RiotRateLimiter {
         }
     }
 
-    /// Reads Riot `X-App-Rate-Limit` / `X-App-Rate-Limit-Count` headers to proactively pace near caps.
+    /// Reads Riot `X-App-Rate-Limit` / `X-App-Rate-Limit-Count` headers to proactively pace near caps
+    /// and adapt sliding-window bounds when running on a Production API key.
     pub async fn observe_headers(&self, bucket: &str, headers: &HeaderMap) {
+        if let Some((win_secs, cap)) = parse_largest_app_limit(headers) {
+            let mut state = self.inner.lock().await;
+            state.dynamic_window_secs = Some(win_secs);
+            // Leave a 5% safety margin under Riot's advertised cap
+            state.dynamic_max_requests = Some(((cap as f64) * 0.95).floor().max(1.0) as usize);
+        }
         if let Some(window_secs) =
             near_rate_cap_window(headers, "x-app-rate-limit", "x-app-rate-limit-count")
         {
@@ -169,6 +181,24 @@ impl RiotRateLimiter {
             }
         }
     }
+}
+
+fn parse_largest_app_limit(headers: &HeaderMap) -> Option<(u64, usize)> {
+    let raw = headers
+        .get("x-app-rate-limit")
+        .and_then(|v| v.to_str().ok())?;
+    let mut best: Option<(u64, usize)> = None;
+    for pair in raw.split(',') {
+        let mut parts = pair.split(':');
+        let limit = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
+        let window_secs = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
+        if let (Some(l), Some(w)) = (limit, window_secs) {
+            if l > 0 && w > 0 && best.is_none_or(|(bw, _)| w >= bw) {
+                best = Some((w, l));
+            }
+        }
+    }
+    best
 }
 
 fn proportional_backoff_duration(window_secs: u64, is_app_limit: bool) -> Duration {

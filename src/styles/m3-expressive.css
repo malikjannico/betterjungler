@@ -22,75 +22,75 @@
   /* ---------- Type scale ---------- */
   .m3-display {
     font-family: var(--md-ref-typeface-brand);
-    font-size: 45px;
-    line-height: 52px;
+    font-size: 2.8125rem;
+    line-height: 1.16;
     font-weight: 800;
     letter-spacing: -0.25px;
     font-variation-settings: 'opsz' 45;
   }
   .m3-headline-l {
     font-family: var(--md-ref-typeface-brand);
-    font-size: 32px;
-    line-height: 40px;
+    font-size: 2rem;
+    line-height: 1.25;
     font-weight: 700;
     font-variation-settings: 'opsz' 32;
   }
   .m3-headline-s {
     font-family: var(--md-ref-typeface-brand);
-    font-size: 24px;
-    line-height: 32px;
+    font-size: 1.5rem;
+    line-height: 1.33;
     font-weight: 650;
     font-variation-settings: 'opsz' 24;
   }
   .m3-title-l {
     font-family: var(--md-ref-typeface-brand);
-    font-size: 20px;
-    line-height: 28px;
+    font-size: calc(1.25rem * var(--bj-text-scale, 1));
+    line-height: 1.35;
     font-weight: 650;
     font-variation-settings: 'opsz' 20;
   }
   .m3-title-m {
     font-family: var(--md-ref-typeface-brand);
-    font-size: 16px;
-    line-height: 24px;
+    font-size: calc(1rem * var(--bj-text-scale, 1));
+    line-height: 1.4;
     font-weight: 600;
     letter-spacing: 0.15px;
   }
   .m3-title-s {
     font-family: var(--md-ref-typeface-brand);
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(0.875rem * var(--bj-text-scale, 1));
+    line-height: 1.4;
     font-weight: 600;
     letter-spacing: 0.1px;
   }
   .m3-label-l {
     font-family: var(--md-ref-typeface-brand);
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(0.875rem * var(--bj-text-scale, 1));
+    line-height: 1.35;
     font-weight: 500;
     letter-spacing: 0.1px;
   }
   .m3-label-m {
     font-family: var(--md-ref-typeface-brand);
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(0.75rem * var(--bj-text-scale, 1));
+    line-height: 1.35;
     font-weight: 500;
     letter-spacing: 0.5px;
   }
   .m3-body-l {
     font-family: var(--md-ref-typeface-plain);
-    font-size: calc(16px * var(--bj-text-scale, 1));
-    line-height: 24px;
+    font-size: calc(1rem * var(--bj-text-scale, 1));
+    line-height: 1.5;
   }
   .m3-body-m {
     font-family: var(--md-ref-typeface-plain);
-    font-size: calc(14px * var(--bj-text-scale, 1));
-    line-height: 20px;
+    font-size: calc(0.875rem * var(--bj-text-scale, 1));
+    line-height: 1.45;
   }
   .m3-body-s {
     font-family: var(--md-ref-typeface-plain);
-    font-size: calc(12px * var(--bj-text-scale, 1));
-    line-height: 16px;
+    font-size: calc(0.75rem * var(--bj-text-scale, 1));
+    line-height: 1.35;
     letter-spacing: 0.2px;
   }
   .num {
@@ -420,14 +420,21 @@
   .m3-seg__btn:active:not(:disabled) {
     border-radius: var(--md-sys-shape-corner-extra-small);
   }
-  .m3-seg__btn[aria-pressed='true'] {
+  .m3-seg__btn[aria-pressed='true'],
+  .m3-seg__btn[aria-checked='true'] {
     background: var(--md-sys-color-primary);
     color: var(--md-sys-color-on-primary);
     border-radius: var(--md-sys-shape-corner-full);
   }
   .m3-seg__btn:disabled {
-    color: rgba(226, 226, 233, 0.38);
+    background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+    color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
     cursor: not-allowed;
+  }
+
+  .m3-shell select option {
+    background-color: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface);
   }
   .m3-seg--sm .m3-seg__btn {
     height: 32px;
@@ -455,7 +462,8 @@
     font-weight: 700;
     font-variant-numeric: tabular-nums;
   }
-  .m3-seg__btn[aria-pressed='true'] .m3-seg__badge {
+  .m3-seg__btn[aria-pressed='true'] .m3-seg__badge,
+  .m3-seg__btn[aria-checked='true'] .m3-seg__badge {
     background: var(--md-sys-color-on-primary);
     color: var(--md-sys-color-primary);
   }

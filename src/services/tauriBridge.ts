@@ -57,6 +57,25 @@ export function isTauriEnvironment(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 }
 
+async function listenCurrentWindow<T>(
+  eventName: string,
+  handler: (payload: T) => void
+): Promise<() => void> {
+  if (!isTauriEnvironment()) return () => {};
+  try {
+    const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+    const win = getCurrentWebviewWindow();
+    return await win.listen<T>(eventName, (event) => {
+      handler(event.payload);
+    });
+  } catch {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen<T>(eventName, (event) => {
+      handler(event.payload);
+    });
+  }
+}
+
 export const DEFAULT_RECORDING_SETTINGS: RecordingSettings = {
   enabled: false,
   preset: '720p30',
@@ -120,6 +139,7 @@ const DEFAULT_SETTINGS: UserSettings = {
   hudLayoutPreset: 'minimap_cluster' satisfies HudLayoutPreset,
   autoShowHudInGame: true,
   showAdaptiveBuilds: true,
+  riotStrictHudMode: false,
   autoSwitchTabs: true,
   theme: 'dark' satisfies AppThemeMode,
   colorblindMode: 'none',
@@ -240,6 +260,7 @@ export interface HudPreferencesEvent {
   colorblindMode?: ColorblindMode;
   textScalePct?: number;
   showAdaptiveBuilds?: boolean;
+  riotStrictHudMode?: boolean;
   targetDivision?: string;
   hudCaptionsEnabled?: boolean;
   hudFocusFadeStreak?: number;
@@ -286,27 +307,13 @@ export async function resetHudWidgets(): Promise<HudWidgetMap> {
 export async function subscribeHudPreferences(
   onPrefs: (prefs: HudPreferencesEvent) => void
 ): Promise<() => void> {
-  if (!isTauriEnvironment()) return () => {};
-  const { listen } = await import('@tauri-apps/api/event');
-  const unlisten = await listen<HudPreferencesEvent>('hud-preferences-changed', (e) => {
-    onPrefs(e.payload);
-  });
-  return () => {
-    unlisten();
-  };
+  return listenCurrentWindow<HudPreferencesEvent>('hud-preferences-changed', onPrefs);
 }
 
 export async function subscribePatchPackUpdated(
   onUpdate: (pack: ActivePatchPackStatus) => void
 ): Promise<() => void> {
-  if (!isTauriEnvironment()) return () => {};
-  const { listen } = await import('@tauri-apps/api/event');
-  const unlisten = await listen<ActivePatchPackStatus>('patch-pack-updated', (e) => {
-    onUpdate(e.payload);
-  });
-  return () => {
-    unlisten();
-  };
+  return listenCurrentWindow<ActivePatchPackStatus>('patch-pack-updated', onUpdate);
 }
 
 export async function loadLpHistory(): Promise<LpHistoryPoint[]> {
@@ -559,13 +566,10 @@ export async function subscribeGameState(
   if (!isTauriEnvironment()) {
     return () => {};
   }
-  const { listen } = await import('@tauri-apps/api/event');
-  const unlistenState = await listen<AppRuntimeState>('game-state-updated', (e) => {
-    onUpdate(e.payload);
-  });
-  const unlistenMode = await listen<OverlayMode>('overlay-mode-changed', (e) => {
-    onToggleMode(e.payload);
-  });
+  const [unlistenState, unlistenMode] = await Promise.all([
+    listenCurrentWindow<AppRuntimeState>('game-state-updated', onUpdate),
+    listenCurrentWindow<OverlayMode>('overlay-mode-changed', onToggleMode),
+  ]);
   return () => {
     unlistenState();
     unlistenMode();
@@ -801,14 +805,9 @@ export async function submitAiFeedback(
 export async function subscribeClimbGoalsUpdated(
   onUpdate: () => void
 ): Promise<() => void> {
-  if (!isTauriEnvironment()) return () => {};
-  const { listen } = await import('@tauri-apps/api/event');
-  const unlisten = await listen<unknown>('climb-goals-updated', () => {
+  return listenCurrentWindow<unknown>('climb-goals-updated', () => {
     onUpdate();
   });
-  return () => {
-    unlisten();
-  };
 }
 
 export async function deleteRecordingClip(clipId: string): Promise<void> {
@@ -829,6 +828,7 @@ export async function inspectReplayConfig(): Promise<GameCfgReplayStatus> {
       replayApiEnabled: false,
       windowMode: 'unknown',
       previewDiff: '[General]\nEnableReplayApi=1',
+      hudConfig: { globalScale: null, minimapScale: null, flipMinimap: false },
     };
   }
   return invokeTauri<GameCfgReplayStatus>('inspect_replay_config');
@@ -842,6 +842,7 @@ export async function setReplayApiEnabled(enable: boolean): Promise<GameCfgRepla
       replayApiEnabled: enable,
       windowMode: 'borderless',
       previewDiff: `[General]\nEnableReplayApi=${enable ? 1 : 0}`,
+      hudConfig: { globalScale: null, minimapScale: null, flipMinimap: false },
     };
   }
   return invokeTauri<GameCfgReplayStatus>('set_replay_api_enabled', { enable });
@@ -938,14 +939,7 @@ export async function saveLiveBookmark(
 export async function subscribeHudBookmarkSaved(
   onSaved: (event: LiveBookmarkEvent) => void
 ): Promise<() => void> {
-  if (!isTauriEnvironment()) return () => {};
-  const { listen } = await import('@tauri-apps/api/event');
-  const unlisten = await listen<LiveBookmarkEvent>('hud-bookmark-saved', (event) => {
-    onSaved(event.payload);
-  });
-  return () => {
-    unlisten();
-  };
+  return listenCurrentWindow<LiveBookmarkEvent>('hud-bookmark-saved', onSaved);
 }
 
 export async function saveFocusCheckin(checkin: FocusCheckinRecord): Promise<void> {

@@ -379,6 +379,8 @@ pub struct UserSettings {
     pub auto_show_hud_in_game: bool,
     #[serde(default = "default_true")]
     pub show_adaptive_builds: bool,
+    #[serde(default)]
+    pub riot_strict_hud_mode: bool,
     #[serde(default = "default_true")]
     pub auto_switch_tabs: bool,
     #[serde(default = "default_theme")]
@@ -444,6 +446,7 @@ impl Default for UserSettings {
             hud_layout_preset: default_hud_layout_preset(),
             auto_show_hud_in_game: true,
             show_adaptive_builds: true,
+            riot_strict_hud_mode: false,
             auto_switch_tabs: true,
             theme: default_theme(),
             colorblind_mode: default_colorblind_mode(),

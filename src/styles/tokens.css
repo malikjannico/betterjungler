@@ -65,7 +65,7 @@
   --bj-enemy-fill: rgba(251, 146, 60, 0.24);
   --bj-positive: #5fd8c5;
   --bj-warning: #fbbf24;
-  --bj-danger: #f87171;
+  --bj-danger: #ff8a80;
 
   /* Live HUD overlay tokens (transparent overlay surface, legible over bright/dark terrain) */
   --hud-plate: rgba(11, 15, 18, var(--hud-alpha, 0.86));
@@ -226,20 +226,20 @@
   --bj-ally-fill: rgba(86, 180, 233, 0.25);
   --bj-enemy: #e69f00;
   --bj-enemy-fill: rgba(230, 159, 0, 0.25);
-  --bj-positive: #56b4e9;
+  --bj-positive: #7dd3fc;
   --bj-warning: #f0e442;
-  --bj-danger: #ff944d;
+  --bj-danger: #ff8a80;
 }
 
 :root[data-theme='light'][data-colorblind='deuteranopia'],
 :root[data-theme='light'][data-colorblind='deuteranopia'] .m3-shell,
 :root[data-theme='light'][data-colorblind='protanopia'],
 :root[data-theme='light'][data-colorblind='protanopia'] .m3-shell {
-  --bj-ally: #0072b2;
+  --bj-ally: #005f96;
   --bj-enemy: #a93606;
-  --bj-positive: #0072b2;
+  --bj-positive: #005f96;
   --bj-warning: #7c4a00;
-  --bj-danger: #a93606;
+  --bj-danger: #9f1239;
 }
 
 :root[data-colorblind='tritanopia'],
@@ -249,8 +249,8 @@
   --bj-enemy: #f472b6;
   --bj-enemy-fill: rgba(244, 114, 182, 0.24);
   --bj-positive: #5eead4;
-  --bj-warning: #fbbf24;
-  --bj-danger: #fb7185;
+  --bj-warning: #fde047;
+  --bj-danger: #ff8599;
 }
 
 :root[data-theme='light'][data-colorblind='tritanopia'],
@@ -258,7 +258,7 @@
   --bj-ally: #0b665f;
   --bj-enemy: #be185d;
   --bj-positive: #0b665f;
-  --bj-warning: #92400e;
+  --bj-warning: #7c4a00;
   --bj-danger: #be185d;
 }
 

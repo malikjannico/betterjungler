@@ -63,7 +63,6 @@ import {
   formatDivisionTitle,
   formatGoalTitle,
   isGoalTargetMet,
-  isSessionTilting,
   syncGoalsWithRollingProgress,
 } from '../domain/climbLadderEngine';
 import type { CoachedRole } from '../domain/roles/types';
@@ -451,11 +450,19 @@ export function ClimbLadderView({
   const sessionTilting = useMemo(
     () => {
       const valid = roleMatches.filter((m) => m.durationSeconds >= 300);
-      if (isSessionTilting(valid)) return true;
+      const hasAllDates = valid.every((m) => m.playedAt && !Number.isNaN(Date.parse(m.playedAt)));
+      const ordered = hasAllDates
+        ? [...valid].sort((a, b) => Date.parse(b.playedAt!) - Date.parse(a.playedAt!))
+        : valid;
       let streak = 0;
-      for (const m of valid) {
-        if (!m.win) streak += 1;
-        else break;
+      const newestMs = hasAllDates && ordered[0]?.playedAt ? Date.parse(ordered[0].playedAt) : null;
+      for (const m of ordered) {
+        if (m.win) break;
+        if (newestMs !== null && m.playedAt) {
+          const playedMs = Date.parse(m.playedAt);
+          if (newestMs - playedMs > 4 * 60 * 60 * 1000) break;
+        }
+        streak += 1;
       }
       return streak >= stopLossStreak;
     },
@@ -1082,7 +1089,7 @@ export function ClimbLadderView({
               },
               {
                 key: 'stopLossCommitted',
-                label: 'Committed to Stop-Loss rule (pause after 2–3 tilt losses)',
+                label: `Committed to Stop-Loss rule (pause after ${stopLossStreak} ${stopLossStreak === 1 ? 'loss' : 'losses'})`,
                 hint: sessionTilting ? 'Stop-Loss Guard active — take 10 min before queueing' : 'Protect LP during cold streaks',
               },
               {

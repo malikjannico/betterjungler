@@ -909,12 +909,12 @@ export function WinConditionView({
       : undefined;
 
     return (
-      <div data-role="bottom" className="space-y-4 pt-2">
+      <div data-role="bottom" className="@container space-y-4 pt-2">
         {duoSyncModal}
         {header}
         <ObjectiveTrack marks={adcMarks} highlight={highlight} />
 
-        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
+        <div className="grid gap-4 @5xl:grid-cols-[minmax(0,1fr)_420px]">
           <div className="min-w-0 space-y-4">
             {/* Hero · 2v2 Bot Matchup & Level-2 Plan */}
             <M3Card variant="tonal" as="article" className="!p-5" aria-label="2v2 bot matchup and level-2 plan">
@@ -944,7 +944,7 @@ export function WinConditionView({
               </div>
               <p className="m3-body-m mt-2">{ap.botMatchupSummary.summary}</p>
 
-              <div className="mt-4 grid gap-3 md:grid-cols-2">
+              <div className="mt-4 grid gap-3 @2xl:grid-cols-2">
                 <div className="rounded-[16px] bg-[rgba(12,14,19,0.4)] p-3">
                   <div className="mb-1.5 flex flex-wrap items-center gap-2">
                     <Waves size={16} aria-hidden />
@@ -990,7 +990,7 @@ export function WinConditionView({
             </M3Card>
 
             {/* Objective & Rotation strip */}
-            <div className="grid gap-3 md:grid-cols-3" aria-label="Objective and rotation strip">
+            <div className="grid gap-3 @3xl:grid-cols-3" aria-label="Objective and rotation strip">
               <M3Card variant="module">
                 <Overline className={MUTED}>
                   <Flame size={14} aria-hidden /> First Dragon
@@ -1067,7 +1067,7 @@ export function WinConditionView({
                 </div>
               </div>
               {activePhase && (
-                <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+                <div className="grid gap-4 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
                   <div>
                     <div className="m3-title-s text-[var(--md-sys-color-on-surface)]">
                       {activePhase.label}
@@ -1091,7 +1091,7 @@ export function WinConditionView({
                 <Overline className={cx('mb-2', MUTED)}>
                   <Zap size={14} aria-hidden /> Power spikes
                 </Overline>
-                <div className="grid gap-2 md:grid-cols-3">
+                <div className="grid gap-2 @3xl:grid-cols-3">
                   {ap.powerSpikes.map((spike) => (
                     <M3Card key={spike.label} variant="module" className="!p-3">
                       <div className="flex items-center gap-2">
@@ -1257,12 +1257,12 @@ export function WinConditionView({
   const invadeRisk = jp.enemyJunglePlaybook.invadeRisk;
 
   return (
-    <div data-role="jungle" className="space-y-4 pt-2">
+    <div data-role="jungle" className="@container space-y-4 pt-2">
       {duoSyncModal}
       {header}
       <ObjectiveTrack marks={baseMarks} highlight={[CAMP_SPAWN_SEC, scuttleSec]} />
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
+      <div className="grid gap-4 @5xl:grid-cols-[minmax(0,1fr)_420px]">
         {/* Map board */}
         <M3Card variant="hero" as="section" className="min-w-0 !p-5" aria-label="Tactical map">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -1289,7 +1289,7 @@ export function WinConditionView({
             />
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_232px]">
+          <div className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_232px]">
             <SummonersRiftMap
               mapSide={mapSide}
               patchVersion={patchVersion}
@@ -1412,7 +1412,7 @@ export function WinConditionView({
 
       {/* 3-phase gameplan */}
       <M3Card variant="hero" as="section" className="!p-5" aria-label="Phase playbook">
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 @3xl:grid-cols-3">
           {(
             [
               ['Early game', `${fmtClock(CAMP_SPAWN_SEC)}–${fmtClock(PLATES_FALL_SEC)}`, jp.phasePlaybook.early, <Flag key="e" size={14} aria-hidden />],

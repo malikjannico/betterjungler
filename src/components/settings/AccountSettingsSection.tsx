@@ -41,7 +41,7 @@ export const SETTINGS_FIELD_CLASS =
 
 /** Unselected segments sit on surface-container-highest → lift their text to on-surface for contrast. */
 export const SEG_CONTRAST_CLASS =
-  '[&_button:not([aria-pressed=true]):not(:disabled)]:text-[var(--md-sys-color-on-surface)]';
+  '[&_button:not([aria-pressed=true]):not([aria-checked=true]):not(:disabled)]:text-[var(--md-sys-color-on-surface)]';
 
 export function SettingsGroup({
   title,
@@ -129,7 +129,7 @@ export function SettingsSwitch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cx(
-        'relative h-8 w-[52px] flex-none rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+        'm3-focus-ring relative h-8 w-[52px] flex-none rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-45',
         checked
           ? 'bg-[var(--md-sys-color-primary)]'
           : 'bg-[var(--md-sys-color-surface-container-highest)] shadow-[inset_0_0_0_2px_var(--md-sys-color-outline)]'

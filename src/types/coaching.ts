@@ -49,7 +49,7 @@ export interface JungleRoute {
   side: MapSide;
   stage: JungleRouteStage;
   stageLabel: string;
-  objectiveFocus?: 'dragon' | 'grubs' | 'baron';
+  objectiveFocus?: 'dragon' | 'grubs' | 'herald' | 'baron';
   timeWindow: string;
   whyThisClear: string;
   style: 'full_clear' | 'three_camp_gank' | 'invade';
@@ -532,12 +532,19 @@ export interface RecordingClipRecord {
   tags?: string[];
 }
 
+export interface LeagueHudConfig {
+  globalScale?: number | null;
+  minimapScale?: number | null;
+  flipMinimap?: boolean | null;
+}
+
 export interface GameCfgReplayStatus {
   cfgExists: boolean;
   cfgPath: string;
   replayApiEnabled: boolean;
   windowMode: 'borderless' | 'windowed' | 'fullscreen' | 'unknown' | string;
   previewDiff: string;
+  hudConfig?: LeagueHudConfig;
 }
 
 export interface RoflReplayInfo {
@@ -623,6 +630,7 @@ export interface UserSettings {
   hudLayoutPreset?: HudLayoutPreset;
   autoShowHudInGame?: boolean;
   showAdaptiveBuilds?: boolean;
+  riotStrictHudMode?: boolean;
   autoSwitchTabs?: boolean;
   theme?: AppThemeMode;
   colorblindMode?: ColorblindMode;
@@ -684,6 +692,9 @@ export interface JungleTempoIndexResult {
   csPerMin: number;
   jungleCsAt10: number;
   goldDiff15: number;
+  greedyDeaths?: number;
+  crossMapTrades?: number;
+  earlyClearLabel?: string;
   headline: string;
   detail: string;
 }

@@ -15,6 +15,7 @@ import {
   getChampionMeta,
   getHydratedDdragonCatalog,
 } from '../../data/jungleKnowledgePack';
+import { getSeasonRules } from '../gameRules';
 import { computeBotMatchup, computeSupportSynergy, inferEnemyBotLane } from './adcDraftEngine';
 import type { WardSpot } from '../../types/coaching';
 import type { LaneRole, MapSide } from '../../types/riot';
@@ -33,15 +34,17 @@ import type {
 // Season 2026 timings (seconds)
 // ---------------------------------------------------------------------------
 
+const seasonRules = getSeasonRules();
+
 export const ADC_TIMINGS = {
-  minionSpawnSec: 30,
+  minionSpawnSec: seasonRules.minionSpawnSec,
   earlyGankWindowStartSec: 135, // 2:15
-  scuttleSpawnSec: 175, // 2:55
+  scuttleSpawnSec: seasonRules.objectiveTimings.scuttleInitialSec,
   fullClearBotArrivalSec: 165, // 2:45
-  firstDragonSec: 300, // 5:00
+  firstDragonSec: seasonRules.objectiveTimings.dragonFirstSpawnSec,
   firstResetWindowSec: 270, // 4:30
-  plateFallSec: 840, // 14:00
-  baronSpawnSec: 1200, // 20:00
+  plateFallSec: seasonRules.turretPlatesFallSec,
+  baronSpawnSec: seasonRules.objectiveTimings.baronSpawnSec,
 } as const;
 
 export interface AdcGamePlanInput {

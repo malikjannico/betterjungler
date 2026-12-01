@@ -640,4 +640,85 @@ describe('Cloudflare Worker Riot API Proxy', () => {
     expect(hitRes.headers.get('X-App-Rate-Limit')).toBeNull();
     expect(hitRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
   });
+
+  it('supports dotted token audiences, blocks encoded slash/null paths, sanitizes 401/403, and enforces daily DO quota', async () => {
+    const tokenSecret = 'super-secret-token-key';
+    const nowMs = 1_700_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const dottedAudToken = await issueInstallToken(
+      tokenSecret,
+      'desktop_99',
+      nowSec - 10,
+      nowSec + 3600,
+      'proxy.betterjungler.dev'
+    );
+    const fetchSpy = vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ status: { message: 'Forbidden RGAPI-leak' } }), { status: 403 })
+    );
+
+    // Dotted audience verifies and upstream 403 is sanitized
+    const sanitizedRes = await handleRiotProxyRequest(
+      makeRequest('/europe/riot/account/v1/accounts/by-riot-id/%E9%BE%8D%E7%A5%9E%E3%82%B8%E3%83%A3%E3%83%B3%E3%82%B0%E3%83%A9%E3%83%BC/EUW1', {
+        headers: { Authorization: `Bearer ${dottedAudToken}` },
+      }),
+      {
+        ...TEST_ENV,
+        PROXY_TOKEN_SECRET: tokenSecret,
+        PROXY_TOKEN_AUDIENCE: 'proxy.betterjungler.dev',
+      },
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
+    );
+    expect(sanitizedRes.status).toBe(502);
+    const sanitizedBody = await sanitizedRes.text();
+    expect(sanitizedBody).not.toContain('RGAPI');
+
+    // Encoded slash and null byte are blocked
+    const slashRes = await handleRiotProxyRequest(
+      makeRequest('/europe/riot/account/v1/accounts/by-riot-id/foo%2Fbar/EUW1', {
+        headers: { Authorization: `Bearer ${dottedAudToken}` },
+      }),
+      {
+        ...TEST_ENV,
+        PROXY_TOKEN_SECRET: tokenSecret,
+        PROXY_TOKEN_AUDIENCE: 'proxy.betterjungler.dev',
+      },
+      { fetchFn: fetchSpy, nowFn: () => nowMs, rateMap: new Map() }
+    );
+    expect(slashRes.status).toBe(403);
+
+    // Per-install daily DO budget rejects excessive traffic
+    const doState = { storage: undefined };
+    const limiter = new GlobalRiotQuotaLimiter(doState, {
+      ...TEST_ENV,
+      MAX_INSTALL_REQUESTS_PER_DAY: '2',
+    });
+    const doEnv: Env = {
+      ...TEST_ENV,
+      PROXY_TOKEN_SECRET: tokenSecret,
+      PROXY_TOKEN_AUDIENCE: 'proxy.betterjungler.dev',
+      GLOBAL_RIOT_QUOTA: {
+        idFromName: () => 'global',
+        get: () => ({ fetch: (input, init) => limiter.fetch(new Request(input, init)) }),
+      },
+    };
+    const okFetch = vi.fn().mockImplementation(async () => new Response('{}', { status: 200 }));
+    for (let i = 0; i < 2; i += 1) {
+      const r = await handleRiotProxyRequest(
+        makeRequest('/euw1/lol/status/v4/platform-data', {
+          headers: { Authorization: `Bearer ${dottedAudToken}` },
+        }),
+        doEnv,
+        { fetchFn: okFetch, nowFn: () => nowMs + i * 1100, rateMap: new Map() }
+      );
+      expect(r.status).toBe(200);
+    }
+    const capped = await handleRiotProxyRequest(
+      makeRequest('/euw1/lol/status/v4/platform-data', {
+        headers: { Authorization: `Bearer ${dottedAudToken}` },
+      }),
+      doEnv,
+      { fetchFn: okFetch, nowFn: () => nowMs + 3000, rateMap: new Map() }
+    );
+    expect(capped.status).toBe(429);
+  });
 });

@@ -11,6 +11,7 @@ export const DEMO_POST_GAME_MATCHES: MatchV5Detail[] = [
     queueId: 420,
     win: true,
     mapSide: 'blue',
+    role: 'JUNGLE',
     playerParticipantId: 2,
     championId: 234,
     championName: 'Viego',
@@ -61,6 +62,7 @@ export const DEMO_POST_GAME_MATCHES: MatchV5Detail[] = [
     queueId: 420,
     win: false,
     mapSide: 'red',
+    role: 'JUNGLE',
     playerParticipantId: 7,
     championId: 32,
     championName: 'Amumu',
@@ -105,6 +107,7 @@ export const DEMO_POST_GAME_MATCHES: MatchV5Detail[] = [
     queueId: 420,
     win: true,
     mapSide: 'blue',
+    role: 'JUNGLE',
     playerParticipantId: 2,
     championId: 59,
     championName: 'Jarvan IV',
@@ -144,11 +147,11 @@ export const DEMO_ROLLING_SUMMARIES: MatchSummaryRecord[] = [
   ...DEMO_POST_GAME_MATCHES.map((m) =>
     toMatchSummaryRecord(m, analyzePostGameMatch(m, 'PLATINUM IV'))
   ),
-  { matchId: 'EUW1_70998', playedAt: '2026-11-25T21:10:00Z', championId: 234, championName: 'Viego', win: true, durationSeconds: 1800, kills: 7, deaths: 4, assists: 6, csPerMin: 6.4, visionPerMin: 0.88, controlWards: 3, goldDiffAt15: 340, objectiveSharePct: 62, killParticipationPct: 58, preObjectiveDeaths: 1 },
-  { matchId: 'EUW1_70995', playedAt: '2026-11-25T19:45:00Z', championId: 59, championName: 'Jarvan IV', win: false, durationSeconds: 1920, kills: 2, deaths: 6, assists: 9, csPerMin: 5.7, visionPerMin: 0.78, controlWards: 2, goldDiffAt15: -210, objectiveSharePct: 38, killParticipationPct: 55, preObjectiveDeaths: 2 },
-  { matchId: 'EUW1_70990', playedAt: '2026-11-24T22:00:00Z', championId: 32, championName: 'Amumu', win: true, durationSeconds: 1650, kills: 4, deaths: 3, assists: 13, csPerMin: 6.1, visionPerMin: 0.94, controlWards: 4, goldDiffAt15: 180, objectiveSharePct: 67, killParticipationPct: 68, preObjectiveDeaths: 0 },
-  { matchId: 'EUW1_70987', playedAt: '2026-11-24T20:20:00Z', championId: 234, championName: 'Viego', win: true, durationSeconds: 1740, kills: 9, deaths: 3, assists: 5, csPerMin: 6.7, visionPerMin: 0.86, controlWards: 3, goldDiffAt15: 510, objectiveSharePct: 57, killParticipationPct: 61, preObjectiveDeaths: 1 },
-  { matchId: 'EUW1_70981', playedAt: '2026-11-23T21:30:00Z', championId: 56, championName: 'Nocturne', win: false, durationSeconds: 2040, kills: 4, deaths: 7, assists: 5, csPerMin: 5.9, visionPerMin: 0.72, controlWards: 2, goldDiffAt15: -180, objectiveSharePct: 40, killParticipationPct: 50, preObjectiveDeaths: 2 },
+  { matchId: 'EUW1_70998', playedAt: '2026-11-25T21:10:00Z', championId: 234, championName: 'Viego', role: 'JUNGLE', win: true, durationSeconds: 1800, kills: 7, deaths: 4, assists: 6, csPerMin: 6.4, visionPerMin: 0.88, controlWards: 3, goldDiffAt15: 340, objectiveSharePct: 62, killParticipationPct: 58, preObjectiveDeaths: 1 },
+  { matchId: 'EUW1_70995', playedAt: '2026-11-25T19:45:00Z', championId: 59, championName: 'Jarvan IV', role: 'JUNGLE', win: false, durationSeconds: 1920, kills: 2, deaths: 6, assists: 9, csPerMin: 5.7, visionPerMin: 0.78, controlWards: 2, goldDiffAt15: -210, objectiveSharePct: 38, killParticipationPct: 55, preObjectiveDeaths: 2 },
+  { matchId: 'EUW1_70990', playedAt: '2026-11-24T22:00:00Z', championId: 32, championName: 'Amumu', role: 'JUNGLE', win: true, durationSeconds: 1650, kills: 4, deaths: 3, assists: 13, csPerMin: 6.1, visionPerMin: 0.94, controlWards: 4, goldDiffAt15: 180, objectiveSharePct: 67, killParticipationPct: 68, preObjectiveDeaths: 0 },
+  { matchId: 'EUW1_70987', playedAt: '2026-11-24T20:20:00Z', championId: 234, championName: 'Viego', role: 'JUNGLE', win: true, durationSeconds: 1740, kills: 9, deaths: 3, assists: 5, csPerMin: 6.7, visionPerMin: 0.86, controlWards: 3, goldDiffAt15: 510, objectiveSharePct: 57, killParticipationPct: 61, preObjectiveDeaths: 1 },
+  { matchId: 'EUW1_70981', playedAt: '2026-11-23T21:30:00Z', championId: 56, championName: 'Nocturne', role: 'JUNGLE', win: false, durationSeconds: 2040, kills: 4, deaths: 7, assists: 5, csPerMin: 5.9, visionPerMin: 0.72, controlWards: 2, goldDiffAt15: -180, objectiveSharePct: 40, killParticipationPct: 50, preObjectiveDeaths: 2 },
 ];
 
 export const DEMO_HIGH_ELO_SNAPSHOT: HighEloMetaSnapshot = {

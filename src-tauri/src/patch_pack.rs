@@ -97,6 +97,8 @@ pub struct RemotePackManifest {
     pub pack_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_b64: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,9 +295,14 @@ pub fn verify_envelope_with_key(
             "Patch pack patch version must be non-empty without colons".to_string(),
         ));
     }
-    DateTime::parse_from_rfc3339(env.issued_at.trim()).map_err(|_| {
+    let issued_dt = DateTime::parse_from_rfc3339(env.issued_at.trim()).map_err(|_| {
         AppError::SecurityPolicy("Patch pack issuedAt must be a valid RFC3339 timestamp".into())
     })?;
+    if issued_dt.with_timezone(&chrono::Utc) > chrono::Utc::now() + chrono::Duration::hours(24) {
+        return Err(AppError::SecurityPolicy(
+            "Patch pack issuedAt cannot be more than 24 hours in the future".to_string(),
+        ));
+    }
 
     let verifying_key = VerifyingKey::from_bytes(public_key_bytes)
         .map_err(|e| AppError::SecurityPolicy(format!("Invalid Ed25519 verifying key: {e}")))?;
@@ -459,15 +466,17 @@ pub fn load_active_patch_pack_with_key_and_hwm(
                             {
                                 tracing::warn!(error = %rollback_err, "Rollback hot-swapped pack rejected; falling back to embedded verified pack");
                                 fallback_reason = Some(rollback_err.to_string());
+                            } else if let Some(exp_msg) = ensure_not_expired(&payload) {
+                                tracing::warn!(reason = %exp_msg, "Hot-swapped patch pack expired; falling back to embedded verified pack");
+                                fallback_reason = Some(exp_msg);
                             } else {
-                                let expiry_warning = ensure_not_expired(&payload);
                                 return Ok(ActivePatchPackStatus {
                                     patch: env.patch,
                                     issued_at: env.issued_at,
                                     verified: true,
                                     meta_verified,
                                     source: "hot_swapped".to_string(),
-                                    fallback_reason: expiry_warning,
+                                    fallback_reason: None,
                                     payload,
                                     meta_payload,
                                 });
@@ -644,15 +653,15 @@ pub fn load_active_patch_pack_with_keys_and_hwm(
                     if version_ok
                         && hwm_ok
                         && ensure_not_older(&env.issued_at, &status.issued_at).is_ok()
+                        && ensure_not_expired(&payload).is_none()
                     {
-                        let expiry_warning = ensure_not_expired(&payload);
                         status = ActivePatchPackStatus {
                             patch: env.patch,
                             issued_at: env.issued_at,
                             verified: true,
                             meta_verified: status.meta_verified,
                             source: "hot_swapped".to_string(),
-                            fallback_reason: expiry_warning,
+                            fallback_reason: None,
                             payload,
                             meta_payload: status.meta_payload.clone(),
                         };
@@ -684,6 +693,9 @@ pub fn install_signed_patch_pack_with_keys_and_hwm(
     hwm_issued_at: Option<&str>,
 ) -> AppResult<ActivePatchPackStatus> {
     let (env, payload) = verify_and_decode_knowledge_pack_with_keys(envelope_json, trusted_keys)?;
+    if let Some(exp_msg) = ensure_not_expired(&payload) {
+        return Err(AppError::SecurityPolicy(exp_msg));
+    }
     if let Some(app_ver) = current_app_version {
         if !is_app_version_compatible(app_ver, payload.min_app_version.as_deref()) {
             return Err(AppError::SecurityPolicy(format!(
@@ -836,6 +848,29 @@ pub async fn fetch_and_install_remote_patch_pack(
         });
     }
 
+    let pub_keys = decode_trusted_public_keys(BETTERJUNGLER_TRUSTED_PACK_PUBLIC_KEYS_B64)?;
+    if let Some(sig_b64) = manifest
+        .signature_b64
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let manifest_payload = serde_json::json!({
+            "latestPatch": manifest.latest_patch,
+            "packUrl": manifest.pack_url,
+            "minAppVersion": manifest.min_app_version,
+        });
+        let manifest_env = SignedPackEnvelope {
+            schema_version: manifest.schema_version,
+            kind: "manifest".to_string(),
+            patch: manifest.latest_patch.clone(),
+            issued_at: manifest.issued_at.clone(),
+            payload_json: manifest_payload.to_string(),
+            signature_b64: sig_b64.to_string(),
+        };
+        verify_envelope_with_any_key(&manifest_env, "manifest", &pub_keys)?;
+    }
+
     if !is_app_version_compatible(current_app_version, manifest.min_app_version.as_deref()) {
         return Ok(RemotePatchPackSyncResult {
             status: current,
@@ -867,7 +902,6 @@ pub async fn fetch_and_install_remote_patch_pack(
     let parsed_pack_url = validate_remote_pack_url(&manifest.pack_url)?;
     let envelope_json = fetch_bounded_text(client, &parsed_pack_url, MAX_PACK_BYTES).await?;
 
-    let pub_keys = decode_trusted_public_keys(BETTERJUNGLER_TRUSTED_PACK_PUBLIC_KEYS_B64)?;
     let (env, payload) = verify_and_decode_knowledge_pack_with_keys(&envelope_json, &pub_keys)?;
     let env_dt = DateTime::parse_from_rfc3339(env.issued_at.trim()).map_err(|_| {
         AppError::SecurityPolicy("Signed pack envelope issuedAt is not valid RFC3339".into())
@@ -1188,13 +1222,13 @@ mod tests {
             new_key.verifying_key().to_bytes(),
         ];
 
-        let signed_by_new = sign_test_envelope(&new_key, "16.25.1", "2026-12-10T00:00:00Z", 300);
+        let signed_by_new = sign_test_envelope(&new_key, "16.25.1", "2026-12-01T00:00:00Z", 300);
         let (_, payload) = verify_and_decode_knowledge_pack_with_keys(&signed_by_new, &trusted)
             .expect("second key in rotation list verifies");
         assert_eq!(payload.objective_timings.dragon_first_spawn_sec, 300);
 
         let signed_by_untrusted =
-            sign_test_envelope(&untrusted_key, "16.25.1", "2026-12-10T00:00:00Z", 300);
+            sign_test_envelope(&untrusted_key, "16.25.1", "2026-12-01T00:00:00Z", 300);
         assert!(
             verify_and_decode_knowledge_pack_with_keys(&signed_by_untrusted, &trusted).is_err()
         );
@@ -1219,6 +1253,66 @@ mod tests {
         let fallback = load_active_patch_pack_with_keys_and_hwm(&dir, &trusted, None)
             .expect("fallback on oversized pack");
         assert_eq!(fallback.source, "embedded_fallback");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_far_future_issued_at_and_expired_packs() {
+        let signing_key = SigningKey::from_bytes(&[11_u8; 32]);
+        let pub_bytes = signing_key.verifying_key().to_bytes();
+        let future_ts = (chrono::Utc::now() + chrono::Duration::hours(48)).to_rfc3339();
+        let future_raw = sign_test_envelope(&signing_key, "16.26.1", &future_ts, 300);
+        assert!(verify_and_decode_knowledge_pack_with_key(&future_raw, &pub_bytes).is_err());
+
+        let dir = std::env::temp_dir().join(format!(
+            "bj_pack_expiry_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp expiry dir");
+        let expired_payload = serde_json::json!({
+            "objectiveTimings": {
+                "scuttleInitialSec": 175,
+                "dragonFirstSpawnSec": 300,
+                "dragonRespawnSec": 300,
+                "elderRespawnSec": 360,
+                "voidgrubsSpawnSec": 480,
+                "voidgrubsDespawnSec": 885,
+                "heraldSpawnSec": 900,
+                "heraldDespawnSec": 1185,
+                "baronSpawnSec": 1200,
+                "baronRespawnSec": 360
+            },
+            "smiteThresholds": {
+                "baseDamage": 600,
+                "unleashedDamage": 1000,
+                "primalDamage": 1400,
+                "unleashedStacks": 20,
+                "primalStacks": 35
+            },
+            "metaTierOverrides": [],
+            "expiresAt": "2020-01-01T00:00:00Z"
+        });
+        let mut expired_env = SignedPackEnvelope {
+            schema_version: 1,
+            kind: "knowledge".to_string(),
+            patch: "16.24.1".to_string(),
+            issued_at: "2026-12-01T00:00:00Z".to_string(),
+            payload_json: expired_payload.to_string(),
+            signature_b64: String::new(),
+        };
+        let sig = signing_key.sign(&canonical_signing_bytes(&expired_env));
+        expired_env.signature_b64 = BASE64.encode(sig.to_bytes());
+        let expired_raw = serde_json::to_string(&expired_env).expect("serialize expired");
+
+        assert!(install_signed_patch_pack_with_key(&dir, &expired_raw, &pub_bytes).is_err());
+        fs::write(dir.join(ACTIVE_KNOWLEDGE_FILENAME), &expired_raw).expect("write expired");
+        let loaded =
+            load_active_patch_pack_with_key(&dir, &pub_bytes).expect("fallback on expired");
+        assert_eq!(loaded.source, "embedded_fallback");
+        assert!(loaded.fallback_reason.is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 }

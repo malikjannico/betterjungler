@@ -39,6 +39,8 @@ pub struct HudPreferencesPayload {
     pub colorblind_mode: String,
     pub text_scale_pct: u16,
     pub show_adaptive_builds: bool,
+    #[serde(default)]
+    pub riot_strict_hud_mode: bool,
     pub target_division: String,
     pub hud_captions_enabled: bool,
     pub hud_focus_fade_streak: u8,
@@ -64,6 +66,7 @@ impl Default for HudPreferencesPayload {
             colorblind_mode: "none".to_string(),
             text_scale_pct: 100,
             show_adaptive_builds: true,
+            riot_strict_hud_mode: false,
             target_division: "PLATINUM IV".to_string(),
             hud_captions_enabled: false,
             hud_focus_fade_streak: 3,
@@ -371,6 +374,7 @@ impl OverlayController {
             guard.colorblind_mode = normalize_colorblind_mode(&settings.colorblind_mode);
             guard.text_scale_pct = settings.text_scale_pct.clamp(90, 130);
             guard.show_adaptive_builds = settings.show_adaptive_builds;
+            guard.riot_strict_hud_mode = settings.riot_strict_hud_mode;
             guard.target_division = settings.target_division.clone();
             guard.hud_captions_enabled = settings.hud_captions_enabled;
             guard.hud_focus_fade_streak = settings.hud_focus_fade_streak.min(10);

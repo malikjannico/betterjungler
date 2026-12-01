@@ -301,10 +301,14 @@ pub async fn delete_all_local_data(
         let defaults = {
             let mut conn = s.db.lock();
             storage::delete_all_local_data(&mut conn)?;
+            let _ = conn.execute_batch("VACUUM;");
             storage::load_settings_with_options(&conn, false, Some(&s.keyring_flags))?
         };
         // Only purge Credential Manager secrets once the SQLite wipe succeeded.
-        storage::delete_all_keyring_secrets();
+        let keyring_errs = storage::delete_all_keyring_secrets();
+        if !keyring_errs.is_empty() {
+            tracing::warn!(errors = ?keyring_errs, "Some Windows Credential Manager entries could not be deleted");
+        }
         s.keyring_flags.refresh_from_keyring();
         let mut defaults = defaults;
         let flags = s.keyring_flags.snapshot(&defaults.ai_coach.provider);
@@ -326,23 +330,17 @@ pub async fn delete_all_local_data(
                 }
             }
         }
-        if let Ok(entries) = std::fs::read_dir(&s.pack_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                    let _ = std::fs::remove_file(&path);
+        for dir in [&s.pack_dir, &s.log_dir] {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                        let _ = std::fs::remove_file(&path);
+                    }
                 }
             }
         }
         *s.active_pack_cache.write() = None;
-        if let Ok(entries) = std::fs::read_dir(&s.log_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("log") {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
-        }
 
         Ok(defaults)
     })

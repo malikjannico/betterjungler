@@ -204,21 +204,21 @@ fn is_disallowed_proxy_host(raw_host: &str) -> bool {
     {
         return true;
     }
-    fn is_disallowed_ipv4(v4: std::net::Ipv4Addr) -> bool {
-        let octets = v4.octets();
-        let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
-        v4.is_private()
-            || v4.is_loopback()
-            || v4.is_link_local()
-            || v4.is_unspecified()
-            || v4.is_broadcast()
-            || v4.is_multicast()
-            || is_cgnat
-            || octets[0] == 0
-    }
+    fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
+        fn is_disallowed_ipv4(v4: std::net::Ipv4Addr) -> bool {
+            let octets = v4.octets();
+            let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || is_cgnat
+                || octets[0] == 0
+        }
 
-    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
-        return match ip {
+        match ip {
             std::net::IpAddr::V4(v4) => is_disallowed_ipv4(v4),
             std::net::IpAddr::V6(v6) => {
                 if v6.to_ipv4_mapped().is_some_and(is_disallowed_ipv4)
@@ -235,9 +235,72 @@ fn is_disallowed_proxy_host(raw_host: &str) -> bool {
                     || is_ula
                     || is_link_local
             }
-        };
+        }
+    }
+
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        return is_disallowed_ip(ip);
     }
     false
+}
+
+pub(crate) fn is_disallowed_resolved_ip(ip: std::net::IpAddr) -> bool {
+    fn is_disallowed_ipv4(v4: std::net::Ipv4Addr) -> bool {
+        let octets = v4.octets();
+        let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+        v4.is_private()
+            || v4.is_loopback()
+            || v4.is_link_local()
+            || v4.is_unspecified()
+            || v4.is_broadcast()
+            || v4.is_multicast()
+            || is_cgnat
+            || octets[0] == 0
+    }
+    match ip {
+        std::net::IpAddr::V4(v4) => is_disallowed_ipv4(v4),
+        std::net::IpAddr::V6(v6) => {
+            if v6.to_ipv4_mapped().is_some_and(is_disallowed_ipv4)
+                || v6.to_ipv4().is_some_and(is_disallowed_ipv4)
+            {
+                return true;
+            }
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_ula || is_link_local
+        }
+    }
+}
+
+struct SsrfGuardDnsResolver;
+
+impl reqwest::dns::Resolve for SsrfGuardDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let host = name.as_str().to_string();
+            if is_disallowed_proxy_host(&host) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "SSRF protection blocked disallowed hostname",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 443))
+                .await?
+                .filter(|sa| !is_disallowed_resolved_ip(sa.ip()))
+                .collect();
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "SSRF protection blocked private or loopback resolved address",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
 }
 
 pub fn validate_proxy_url(raw: &str) -> AppResult<String> {
@@ -561,10 +624,11 @@ pub async fn probe_riot_api_key(
     }
 }
 
-/// Builds a strict standard-TLS HTTP client with redirects disabled to prevent header leakage.
+/// Builds a strict standard-TLS HTTP client with redirects disabled and DNS SSRF guard.
 pub fn build_riot_web_client() -> AppResult<Client> {
     Client::builder()
         .use_rustls_tls()
+        .dns_resolver(std::sync::Arc::new(SsrfGuardDnsResolver))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .build()

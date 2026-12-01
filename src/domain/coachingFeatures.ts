@@ -346,6 +346,41 @@ export function generateDecisionPuzzles(
     });
   }
 
+  const greedyFrame = match.frames.find((f) => {
+    if (f.minute > 25 || typeof f.currentGold !== 'number' || f.currentGold < 1300) return false;
+    const fSec = f.minute * 60;
+    return deaths.some((d) => d.timestampSec >= fSec && d.timestampSec <= fSec + 90);
+  });
+
+  if (greedyFrame) {
+    const greedyDeath = deaths.find(
+      (d) => d.timestampSec >= greedyFrame.minute * 60 && d.timestampSec <= greedyFrame.minute * 60 + 90
+    )!;
+    const unspent = Math.round(greedyFrame.currentGold ?? 1300);
+    const ts = Math.round(greedyDeath.timestampSec);
+    const shuffledReset = deterministicShuffle3(
+      [
+        `Shove/clear cleanly and reset immediately at ${unspent}g unspent gold before contesting fog`,
+        `Keep farming one more quadrant at low HP while holding ${unspent}g`,
+        'Force a blind skirmish expecting raw base stats to beat completed items',
+      ],
+      0,
+      `${match.matchId}:greedy-${greedyFrame.minute}m`
+    );
+    puzzles.push({
+      momentKey: `${match.matchId}:greedy-${greedyFrame.minute}m`,
+      timestampSec: ts,
+      title: `Greedy Reset Check @ ${formatClock(ts)} (${unspent}g unspent)`,
+      scenario: `Around ${greedyFrame.minute}:00 you held ~${unspent}g in your pocket before getting caught at ${formatClock(ts)}.`,
+      options: shuffledReset.options,
+      correctIndex: shuffledReset.correctIndex,
+      explanation: `Holding ${unspent}g leaves an entire component in base; resetting 15s earlier converts banked gold into combat stats for the next fight.`,
+      lessonTitle: `Reset Discipline (${unspent}g Spike)`,
+      ifThenTrigger: 'Pocket gold >= 1300g with next camp cleared',
+      ifThenAction: 'Recall cleanly and spend gold before re-entering river fog',
+    });
+  }
+
   return puzzles;
 }
 

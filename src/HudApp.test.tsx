@@ -93,7 +93,7 @@ describe('HudApp', () => {
     fireEvent.click(screen.getByRole('button', { name: 'CS / min' }));
     expect(spySaveWidgets).toHaveBeenCalled();
 
-    // Theme + colorblind + text-scale preferences propagate to HUD documentElement
+    // Light theme clamps to dark on the transparent HUD while colorblind + text-scale preferences propagate
     await act(async () => {
       pushPrefs?.({
         hudCorner: 'beside-minimap',
@@ -107,9 +107,23 @@ describe('HudApp', () => {
         textScalePct: 115,
       });
     });
-    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
     expect(document.documentElement.getAttribute('data-colorblind')).toBe('tritanopia');
     expect(document.documentElement.style.getPropertyValue('--bj-text-scale')).toBe('1.15');
+    await act(async () => {
+      pushPrefs?.({
+        hudCorner: 'beside-minimap',
+        overlayHotkey: 'Alt+B',
+        hudOpacity: 85,
+        hudScale: 125,
+        hudMonitor: 'primary',
+        minimapSide: 'right',
+        theme: 'high-contrast',
+        colorblindMode: 'tritanopia',
+        textScalePct: 115,
+      });
+    });
+    expect(document.documentElement.getAttribute('data-theme')).toBe('high-contrast');
     document.documentElement.removeAttribute('data-theme');
     document.documentElement.removeAttribute('data-colorblind');
     document.documentElement.style.removeProperty('--bj-text-scale');

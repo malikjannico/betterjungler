@@ -611,6 +611,8 @@ const JUNGLE_FORBIDDEN_PHRASES: &[&str] = &[
     "doran\u{2019}s blade reset",
 ];
 
+const REMOVED_SEASON_16_PHRASES: &[&str] = &["atakhan", "feats of strength"];
+
 fn find_role_phrase_matches(text: &str, phrases: &[&str]) -> Vec<String> {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
@@ -685,6 +687,12 @@ pub fn validate_grounded_ai_response(context: &str, response: &str) -> Result<()
     } else if matches!(parsed_context_role.as_deref(), Some("jungle")) {
         for m in find_role_phrase_matches(response, JUNGLE_FORBIDDEN_PHRASES) {
             push_ungrounded(format!("wrong-role:{m}"));
+        }
+    }
+    let lower_ctx = context.to_ascii_lowercase();
+    for m in find_role_phrase_matches(response, REMOVED_SEASON_16_PHRASES) {
+        if !lower_ctx.contains(&m.to_ascii_lowercase()) {
+            push_ungrounded(format!("obsolete-patch:{m}"));
         }
     }
 
@@ -1259,23 +1267,90 @@ fn is_pii_key(key: &str) -> bool {
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    matches!(
+    if matches!(
         normalized.as_str(),
         "puuid"
             | "summonerid"
             | "accountid"
             | "riotid"
+            | "riotidgamename"
+            | "riotidtagline"
             | "gamename"
             | "tagline"
             | "summonername"
             | "playername"
+            | "killername"
+            | "victimname"
+            | "assisters"
             | "email"
             | "apikey"
+            | "apikeys"
+            | "accesstoken"
+            | "bearertoken"
             | "token"
             | "authorization"
             | "secret"
             | "password"
-    )
+            | "matchupnote"
+            | "personalnote"
+    ) {
+        return true;
+    }
+    const SENSITIVE_SUBSTRINGS: &[&str] = &[
+        "puuid",
+        "riotid",
+        "summonername",
+        "playername",
+        "killername",
+        "victimname",
+        "assister",
+        "apikey",
+        "accesstoken",
+        "bearertoken",
+        "secret",
+        "password",
+        "authorization",
+    ];
+    SENSITIVE_SUBSTRINGS
+        .iter()
+        .any(|needle| normalized.contains(needle))
+}
+
+fn scrub_riot_ids_in_text(input: &str) -> String {
+    if !input.contains('#') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '#' && i > 0 && i + 1 < chars.len() && chars[i + 1].is_ascii_alphanumeric() {
+            // Walk back up to 16 non-delimiter chars for the gameName part
+            let mut back = 0;
+            while back < 24 && !out.is_empty() {
+                let prev = out.chars().last().unwrap_or(' ');
+                if prev.is_whitespace() || matches!(prev, '"' | '\'' | ':' | ',' | '(' | '[' | '/')
+                {
+                    break;
+                }
+                out.pop();
+                back += 1;
+            }
+            if back >= 2 {
+                // Skip tagLine chars (2..=8 alphanumeric)
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_ascii_alphanumeric() && (j - i - 1) < 8 {
+                    j += 1;
+                }
+                out.push_str("[REDACTED_RIOT_ID]");
+                i = j;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 fn strip_pii_from_value(value: &mut Value) {
@@ -1290,6 +1365,9 @@ fn strip_pii_from_value(value: &mut Value) {
             for item in items.iter_mut() {
                 strip_pii_from_value(item);
             }
+        }
+        Value::String(s) if s.contains('#') => {
+            *s = scrub_riot_ids_in_text(s);
         }
         _ => {}
     }
@@ -1453,7 +1531,7 @@ async fn call_ai_provider(
             let key = api_key.ok_or_else(|| {
                 AppError::Credential("Save your Anthropic API key in Settings first.".to_string())
             })?;
-            let model = validate_model_name(&config.model, "claude-sonnet-4-5")?;
+            let model = validate_model_name(&config.model, "claude-sonnet-5-5")?;
             let payload = json!({
                 "model": model,
                 "max_tokens": max_tokens.unwrap_or(1024),
@@ -2082,12 +2160,20 @@ __4.__ Past S14 / patch16.23, 1:02:15 (total 1,234,567) keeps vision near 3.2.";
 
     #[test]
     fn sanitize_ai_context_json_strips_pii_keys_and_validate_model_name_rejects_traversal() {
-        let raw = r#"{"role":"jungle","puuid":"secret-puuid","game_name":"Foo","tagLine":"NA1","nested":[{"summonerName":"Bar","championName":"Vi"}],"kpis":{"csPerMin":6.4}}"#;
+        let raw = r#"{"role":"jungle","puuid":"secret-puuid","game_name":"Foo","tagLine":"NA1","riotIdGameName":"PlayerOne","riotIdTagline":"EUW","accessToken":"tok-1","bearerToken":"tok-2","apiKeys":["k1"],"events":[{"KillerName":"BadGuy","VictimName":"AllyGuy","Assisters":["Helper"]}],"note":"Playing with Faker#KR1 today","nested":[{"summonerName":"Bar","championName":"Vi"}],"kpis":{"csPerMin":6.4}}"#;
         let sanitized = sanitize_ai_context_json(raw).expect("sanitize should succeed");
         assert!(!sanitized.contains("secret-puuid"));
         assert!(!sanitized.contains("Foo"));
         assert!(!sanitized.contains("NA1"));
         assert!(!sanitized.contains("Bar"));
+        assert!(!sanitized.contains("PlayerOne"));
+        assert!(!sanitized.contains("BadGuy"));
+        assert!(!sanitized.contains("AllyGuy"));
+        assert!(!sanitized.contains("Helper"));
+        assert!(!sanitized.contains("tok-1"));
+        assert!(!sanitized.contains("tok-2"));
+        assert!(!sanitized.contains("Faker#KR1"));
+        assert!(sanitized.contains("[REDACTED_RIOT_ID]"));
         assert!(sanitized.contains("\"championName\":\"Vi\""));
         assert!(sanitized.contains("6.4"));
 

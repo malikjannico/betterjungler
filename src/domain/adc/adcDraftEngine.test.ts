@@ -39,7 +39,7 @@ const LUX = 99;
 
 const VERIFIED_ADC_IDS = [
   222, 145, 51, 81, 202, 22, 21, 236, 67, 119, 498, 18, 15, 110, 523, 221, 360, 96, 29, 901, 42, 804,
-  115, 147, 50, 30, 910,
+  115, 147, 50, 30, 910, 895, 429,
 ];
 
 const VERIFIED_SUPPORT_IDS = [
@@ -76,7 +76,7 @@ describe('adcKnowledgePack integrity (Patch 16.23.1)', () => {
       for (const itemId of [...adc.coreItemIds, ...adc.situationalItemIds]) {
         expect(ADC_ITEM_CATALOG[itemId], `${adc.name} item ${itemId}`).toBeDefined();
       }
-      expect([3006, 3009, 3158]).toContain(adc.bootItemId);
+      expect([3006, 3009, 3158, 3047, 3111]).toContain(adc.bootItemId);
       expect([
         [7, 4],
         [21, 4],

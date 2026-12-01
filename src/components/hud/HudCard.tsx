@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 
 interface HudCardProps {
   children: ReactNode;
@@ -13,7 +13,7 @@ interface HudCardProps {
  * Broadcast-inspired translucent HUD plate backed by shared tokens.css custom properties,
  * Okabe-Ito urgent edge ring, idle dimming, and 150ms cross-fade state transitions.
  */
-export function HudCard({
+export const HudCard = memo(function HudCard({
   children,
   className = '',
   urgent = false,
@@ -27,10 +27,10 @@ export function HudCard({
       className={`hud-plate text-xs text-[var(--hud-text-1)] transition-opacity duration-150 ${
         pill ? 'rounded-[8px]' : ''
       } ${urgent ? 'ring-1 ring-[var(--hud-state-caution)]' : ''} ${
-        dimmed ? 'opacity-80' : 'opacity-100'
+        dimmed ? 'hud-plate-dimmed' : ''
       } ${className}`}
     >
       {children}
     </div>
   );
-}
+});

@@ -10,6 +10,7 @@ import {
   computePercentile,
   computeWilsonLowerBound,
 } from '../personalLearningEngine';
+import { getSeasonRules } from '../gameRules';
 import { formatClock } from '../liveCoachEngine';
 import type {
   AdcKpiKey,
@@ -47,8 +48,8 @@ export const ADC_LOW_DAMAGE_SHARE_PCT = 23;
 export const ADC_PRE_OBJ_TAKE_WINDOW_SEC = 55;
 /** Death this many seconds (or fewer) before a scheduled Dragon/Herald/Baron spawn. */
 export const ADC_PRE_OBJ_SPAWN_WINDOW_SEC = 45;
-/** First Dragon 5:00, Rift Herald 15:00, Baron 20:00. */
-export const ADC_OBJECTIVE_SPAWN_SECONDS = [300, 900, 1200];
+/** First Dragon, Rift Herald, Baron from canonical Season 16 rules. */
+export const ADC_OBJECTIVE_SPAWN_SECONDS = getSeasonRules().adcSpawnCheckpoints;
 const ADC_MAJOR_MONSTERS = new Set(['DRAGON', 'ELDER_DRAGON', 'BARON_NASHOR', 'RIFTHERALD']);
 /** Nearest ally further than this (Riot map units, ≈ 2 screens) = isolated. */
 export const ADC_ISOLATION_DISTANCE = 2500;
@@ -90,14 +91,14 @@ export const ADC_DETECTOR_CATALOG: Record<AdcMistakeDetectorId, AdcDetectorMeta>
   adc_pre_obj_death: {
     label: 'Caught Before Dragon / Baron / Herald (<55s Out)',
     category: 'objectives',
-    metric: 'killParticipationPct',
+    metric: 'deathsPre14',
     baseRate: NULL_BASE_RATE,
     drill: 'Push the wave, reset and arrive with your support 60s before spawn — never face-check river.',
   },
   adc_isolated_death: {
     label: 'Isolated Death Past River (Mid/Late)',
     category: 'pathing',
-    metric: 'damageSharePct',
+    metric: 'deathsPre14',
     baseRate: NULL_BASE_RATE,
     drill: 'After 14:00, only farm side waves past river when 2+ enemies are visible on the map.',
   },
@@ -121,10 +122,11 @@ export function findAdcPreObjectiveDeaths(match: MatchV5Detail): number[] {
         ADC_MAJOR_MONSTERS.has((e.monsterType ?? '').toUpperCase())
     )
     .map((e) => e.timestampSec);
+  const spawnCheckpoints = getSeasonRules().adcSpawnCheckpoints;
   return getPlayerDeathTimestamps(match).filter(
     (dTs) =>
       enemyObjTs.some((oTs) => dTs <= oTs && oTs - dTs <= ADC_PRE_OBJ_TAKE_WINDOW_SEC) ||
-      ADC_OBJECTIVE_SPAWN_SECONDS.some(
+      spawnCheckpoints.some(
         (sp) => dTs <= sp && sp - dTs <= ADC_PRE_OBJ_SPAWN_WINDOW_SEC
       )
   );

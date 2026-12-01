@@ -25,8 +25,8 @@ export type SupportArchetype = 'engage' | 'enchanter' | 'poke' | 'catcher';
 /** Heal/Flash, Barrier/Flash or Cleanse/Flash. */
 export type AdcSummonerSpellPair = [7, 4] | [21, 4] | [1, 4];
 
-/** Berserker's Greaves, Boots of Swiftness, Ionian Boots of Lucidity. */
-export type AdcBootItemId = 3006 | 3009 | 3158;
+/** Berserker's Greaves, Boots of Swiftness, Ionian Boots of Lucidity, Plated Steelcaps, Mercury's Treads. */
+export type AdcBootItemId = 3006 | 3009 | 3158 | 3047 | 3111;
 
 export interface AdcChampionProfile {
   championId: number;
@@ -219,6 +219,8 @@ export const ADC_ITEM_CATALOG: Record<number, ItemMetadata> = {
   3006: { id: 3006, name: "Berserker's Greaves", cost: 1100, tags: ['boots'], shortReason: 'Attack speed DPS boots' },
   3009: { id: 3009, name: 'Boots of Swiftness', cost: 1000, tags: ['boots'], shortReason: 'Kiting tempo & slow resist' },
   3158: { id: 3158, name: 'Ionian Boots of Lucidity', cost: 900, tags: ['boots'], shortReason: 'Ability & Summoner spell haste' },
+  3047: { id: 3047, name: 'Plated Steelcaps', cost: 1100, tags: ['boots', 'armor'], shortReason: 'Auto-attack & AD burst mitigation vs dive' },
+  3111: { id: 3111, name: "Mercury's Treads", cost: 1100, tags: ['boots', 'mr', 'tenacity'], shortReason: 'Tenacity & MR vs heavy AP/stun threats' },
 
   // Crit / attack-speed core
   3032: { id: 3032, name: 'Yun Tal Wildarrows', cost: 3000, tags: [], shortReason: 'Fast crit + attack-speed first-item spike' },
@@ -233,8 +235,9 @@ export const ADC_ITEM_CATALOG: Record<number, ItemMetadata> = {
   6676: { id: 6676, name: 'The Collector', cost: 3000, tags: [], shortReason: 'Execute threshold + lethality burst' },
 
   // Penetration / anti-heal
+  3123: { id: 3123, name: "Executioner's Calling", cost: 800, tags: ['anti-heal'], shortReason: 'Cheap 800g early Grievous Wounds before Core 2 spike' },
   3036: { id: 3036, name: "Lord Dominik's Regards", cost: 3300, tags: ['armor-pen'], shortReason: 'Armor penetration vs tanky frontlines' },
-  3033: { id: 3033, name: 'Mortal Reminder', cost: 3000, tags: ['anti-heal', 'armor-pen'], shortReason: 'Grievous Wounds + armor pen vs sustain' },
+  3033: { id: 3033, name: 'Mortal Reminder', cost: 3000, tags: ['anti-heal', 'armor-pen'], shortReason: 'Grievous Wounds + armor pen vs sustain', buildsFromIds: [3123] },
   6694: { id: 6694, name: "Serylda's Grudge", cost: 3000, tags: ['armor-pen'], shortReason: 'Percent armor pen + ability slow' },
 
   // Defensive
@@ -916,6 +919,48 @@ export const ADC_CHAMPIONS: AdcChampionProfile[] = [
     coreItemIds: [2503, 4628, 3089],
     situationalItemIds: [6653, 3157, 3135, 3102],
     bootItemId: 3158,
+  },
+  {
+    championId: 895,
+    key: 'Nilah',
+    name: 'Nilah',
+    metaTier: 'S',
+    metaScore: 90,
+    archetype: 'skirmisher',
+    rangeTier: 'short',
+    level2Strength: 6,
+    damageProfile: 'ad',
+    scalingProfile: 'late',
+    preferredSupports: ['enchanter', 'engage'],
+    strongIntoIds: [145, 222, 67],
+    weakIntoIds: [51, 22, 115],
+    synergizesWithIds: [117, 16, 350, 526],
+    recommendedSpells: [7, 4],
+    recommendedRunes: precisionPage('Nilah', 8010, 9111, 9104, 8299, 'resolve'),
+    coreItemIds: [6676, 6675, 3031],
+    situationalItemIds: [3036, 3033, 6673, 3072],
+    bootItemId: 3047,
+  },
+  {
+    championId: 429,
+    key: 'Kalista',
+    name: 'Kalista',
+    metaTier: 'A',
+    metaScore: 84,
+    archetype: 'lane_bully',
+    rangeTier: 'short',
+    level2Strength: 9,
+    damageProfile: 'ad',
+    scalingProfile: 'early',
+    preferredSupports: ['engage', 'catcher'],
+    strongIntoIds: [222, 15, 67],
+    weakIntoIds: [22, 51, 119],
+    synergizesWithIds: [412, 111, 89, 526],
+    recommendedSpells: [21, 4],
+    recommendedRunes: precisionPage('Kalista', 8008, 9111, 9104, 8014, 'domination'),
+    coreItemIds: [3153, 3085, 3302],
+    situationalItemIds: [3124, 3026, 6673, 3139],
+    bootItemId: 3006,
   },
 ];
 

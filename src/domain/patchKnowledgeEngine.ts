@@ -84,6 +84,7 @@ export function mergeChampionBuildOverride(
     itemRemap?: Record<string, number>;
     removedItemIds?: number[];
     isItemAvailable?: (itemId: number) => boolean;
+    role?: OverrideRoleFilter;
   }
 ): MergedBuildResult {
   const removed = new Set(options?.removedItemIds ?? []);
@@ -119,7 +120,9 @@ export function mergeChampionBuildOverride(
     : base.situationalItemIds;
   const rawBoot = override?.bootItemId ?? base.bootItemId;
 
-  const resolvedBoot = resolveId(rawBoot) ?? (available(3047) ? 3047 : base.bootItemId);
+  const fallbackBoot = options?.role === 'BOTTOM' ? 3006 : 3047;
+  const resolvedBoot =
+    resolveId(rawBoot) ?? (available(fallbackBoot) ? fallbackBoot : base.bootItemId);
 
   const coreItemIds: number[] = [];
   for (const raw of rawCore) {
@@ -195,6 +198,7 @@ export function resolveChampionBuildForProfile(
     itemRemap: pack?.itemRemap,
     removedItemIds: pack?.removedItemIds,
     isItemAvailable: isItemAvailableInLivePatch,
+    role,
   });
 }
 

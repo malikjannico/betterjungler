@@ -18,7 +18,9 @@ let memoryCatalog: DdragonHydratedCatalog | null = null;
 
 export async function fetchLatestPatchVersion(): Promise<string> {
   try {
-    const res = await fetch('https://ddragon.leagueoflegends.com/api/versions.json');
+    const res = await fetch('https://ddragon.leagueoflegends.com/api/versions.json', {
+      signal: AbortSignal.timeout(10_000),
+    });
     if (!res.ok) return cachedPatch;
     const versions = (await res.json()) as string[];
     if (Array.isArray(versions) && versions[0]) {
@@ -130,12 +132,21 @@ export async function syncFullDdragonCatalog(
   const existing = await hydrateDdragonCatalogFromDb();
   try {
     const patch = preferredPatch ?? (await fetchLatestPatchVersion());
+    if (
+      existing &&
+      existing.patch === patch &&
+      Object.keys(existing.championsById).length > 0 &&
+      Object.keys(existing.itemsById).length > 0
+    ) {
+      return existing;
+    }
+    const signal = AbortSignal.timeout(10_000);
     const [champRes, itemRes, runesRes] = await Promise.all([
-      fetch(`https://ddragon.leagueoflegends.com/cdn/${patch}/data/en_US/champion.json`),
-      fetch(`https://ddragon.leagueoflegends.com/cdn/${patch}/data/en_US/item.json`),
-      fetch(`https://ddragon.leagueoflegends.com/cdn/${patch}/data/en_US/runesReforged.json`).catch(
-        () => null
-      ),
+      fetch(`https://ddragon.leagueoflegends.com/cdn/${patch}/data/en_US/champion.json`, { signal }),
+      fetch(`https://ddragon.leagueoflegends.com/cdn/${patch}/data/en_US/item.json`, { signal }),
+      fetch(`https://ddragon.leagueoflegends.com/cdn/${patch}/data/en_US/runesReforged.json`, {
+        signal,
+      }).catch(() => null),
     ]);
 
     if (!champRes.ok || !itemRes.ok) {

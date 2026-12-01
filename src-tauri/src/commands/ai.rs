@@ -4,9 +4,22 @@ use tauri::State;
 
 use crate::ai_coach;
 use crate::commands::run_blocking;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::storage;
 use crate::SharedState;
+
+pub(crate) fn ensure_remote_ai_consent(provider: &str, accepted: bool) -> AppResult<()> {
+    let norm = provider.trim().to_ascii_lowercase();
+    if matches!(norm.as_str(), "" | "off" | "ollama") {
+        return Ok(());
+    }
+    if !accepted {
+        return Err(AppError::SecurityPolicy(
+            "External AI telemetry disclosure must be accepted in Settings before using remote AI providers.".to_string(),
+        ));
+    }
+    Ok(())
+}
 
 #[tauri::command]
 pub async fn save_ai_api_key(
@@ -47,7 +60,9 @@ pub async fn generate_ai_debrief(
     let sanitized_context = ai_coach::sanitize_ai_context_json(&context)?;
     let shared = state.inner().clone();
     let (config, api_key) = run_blocking(&shared, |s| {
-        let config = s.get_cached_settings().ai_coach;
+        let settings = s.get_cached_settings();
+        ensure_remote_ai_consent(&settings.ai_coach.provider, settings.ai_disclosure_accepted)?;
+        let config = settings.ai_coach;
         let key = storage::load_ai_api_key_for_provider(&config.provider).ok();
         Ok((config, key))
     })
@@ -114,4 +129,19 @@ pub async fn submit_ai_feedback(
         storage::insert_ai_feedback(&conn, &match_id, &provider, &rating, &note)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_remote_ai_consent;
+
+    #[test]
+    fn enforces_remote_ai_consent_while_exempting_ollama_and_off() {
+        assert!(ensure_remote_ai_consent("gemini", false).is_err());
+        assert!(ensure_remote_ai_consent("openai", false).is_err());
+        assert!(ensure_remote_ai_consent("anthropic", false).is_err());
+        assert!(ensure_remote_ai_consent("gemini", true).is_ok());
+        assert!(ensure_remote_ai_consent("ollama", false).is_ok());
+        assert!(ensure_remote_ai_consent("off", false).is_ok());
+    }
 }

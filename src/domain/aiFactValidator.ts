@@ -447,6 +447,8 @@ const JUNGLE_FORBIDDEN_PHRASES = [
   'doran\u2019s blade reset',
 ] as const;
 
+const REMOVED_SEASON_16_PHRASES = ['atakhan', 'feats of strength'] as const;
+
 function findRolePhraseMatches(
   text: string,
   phrases: readonly string[]
@@ -532,6 +534,12 @@ export function validateGroundedAiResponse(
   } else if (parsedContextRole === 'jungle') {
     for (const m of findRolePhraseMatches(responseText, JUNGLE_FORBIDDEN_PHRASES)) {
       pushUngrounded(`wrong-role:${m}`);
+    }
+  }
+  const lowerCtx = contextJson.toLowerCase();
+  for (const m of findRolePhraseMatches(responseText, REMOVED_SEASON_16_PHRASES)) {
+    if (!lowerCtx.includes(m.toLowerCase())) {
+      pushUngrounded(`obsolete-patch:${m}`);
     }
   }
   for (const line of responseText.split(/\r?\n/)) {

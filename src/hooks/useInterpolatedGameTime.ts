@@ -24,10 +24,41 @@ export function useInterpolatedGameTime(
 
   useEffect(() => {
     if (!isLiveActive) return;
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+
+    const syncTick = () => setNowMs(Date.now());
+    const startTimer = () => {
+      if (timer !== null) return;
+      timer = window.setInterval(syncTick, 1000);
+    };
+    const stopTimer = () => {
+      if (timer === null) return;
+      window.clearInterval(timer);
+      timer = null;
+    };
+
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopTimer();
+      } else {
+        syncTick();
+        startTimer();
+      }
+    };
+
+    if (typeof document === 'undefined' || !document.hidden) {
+      startTimer();
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
+    return () => {
+      stopTimer();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
   }, [isLiveActive]);
 
   if (!isLiveActive) {

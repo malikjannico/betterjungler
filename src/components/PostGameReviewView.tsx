@@ -290,6 +290,7 @@ export function PostGameReviewView({
   const [puzzleSavedFeedback, setPuzzleSavedFeedback] = useState<Record<string, string>>({});
   const [disclosureAckLocal, setDisclosureAckLocal] = useState(false);
   const [digestCopiedMatchId, setDigestCopiedMatchId] = useState<string | null>(null);
+  const [selfCheckByMatch, setSelfCheckByMatch] = useState<Record<string, string[]>>({});
   const mountedRef = useRef(true);
   const pendingRevokesRef = useRef<Array<{ timerId: number; url: string }>>([]);
   const cardRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -1008,6 +1009,55 @@ export function PostGameReviewView({
           </p>
         )}
 
+        {selectedKind !== 'off_role' && (
+          <M3Card variant="lowest" as="section" aria-label="Pre-stat self-check" className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="m3-label-m font-semibold">
+                Pre-Stat Self-Check · Name the match theme before reading numbers
+              </span>
+              {selfCheckByMatch[selectedMatch.matchId]?.length ? (
+                <span className="m3-label-s text-[color:var(--md-ext-success)]">
+                  Logged {selfCheckByMatch[selectedMatch.matchId]!.length} reflection tag(s)
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {[
+                'Played toward strong side win-con',
+                'Avoidable pre-objective death',
+                'Greedy reset with 1300g+ pocketed',
+              ].map((tag) => {
+                const current = selfCheckByMatch[selectedMatch.matchId] ?? [];
+                const active = current.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setSelfCheckByMatch((prev) => {
+                        const existing = prev[selectedMatch.matchId] ?? [];
+                        const next = existing.includes(tag)
+                          ? existing.filter((t) => t !== tag)
+                          : [...existing, tag];
+                        return { ...prev, [selectedMatch.matchId]: next };
+                      });
+                    }}
+                    className={cx(
+                      'm3-label-m rounded-full border px-3 py-1 transition-colors',
+                      active
+                        ? 'border-[color:var(--md-sys-color-primary)] bg-[color:var(--md-sys-color-primary-container)] text-[color:var(--md-sys-color-on-primary-container)]'
+                        : 'border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-on-surface-variant)]'
+                    )}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+          </M3Card>
+        )}
+
         {/* ---------------- Jungle detail ---------------- */}
         {selectedKind === 'jungle' && report && (
           <>
@@ -1080,6 +1130,27 @@ export function PostGameReviewView({
                       {tempoIndex.headline}
                     </p>
                     <p className={cx('m3-body-s mt-0.5', MUTED)}>{tempoIndex.detail}</p>
+                    {(tempoIndex.earlyClearLabel ||
+                      (tempoIndex.greedyDeaths ?? 0) > 0 ||
+                      (tempoIndex.crossMapTrades ?? 0) > 0) && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {tempoIndex.earlyClearLabel && (
+                          <M3Chip size="sm" tone="plain">
+                            {tempoIndex.earlyClearLabel}
+                          </M3Chip>
+                        )}
+                        {(tempoIndex.greedyDeaths ?? 0) > 0 && (
+                          <M3Chip size="sm" tone="error">
+                            {tempoIndex.greedyDeaths} greedy &gt;1300g death(s)
+                          </M3Chip>
+                        )}
+                        {(tempoIndex.crossMapTrades ?? 0) > 0 && (
+                          <M3Chip size="sm" tone="success">
+                            {tempoIndex.crossMapTrades} cross-map trade(s)
+                          </M3Chip>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="rounded-[12px] border border-[var(--md-sys-color-outline-variant)]/55 bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5">
                     <div className="flex items-center justify-between gap-2">

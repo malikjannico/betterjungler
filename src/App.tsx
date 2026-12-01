@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { BrandMark } from './components/BrandMark';
 import { CommandPalette, type CommandPaletteItem } from './components/CommandPalette';
+import { AppErrorBoundary } from './components/ErrorBoundary';
 import { HudOverlayCanvas } from './components/hud/HudOverlayCanvas';
 import type { SettingsSectionId } from './components/SettingsView';
 import { M3NavRail, M3NavRailStatus, M3TopAppBar } from './components/m3';
@@ -373,7 +374,7 @@ export function App() {
       endOfGameAtMsRef.current = endedAtMs;
       setAutoPostGameToken((t) => t + 1);
       if (autoSwitchTabsRef.current) {
-        if (activeTabRef.current === 'settings') {
+        if (activeTabRef.current === 'settings' || activeTabRef.current === 'post_game') {
           setDeferredPhaseNotice({ tab: 'post_game', label: 'Post-Game Review' });
         } else {
           setActiveTab('post_game');
@@ -383,7 +384,7 @@ export function App() {
     onPhaseChange: (phase) => {
       const target = phaseTargetTab(phase);
       if (autoSwitchTabsRef.current && target) {
-        if (activeTabRef.current === 'settings') {
+        if (activeTabRef.current === 'settings' || activeTabRef.current === 'post_game') {
           setDeferredPhaseNotice(target);
         } else {
           setActiveTab(target.tab);
@@ -410,6 +411,10 @@ export function App() {
         hudY: prefs.hudY === undefined ? prev.hudY : prefs.hudY,
         hudLocked: typeof prefs.hudLocked === 'boolean' ? prefs.hudLocked : prev.hudLocked,
         hudWidgets: prefs.hudWidgets ?? prev.hudWidgets,
+        riotStrictHudMode:
+          typeof prefs.riotStrictHudMode === 'boolean'
+            ? prefs.riotStrictHudMode
+            : prev.riotStrictHudMode,
       }));
     },
     onPatchPackStatus: (pack) => setPatchPackStatus(pack),
@@ -599,6 +604,9 @@ export function App() {
     };
   }, []);
 
+  const liveGameTimeRef = useRef<number>(0);
+  liveGameTimeRef.current = liveState?.liveGame?.gameData.gameTime ?? 0;
+
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       const targetEl = e.target as HTMLElement | null;
@@ -631,20 +639,12 @@ export function App() {
       }
       if (!isTauri && matchesHotkey(e, settings.bookmarkHotkey ?? 'Alt+M')) {
         e.preventDefault();
-        void saveLiveBookmark(undefined, liveState?.liveGame?.gameData.gameTime ?? 0).then(
-          setBookmarkToast
-        );
+        void saveLiveBookmark(undefined, liveGameTimeRef.current).then(setBookmarkToast);
       }
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [
-    isTauri,
-    overlayMode,
-    settings.overlayHotkey,
-    settings.bookmarkHotkey,
-    liveState?.liveGame?.gameData.gameTime,
-  ]);
+  }, [isTauri, overlayMode, settings.overlayHotkey, settings.bookmarkHotkey]);
 
   const rawLiveClock = liveState?.liveGame?.gameData.gameTime ?? 0;
   const liveMatchActive =
@@ -1100,6 +1100,34 @@ export function App() {
       run: () => openSettingsSection('account'),
     },
     {
+      id: 'nav-settings-appearance',
+      label: 'Settings: Appearance & Accessibility',
+      category: 'Navigate',
+      keywords: ['theme', 'high contrast', 'colorblind', 'text scale', 'accessibility'],
+      run: () => openSettingsSection('appearance'),
+    },
+    {
+      id: 'nav-settings-overlay',
+      label: 'Settings: Overlay & HUD',
+      category: 'Navigate',
+      keywords: ['hud', 'hotkey', 'preset', 'riot strict', 'captions', 'audio'],
+      run: () => openSettingsSection('overlay'),
+    },
+    {
+      id: 'nav-settings-recording',
+      label: 'Settings: Recording & Replays',
+      category: 'Navigate',
+      keywords: ['vod', 'nvenc', 'gpu', 'replay', 'game.cfg'],
+      run: () => openSettingsSection('recording'),
+    },
+    {
+      id: 'nav-settings-ai',
+      label: 'Settings: AI Coach',
+      category: 'Navigate',
+      keywords: ['gemini', 'openai', 'anthropic', 'claude', 'ollama', 'byok'],
+      run: () => openSettingsSection('ai'),
+    },
+    {
       id: 'act-cycle-theme',
       label: 'Cycle App Theme (Dark / High-Contrast / Light / System)',
       category: 'Action',
@@ -1214,6 +1242,7 @@ export function App() {
           smiteStatus={liveCoachPayload?.pipeline?.smiteStatus ?? null}
           focusGoalTitle={focusGoal?.title ?? null}
           showAdaptiveBuilds={settings.showAdaptiveBuilds !== false}
+          riotStrictHudMode={Boolean(settings.riotStrictHudMode)}
           winPlan={liveCoachPayload?.winPlan ?? null}
           adcWinPlan={liveCoachPayload?.adcWinPlan ?? null}
           bookmarkToast={bookmarkToast}
@@ -1412,87 +1441,6 @@ export function App() {
               className="hud-scroll @container min-h-0 flex-1 overflow-y-auto px-6 pt-0 pb-5 outline-none"
             >
               <div className="mx-auto max-w-[1180px] space-y-6">
-                {undoToast && (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    className="t-caption mt-2 flex items-center justify-between gap-2 rounded-[14px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-secondary-container)] px-4 py-2 text-[var(--md-sys-color-on-secondary-container)]"
-                  >
-                    <span>{undoToast.message}</span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          undoToast.onUndo();
-                          setUndoToast(null);
-                        }}
-                        className="m3-btn m3-btn--tonal px-3 py-1 text-xs font-semibold"
-                      >
-                        Undo
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setUndoToast(null)}
-                        aria-label="Dismiss undo notice"
-                        className="m3-icon-btn m3-state h-6 w-6"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {/* Deferred non-blocking phase transition snackbar while editing Settings */}
-                {deferredPhaseNotice && activeTab === 'settings' && (
-                  <div
-                    role="status"
-                    className="t-caption mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-secondary-container)] px-4 py-2 text-[var(--md-sys-color-on-secondary-container)]"
-                  >
-                    <span>
-                      League entered <strong>{deferredPhaseNotice.label}</strong>. Finish your
-                      settings edit or jump when ready.
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab(deferredPhaseNotice.tab);
-                          setDeferredPhaseNotice(null);
-                        }}
-                        className="m3-btn m3-btn--filled px-3 py-1 text-xs font-semibold"
-                      >
-                        Switch to {deferredPhaseNotice.label}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeferredPhaseNotice(null)}
-                        className="m3-btn m3-btn--text px-2 py-1 text-xs"
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {bookmarkToast && (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    className="t-caption mt-2 flex items-center justify-between gap-2 rounded-[14px] border border-[var(--md-ext-success)]/40 bg-[var(--md-ext-success-container)] px-4 py-2 text-[var(--md-ext-on-success-container)]"
-                  >
-                    <span>
-                      Saved bookmark: <strong>{bookmarkToast.label}</strong>
-                      {bookmarkToast.savedToClip ? ' (linked to VOD clip)' : ''}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setBookmarkToast(null)}
-                      aria-label="Dismiss bookmark notice"
-                      className="m3-icon-btn m3-state h-6 w-6"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                )}
                 {/* Single Priority Notification Slot */}
                 {showApiBanner && apiKeyHealth && (
                   <div
@@ -1537,6 +1485,7 @@ export function App() {
                   </div>
                 )}
 
+              <AppErrorBoundary key={activeTab}>
               <Suspense
                 fallback={
                   <div role="status" className="m3-body-m m3-muted p-6">
@@ -1742,10 +1691,96 @@ export function App() {
                   />
                 )}
               </Suspense>
+              </AppErrorBoundary>
               </div>
             </main>
           </div>
         </div>
+
+        {/* Non-blocking bottom-anchored snackbar queue */}
+        {(undoToast || deferredPhaseNotice || bookmarkToast) && (
+          <div
+            aria-live="polite"
+            className="pointer-events-none fixed right-5 bottom-12 z-50 flex max-w-md flex-col gap-2"
+          >
+            {deferredPhaseNotice && (
+              <div
+                role="status"
+                className="t-caption pointer-events-auto flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-secondary-container)] px-4 py-2.5 text-[var(--md-sys-color-on-secondary-container)] shadow-lg"
+              >
+                <span>
+                  League entered <strong>{deferredPhaseNotice.label}</strong>. Jump when ready.
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(deferredPhaseNotice.tab);
+                      setDeferredPhaseNotice(null);
+                    }}
+                    className="m3-btn m3-btn--filled px-3 py-1 text-xs font-semibold"
+                  >
+                    Switch to {deferredPhaseNotice.label}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeferredPhaseNotice(null)}
+                    className="m3-btn m3-btn--text px-2 py-1 text-xs"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+            {bookmarkToast && (
+              <div
+                role="status"
+                className="t-caption pointer-events-auto flex items-center justify-between gap-2 rounded-[14px] border border-[var(--md-ext-success)]/40 bg-[var(--md-ext-success-container)] px-4 py-2.5 text-[var(--md-ext-on-success-container)] shadow-lg"
+              >
+                <span>
+                  Saved bookmark: <strong>{bookmarkToast.label}</strong>
+                  {bookmarkToast.savedToClip ? ' (linked to VOD clip)' : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBookmarkToast(null)}
+                  aria-label="Dismiss bookmark notice"
+                  className="m3-icon-btn m3-state h-6 w-6"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            {undoToast && (
+              <div
+                role="status"
+                className="t-caption pointer-events-auto flex items-center justify-between gap-2 rounded-[14px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-secondary-container)] px-4 py-2.5 text-[var(--md-sys-color-on-secondary-container)] shadow-lg"
+              >
+                <span>{undoToast.message}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      undoToast.onUndo();
+                      setUndoToast(null);
+                    }}
+                    className="m3-btn m3-btn--tonal px-3 py-1 text-xs font-semibold"
+                  >
+                    Undo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUndoToast(null)}
+                    aria-label="Dismiss undo notice"
+                    className="m3-icon-btn m3-state h-6 w-6"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Shared Bottom Footer Bar — League Client status & Riot legal disclaimer share one flush divider */}
         <div className="flex shrink-0 items-stretch border-t border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface)]">
